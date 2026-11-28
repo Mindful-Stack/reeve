@@ -11,7 +11,9 @@
 //!
 //! Every write to standard output follows one rule, text or exact: a reader that went away (a closed pipe) is
 //! success, and any other failure is returned for `status`, which makes it exit status 1. A failed write to standard
-//! error is ignored.
+//! error is ignored. Two writes are outside the rule: `reeve update`'s answer after the binary is replaced, whose
+//! write result is ignored so that an installed update never reports failure (`commands/update.rs`), and clap's help,
+//! version and usage output, which clap writes itself.
 use std::borrow::Cow;
 use std::io::{self, Write};
 
@@ -218,14 +220,15 @@ mod tests {
 
     /// How many characters `line` escapes: all 65 of Unicode `Cc`, the two separators and the twelve bidirectional
     /// controls. `crates/reeve/tests/tui_scripted.rs` holds a copy of `escaped_in_line` (this module is private) and
-    /// pins the same count on it: a change to the rule fails here, and the copy must change with it.
+    /// pins the same count and the same sum of code points on it: a change to the rule fails here, and the copy must
+    /// change with it. The sum is what tells one character swapped for another, which the count alone would not.
     #[test]
     fn line_escapes_79_characters_as_the_tui_pins_copy_says() {
-        let escaped = (0..=0x10FFFF)
-            .filter_map(char::from_u32)
-            .filter(|&c| escaped_in_line(c))
-            .count();
-        assert_eq!(escaped, 79);
+        let escaped: Vec<u32> = (0..=0x10FFFF)
+            .filter(|&c| char::from_u32(c).is_some_and(escaped_in_line))
+            .collect();
+        assert_eq!(escaped.len(), 79);
+        assert_eq!(escaped.iter().sum::<u32>(), 114_019);
     }
 
     /// Long text keeps its shape: its lines, its tabs and the marks a right-to-left sentence needs.

@@ -68,9 +68,9 @@ pub fn cut(text: &mut String, limit: usize) {
 }
 
 /// A caller's value as a refusal repeats it: its first `MAX_ECHO` characters, and how many were left out, so the
-/// words after it are still said however long it is. Every refusal that repeats a caller's value calls this one:
-/// the server's actions and tool adapter (through its `text` module) and planning's domain rules
-/// (`named_target_month`), whose messages the API sends as they are.
+/// words after it are still said however long it is. Its callers are the server's actions and tool adapter (through
+/// its `text` module) and planning's `named_target_month`, whose message the API sends as it is. Not every refusal
+/// goes through it: planning's other domain errors repeat a value whole.
 pub fn echo(text: &str) -> String {
     let mut text = text.to_string();
     cut(&mut text, MAX_ECHO);

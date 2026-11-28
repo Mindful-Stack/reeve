@@ -127,7 +127,7 @@ pub fn check_horizon_change(
 /// A target month a request names must be a month (`reeve_protocol::is_target_month`): any other text would be
 /// stored and then silently count as no month in the Now ranking. The one place that rule and its message are
 /// written: the server's create and edit actions and plan validation all call it. The refusal repeats the value
-/// cut by `reeve_protocol::echo`, as every refusal does. It judges only what a request names. A stored month is
+/// cut by `reeve_protocol::echo`. It judges only what a request names. A stored month is
 /// never passed here, so a month in another shape stays valid to keep, and the constructor (`Initiative::new`)
 /// does not call it: an edit rebuilds through the constructor with the stored month, and the import keeps the
 /// month the other tool had.
