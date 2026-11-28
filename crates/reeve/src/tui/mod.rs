@@ -271,7 +271,12 @@ fn first_me(answer: anyhow::Result<Outcome<Me>>) -> Result<Option<Me>, String> {
                 .ok()
                 .and_then(|v| v.as_str().map(str::to_owned))
                 .unwrap_or_default();
-            Err(format!("unexpected answer from /me: {code}: {message}"))
+            // The server's message is long text: its further lines continue indented, so none can pass for an
+            // `error:` line of its own.
+            Err(format!(
+                "unexpected answer from /me: {code}: {}",
+                crate::render::continued(&message, "  ")
+            ))
         }
         Ok(Outcome::Refused { reasons, .. }) => Err(format!(
             "unexpected answer from /me: refused:\n{}",
@@ -439,6 +444,11 @@ mod tests {
         assert_eq!(
             err(ErrorCode::NotFound, "no route").unwrap_err(),
             "unexpected answer from /me: not_found: no route"
+        );
+        // A message with a line break cannot start a line of its own at column zero, nor carry a control character.
+        assert_eq!(
+            err(ErrorCode::Validation, "first\nerror: forged\r\u{1b}[2Jlast").unwrap_err(),
+            "unexpected answer from /me: validation: first\n  error: forged\n  \\u{1b}[2Jlast"
         );
         // A proxy's page is not the server's answer: whatever its status, the TUI starts connecting and retries.
         for code in [

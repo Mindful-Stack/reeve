@@ -450,9 +450,11 @@ async fn an_epic_mark_elsewhere_refetches_and_marks_the_descendant() {
     );
 }
 
-/// How many characters `escaped_by_line` yields; a change to the copy below changes it. `terminal.rs`'s
-/// `line_escapes_79_characters_as_the_tui_pins_copy_says` pins the same count on the original.
+/// How many characters `escaped_by_line` yields and the sum of their code points; a change to the copy below changes
+/// one or both (the sum tells one character swapped for another). `terminal.rs`'s
+/// `line_escapes_79_characters_as_the_tui_pins_copy_says` pins the same two numbers on the original.
 const COUNT: usize = 79;
+const SUM: u32 = 114_019;
 
 /// What `terminal::line` escapes. This mirrors `escaped_in_line` in `crates/reeve/src/terminal.rs` (a private module,
 /// so it is copied) and must be kept equal to it.
@@ -497,6 +499,11 @@ fn rows(screen: &str) -> Vec<&str> {
 async fn no_control_character_or_bidirectional_control_reaches_the_screen() {
     let chars = escaped_by_line();
     assert_eq!(chars.len(), COUNT, "the copy of `escaped_in_line` changed");
+    assert_eq!(
+        chars.iter().map(|c| u32::from(*c)).sum::<u32>(),
+        SUM,
+        "the copy of `escaped_in_line` changed"
+    );
     for c in chars {
         let s = Script::new();
         let mut item = story("ABC-1", Todo, 1, Some("dan@example.com"));
