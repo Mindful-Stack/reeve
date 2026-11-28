@@ -11,9 +11,9 @@
 //!
 //! Every write to standard output follows one rule, text or exact: a reader that went away (a closed pipe) is
 //! success, and any other failure is returned for `status`, which makes it exit status 1. A failed write to standard
-//! error is ignored. Two writes are outside the rule: `reeve update`'s answer after the binary is replaced, whose
-//! write result is ignored so that an installed update never reports failure (`commands/update.rs`), and clap's help,
-//! version and usage output, which clap writes itself.
+//! error is ignored. Two command writes are outside the rule: `reeve update`'s answer after the binary is replaced,
+//! whose write result is ignored so that an installed update never reports failure (`commands/update.rs`), and
+//! clap's help, version and usage output, which clap writes itself.
 use std::borrow::Cow;
 use std::io::{self, Write};
 
