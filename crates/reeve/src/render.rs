@@ -3150,7 +3150,8 @@ mod tests {
         );
     }
 
-    /// The decision queue: each entry is its decision's row, whose fields cannot break it.
+    /// The decision queue: each entry is its decision's row, a discovery row its item's line, and no stored text (a
+    /// title, a goal's outcome) can break either; a nested decision's own reason is not printed.
     #[test]
     fn a_queue_entrys_decision_stays_on_its_row() {
         // Through JSON: the entry's lane, window, next step and nesting take their defaults, as from an older server.
@@ -3177,8 +3178,17 @@ mod tests {
             under_way: vec![affected("ABC-5", "Payments")],
             under: Some("ABC-3".parse().unwrap()),
         };
+        let standalone = DecisionQueueEntryDto {
+            decision: full_decision(checks()[0].0.clone(), Some(ClosureKind::Decided)),
+            needed_in_reason: Some(NeededInReason::Goal {
+                goal_id: 13,
+                outcome: "Checkout ships".into(),
+            }),
+            under: None,
+            ..full.clone()
+        };
         let q = DecisionQueueDto {
-            entries: vec![older, full],
+            entries: vec![older, full, standalone],
             discoveries: vec![DiscoveryEntryDto {
                 key: "ABC-3".parse().unwrap(),
                 level: ItemType::Initiative,
@@ -3210,9 +3220,14 @@ mod tests {
                 "/entries/0/under_way",
                 "an older server sends no work under way",
             )
-            .absent("/entries/0/under", "an older server sends no nesting");
+            .absent("/entries/0/under", "an older server sends no nesting")
+            .absent(
+                "/entries/2/under",
+                "a standalone decision sits under no row",
+            );
+        let shown = assert_one_line(&q, &paths, queue);
         assert_shown(
-            &assert_one_line(&q, &paths, queue),
+            &shown,
             &[
                 "/entries/0/decision/title",
                 "/entries/0/decision/decider",
@@ -3221,7 +3236,18 @@ mod tests {
                 "/entries/1/decision/title",
                 "/entries/1/decision/check/superseded_by",
                 "/entries/1/decision/closed/reason",
+                "/entries/2/decision/title",
+                "/entries/2/needed_in_reason/outcome",
+                "/discoveries/0/title",
+                "/discoveries/0/needed_in_reason/outcome",
             ],
+        );
+        // `entries[1]` is nested under `discoveries[0]`: its own reason is never printed, its row's is.
+        assert!(
+            !shown
+                .iter()
+                .any(|p| p == "/entries/1/needed_in_reason/outcome"),
+            "a nested decision printed its own reason: {shown:?}"
         );
     }
 
