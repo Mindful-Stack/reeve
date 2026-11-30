@@ -620,6 +620,34 @@ describe('WarRoom', () => {
 		expect(net.sprintsGets).toBe(2);
 	});
 
+	it('an older sprints read answering last never brings back an older sprint end', async () => {
+		net.items['/api/v1/stories/ABC-311'] = storyRead;
+		await open([stale]);
+		button('Promise ABC-311 Payments outage…')!.click();
+		const shortcut = (label: string) => [...(dialog()?.querySelectorAll('button') ?? [])].find((b) => b.textContent === label);
+		await vi.waitFor(() => {
+			flushSync();
+			expect(shortcut('End of next sprint (8 Dec)')).toBeDefined();
+		});
+		// A live change's reread is held with the 8 Dec end; a later one answers with 11 Dec; then the first answers.
+		const h = held();
+		net.sprintsGate = h.gate;
+		for (const fn of live.fns) await fn();
+		await vi.waitFor(() => expect(net.sprintsGets).toBe(2));
+		net.sprintsGate = null;
+		net.sprints = { ...sprintsFixture, draft: sprint({ id: 2, state: 'draft', ends_on: '2026-12-11' }) };
+		for (const fn of live.fns) await fn();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(shortcut('End of next sprint (11 Dec)')).toBeDefined();
+		});
+		h.release();
+		await new Promise((r) => setTimeout(r, 20));
+		flushSync();
+		expect(shortcut('End of next sprint (11 Dec)')).toBeDefined();
+		expect(shortcut('End of next sprint (8 Dec)')).toBeUndefined();
+	});
+
 	it('a failed read empties the strip when keepOnFailure is false, and keeps it otherwise', async () => {
 		await open([fresh, stale], { keepOnFailure: false });
 		net.failWarRoom = true;

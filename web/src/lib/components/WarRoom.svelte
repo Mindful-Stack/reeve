@@ -196,6 +196,9 @@
 	} | null>(null);
 	/** The generation of the latest Promise… click: an item or sprints read answering for an older click is dropped. */
 	let promiseSeq = 0;
+	/** The generation of the latest sprints read: one click's dialog rereads them on every live change, and an older
+	 *  read answering after a newer one must not bring back an older sprint end. */
+	let sprintsSeq = 0;
 
 	/** The shown row for `item` when it is still one the strip offers Promise… on (stale, not done, not an initiative);
 	 *  null once a refresh made it fresh, done or absent. */
@@ -232,17 +235,20 @@
 		if (!hostSprints) readSprints(seq);
 	}
 
-	/** Reads the sprints for the open dialog of Promise… click `seq`; an answer for an older click is dropped. */
+	/** Reads the sprints for the open dialog of Promise… click `seq`; an answer for an older click, or older than the
+	 *  latest sprints read, is dropped. */
 	function readSprints(seq: number) {
+		const read = ++sprintsSeq;
+		const current = () => seq === promiseSeq && read === sprintsSeq && promising;
 		unwrap(api.GET('/api/v1/sprints')).then(
 			(sp) => {
-				if (seq === promiseSeq && promising) {
+				if (current() && promising) {
 					promising.sprints = sp;
 					promising.sprintsFailed = false;
 				}
 			},
 			() => {
-				if (seq === promiseSeq && promising && !promising.sprints) promising.sprintsFailed = true;
+				if (current() && promising && !promising.sprints) promising.sprintsFailed = true;
 			}
 		);
 	}
