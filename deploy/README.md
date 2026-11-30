@@ -625,6 +625,16 @@ next upload after that.
 
 ### Releases and rollback
 
+Release 0.10.0 replaces the urgent mark's `expires_at` and `active` with `stale_since`, `stale` and `age_days`
+(kb/ADR-0024): a mark no longer expires, it turns stale. Every answer that holds a marked item changes, so a `reeve`
+CLI older than 0.10.0 fails to read `story ls|show|context`, `epic show`, `initiative show`, the board, the TUI and
+`war-room ls` (and the Lorekeeper skills that run them) once any item carries a mark, until `reeve update` (the CLI
+says so, kb/ADR-0030 R6); a web tab opened before the deploy shows the new fields after its next page load. No
+migration: the stored columns are unchanged, so a rollback needs no restore. Restoring is unchanged (restore with the
+image that made the backup, then upgrade); only a restore rehearsal that exports a backup taken before this deploy
+with the 0.10.0 image sees the mark fields differ, so rehearse against the new image with a backup taken after the
+deploy.
+
 Migration 1015 adds the `brief_templates` table. As for 1013, a rollback past this release restores the pre-release
 backup (see "Restore after an incident"), and every brief template created or changed since that backup is lost; a
 brief that was started from one is an item's text and is kept or lost with its item. From this release the `reeve`
