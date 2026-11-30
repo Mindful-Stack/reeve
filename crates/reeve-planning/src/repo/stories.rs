@@ -155,7 +155,9 @@ impl StoryRepo for PgPlanningRepo {
     ) -> Result<Vec<Key>, RepoError> {
         // FOR NO KEY UPDATE, not FOR UPDATE: a rank update touches no key column, and FOR UPDATE would conflict with the
         // FOR KEY SHARE locks add_block's story_blocks foreign-key checks take on both stories, which can deadlock (40P01).
-        let ks: Vec<String> = sqlx::query_scalar("SELECT key FROM (SELECT key, rank FROM stories WHERE delivery = 'todo' ORDER BY key FOR NO KEY UPDATE) t ORDER BY rank, length(key), key")
+        // The locks are taken in byte order (COLLATE "C"), the order the bulk urgency writes sort their keys in, so the
+        // two queue on shared todo rows whatever the database's locale.
+        let ks: Vec<String> = sqlx::query_scalar("SELECT key FROM (SELECT key, rank FROM stories WHERE delivery = 'todo' ORDER BY key COLLATE \"C\" FOR NO KEY UPDATE) t ORDER BY rank, length(key), key")
             .fetch_all(&mut **tx)
             .await?;
         Ok(ks.iter().map(|k| key(k)).collect())

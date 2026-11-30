@@ -1637,6 +1637,61 @@ async fn rank_story_renumbers_todo_in_one_write_and_bumps_only_the_moved_story()
     assert_eq!(count(&sink, "reranked", &k2), 2);
 }
 
+/// A rank of a story outside the todo column is refused before its row is locked: a bulk urgency write holding that
+/// story's row (and next waiting on a todo row the rank's column lock holds) would otherwise deadlock with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ranking_a_story_outside_todo_never_waits_on_its_row() {
+    let (_c, pool) = common::pg().await;
+    let h = mk_db(pool.clone()).await;
+    let c = promise_ctx();
+    let busy = plain_story(&h, &c, "busy", "Busy", None).await;
+    let todo = plain_story(&h, &c, "todo", "Todo", None).await;
+    sqlx::query("UPDATE stories SET delivery = 'in_progress' WHERE key = $1")
+        .bind(busy.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let v = h.ports.stories.get_story(&busy).await.unwrap().version();
+    // The bulk write's first lock: the in-progress story's row.
+    let mut w = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM stories WHERE key = $1 FOR UPDATE")
+        .bind(busy.to_string())
+        .execute(&mut *w)
+        .await
+        .unwrap();
+    let (hh, cc, kk) = (h.clone(), c.clone(), busy.clone());
+    let rank = tokio::spawn(async move { hh.rank_story(&cc, &kk, v, None).await });
+    let answer = tokio::time::timeout(PAUSE, rank)
+        .await
+        .expect("the rank waited on the out-of-column story's row")
+        .unwrap();
+    assert!(matches!(
+        answer.unwrap_err(),
+        HandlerError::Validation(m) if m.contains("only todo stories")
+    ));
+    // The bulk write's next lock: the todo row, which the refused rank released.
+    tokio::time::timeout(
+        PAUSE,
+        sqlx::query("SELECT 1 FROM stories WHERE key = $1 FOR UPDATE")
+            .bind(todo.to_string())
+            .execute(&mut *w),
+    )
+    .await
+    .expect("the todo row stayed locked")
+    .unwrap();
+    w.commit().await.unwrap();
+    // A stale version on an out-of-column story is still a conflict, and an unknown key still NotFound.
+    assert!(matches!(
+        h.rank_story(&c, &busy, v + 1, None).await.unwrap_err(),
+        HandlerError::Conflict { current } if current == v
+    ));
+    let ghost: Key = "ABC-9999".parse().unwrap();
+    assert!(matches!(
+        h.rank_story(&c, &ghost, 1, None).await.unwrap_err(),
+        HandlerError::NotFound
+    ));
+}
+
 #[tokio::test]
 async fn only_interactive_callers_may_override_a_system_actor_is_refused() {
     let (_c, pool) = common::pg().await;

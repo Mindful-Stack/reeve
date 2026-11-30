@@ -64,7 +64,7 @@ pub trait StoryRepo: Send + Sync {
         expected_version: i64,
         now: DateTime<Utc>,
     ) -> Result<(), RepoError>;
-    /// The todo column in rank order (rank, then shorter key, then key), every row locked FOR UPDATE in key order so
+    /// The todo column in rank order (rank, then shorter key, then key), every row locked FOR UPDATE in byte key order so
     /// two concurrent re-ranks queue instead of deadlocking.
     async fn todo_column_for_update(
         &self,

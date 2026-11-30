@@ -666,6 +666,21 @@ impl Handlers {
         }
         let mut tx = self.pool.begin().await?;
         let column = self.ports.stories.todo_column_for_update(&mut tx).await?;
+        // A story outside the column is refused before its row is locked: a bulk urgency write that holds that row
+        // and next waits on a todo row this transaction holds would otherwise deadlock with it. The unlocked read
+        // keeps the answers a locked one gave (NotFound, then a stale version's Conflict).
+        let Some(from) = column.iter().position(|k| k == key) else {
+            tx.rollback().await?;
+            let cur = self.ports.stories.get_story(key).await?;
+            if cur.version() != version {
+                return Err(HandlerError::Conflict {
+                    current: cur.version(),
+                });
+            }
+            return Err(HandlerError::Validation(
+                "only todo stories are ranked".into(),
+            ));
+        };
         let cur = self
             .ports
             .stories
@@ -677,12 +692,6 @@ impl Handlers {
                 current: cur.version(),
             });
         }
-        let Some(from) = column.iter().position(|k| k == key) else {
-            tx.rollback().await?;
-            return Err(HandlerError::Validation(
-                "only todo stories are ranked".into(),
-            ));
-        };
         let mut order: Vec<Key> = column.iter().filter(|k| *k != key).cloned().collect();
         let at = match before {
             None => order.len(),
