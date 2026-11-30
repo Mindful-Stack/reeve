@@ -587,6 +587,33 @@ async fn flow() {
         0,
         "a refused mark writes nothing"
     );
+    // The urgent mark turns into a promise in one action (kb/ADR-0024 R4).
+    let ok_out = plain(&human)
+        .args(["story", "urgent", &key])
+        .output()
+        .unwrap();
+    assert!(
+        ok_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
+    let on = (chrono::Utc::now().date_naive() + chrono::Duration::days(7)).to_string();
+    let promised = plain(&human)
+        .args(["war-room", "promise", &key, "--on", &on])
+        .output()
+        .unwrap();
+    assert!(
+        promised.status.success(),
+        "{}",
+        String::from_utf8_lossy(&promised.stderr)
+    );
+    let shown = show(&human);
+    assert!(
+        !shown.lines().any(|l| l.trim_start().starts_with("urgent")),
+        "{shown}"
+    );
+    assert_eq!(count("urgent_cleared", Some(key.clone())).await, 1);
+    assert_eq!(count("promised", Some(key.clone())).await, 1);
 
     // 6. The record is accepted. Committed locally but not pushed, the default branch on origin still lacks it, so the
     // check must not see it: the story stays blocked. Pushed, the next check accepts it.

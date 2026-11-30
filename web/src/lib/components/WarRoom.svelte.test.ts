@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-// The war room strip: every mark on one line each, active first, with clear and renew in bulk behind an inline confirmation.
+// The war room strip: every mark on one line each, fresh first, with clear and renew in bulk behind an inline
+// confirmation.
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { WarRoomEntry } from '#lib/api/types.ts';
@@ -17,21 +18,18 @@ vi.mock('$app/state', async () => {
 	return { page: fakePage({ url: '/' }).page };
 });
 
-const now = new Date('2026-11-10T12:00:00Z');
-const day = 86_400_000;
-const iso = (offset: number) => new Date(now.getTime() + offset).toISOString();
-
-const active: WarRoomEntry = {
+// The age and staleness are the server's (`age_days`, `stale`): the strip reads no clock.
+const fresh: WarRoomEntry = {
 	item: { key: 'ABC-1', item: 'initiative' },
 	title: 'Payments rebuild',
 	initiative: { key: 'ABC-1', title: 'Payments rebuild', horizon: 'Now' },
-	mark: { at: iso(-day), by: 'dana@example.com', reason: 'Customer escalation', expires_at: iso(5 * day), active: true, done: false }
+	mark: { at: '2026-11-09T12:00:00Z', by: 'dana@example.com', reason: 'Customer escalation', stale_since: '2026-11-23T12:00:00Z', stale: false, age_days: 1, done: false }
 };
-const expired: WarRoomEntry = {
+const stale: WarRoomEntry = {
 	item: { key: 'ABC-311', item: 'story' },
 	title: 'Payments outage',
 	initiative: { key: 'ABC-1', title: 'Payments rebuild', horizon: 'Next' },
-	mark: { at: iso(-9 * day), by: 'dana@example.com', reason: 'Still burning', expires_at: iso(-2 * day), active: false, done: false }
+	mark: { at: '2026-11-01T12:00:00Z', by: 'dana@example.com', reason: 'Still burning', stale_since: '2026-11-08T12:00:00Z', stale: true, age_days: 9, done: false }
 };
 
 const net = vi.hoisted(() => ({
@@ -73,7 +71,7 @@ afterEach(() => {
 
 async function open(entries: WarRoomEntry[]) {
 	net.entries = entries;
-	app = mount(WarRoom, { target: document.body, props: { clock: () => now } });
+	app = mount(WarRoom, { target: document.body, props: {} });
 	if (entries.length) await vi.waitFor(() => expect(document.body.querySelector('section[aria-label="War room"]')).not.toBeNull());
 	else await new Promise((r) => setTimeout(r, 20));
 	flushSync();
@@ -88,8 +86,8 @@ const click = (name: string) => {
 };
 
 describe('WarRoom', () => {
-	it('lists active and expired marks in a named region', async () => {
-		await open([active, expired]);
+	it('lists fresh and stale marks in a named region', async () => {
+		await open([fresh, stale]);
 		const region = document.body.querySelector('section[aria-label="War room"]')!;
 		expect(region.getAttribute('aria-label')).toBe('War room');
 		const rows = region.querySelectorAll('li');
@@ -97,16 +95,16 @@ describe('WarRoom', () => {
 		expect(rows[0].textContent).toContain('Payments rebuild');
 		expect(rows[0].textContent).toContain('Now');
 		// The same wording as the item pages' own-mark line (ownMarkText), and the item type before the key.
-		expect(rows[0].querySelector('.why')!.textContent).toBe("marked by dana, 1 d ago · 'Customer escalation' · expires in 5 d");
+		expect(rows[0].querySelector('.why')!.textContent).toBe("marked by dana, 1 d ago · 'Customer escalation'");
 		expect(rows[0].querySelector('.key')!.textContent).toBe('initiative ABC-1');
 		expect(rows[1].querySelector('.key')!.textContent).toBe('story ABC-311');
-		expect(rows[1].classList.contains('expired')).toBe(true);
-		expect(rows[1].textContent).toContain('expired 2 d ago');
+		expect(rows[1].classList.contains('done'), 'a stale row is not muted').toBe(false);
+		expect(rows[1].querySelector('.why')!.textContent).toBe("marked by dana, 9 d ago · 'Still burning' · stale");
 		expect([...rows[1].querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(['Re-mark', 'Clear']);
 	});
 
 	it('shows the initiative and horizon of a story row', async () => {
-		await open([expired]);
+		await open([stale]);
 		expect(document.body.querySelector('li')!.textContent).toContain('in Payments rebuild · Next');
 	});
 
@@ -117,7 +115,7 @@ describe('WarRoom', () => {
 	});
 
 	it('ends the war room after an inline confirmation, sending exactly the refs on screen', async () => {
-		await open([active, expired]);
+		await open([fresh, stale]);
 		click('End war room');
 		expect(button('End war room')).toBeUndefined();
 		expect(document.body.textContent).toContain('Clear 2 marks?');
@@ -129,18 +127,18 @@ describe('WarRoom', () => {
 		expect(net.writes[0]).toEqual({
 			method: 'POST',
 			path: '/api/v1/war-room/clear',
-			body: { items: [active.item, expired.item] }
+			body: { items: [fresh.item, stale.item] }
 		});
 		await vi.waitFor(() => expect(document.body.querySelector('section[aria-label="War room"]')).toBeNull());
 	});
 
-	it('renews only the expired rows', async () => {
-		await open([active, expired]);
+	it('renews only the stale rows', async () => {
+		await open([fresh, stale]);
 		click('Re-mark all expired');
 		expect(document.body.textContent).toContain('Re-mark 1 expired for another cycle?');
 		click('Re-mark');
 		await vi.waitFor(() => expect(net.writes).toHaveLength(1));
-		expect(net.writes[0]).toEqual({ method: 'POST', path: '/api/v1/war-room/renew', body: { items: [expired.item] } });
+		expect(net.writes[0]).toEqual({ method: 'POST', path: '/api/v1/war-room/renew', body: { items: [stale.item] } });
 	});
 
 	it('never offers to re-mark a done story, alone or in bulk', async () => {
@@ -148,26 +146,27 @@ describe('WarRoom', () => {
 			item: { key: 'ABC-312', item: 'story' },
 			title: 'Shipped fix',
 			initiative: null,
-			mark: { ...expired.mark, done: true }
+			mark: { ...stale.mark, done: true }
 		};
-		await open([active, done]);
+		await open([fresh, done]);
 		const row = document.body.querySelectorAll('li')[1];
-		expect(row.querySelector('.why')!.textContent).toContain(' · done');
+		expect(row.querySelector('.why')!.textContent).toContain(' · done: makes nothing urgent');
+		expect(row.classList.contains('done')).toBe(true);
 		expect([...row.querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(['Clear']);
-		expect(button('Re-mark all expired'), 'every expired row is done').toBeUndefined();
+		expect(button('Re-mark all expired'), 'every stale row is done').toBeUndefined();
 		unmount(app!);
 		app = null;
 		document.body.innerHTML = '';
-		await open([active, expired, done]);
+		await open([fresh, stale, done]);
 		click('Re-mark all expired');
 		expect(document.body.textContent).toContain('Re-mark 1 expired for another cycle?');
 		click('Re-mark');
 		await vi.waitFor(() => expect(net.writes).toHaveLength(1));
-		expect(net.writes[0]).toEqual({ method: 'POST', path: '/api/v1/war-room/renew', body: { items: [expired.item] } });
+		expect(net.writes[0]).toEqual({ method: 'POST', path: '/api/v1/war-room/renew', body: { items: [stale.item] } });
 	});
 
 	it('clears one row through its own route', async () => {
-		await open([active, expired]);
+		await open([fresh, stale]);
 		const row = document.body.querySelectorAll('li')[1];
 		[...row.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Clear')!.click();
 		await vi.waitFor(() => expect(net.writes).toHaveLength(1));
@@ -175,7 +174,7 @@ describe('WarRoom', () => {
 	});
 
 	it('re-marks one row with its reason prefilled', async () => {
-		await open([active, expired]);
+		await open([fresh, stale]);
 		expect(document.body.querySelectorAll('li')[0].textContent).not.toContain('Re-mark');
 		button('Re-mark ABC-311 Payments outage')!.click();
 		flushSync();
@@ -188,13 +187,13 @@ describe('WarRoom', () => {
 	});
 
 	it('links each row to its own page: the drawer for a story', async () => {
-		await open([active, expired]);
+		await open([fresh, stale]);
 		const hrefs = [...document.body.querySelectorAll('li a')].map((a) => a.getAttribute('href'));
 		expect(hrefs).toEqual(['/initiatives/ABC-1', '/?story=ABC-311']);
 	});
 
 	it('names every row button by its item', async () => {
-		await open([active, expired]);
+		await open([fresh, stale]);
 		expect(button('Clear urgent mark on ABC-1 Payments rebuild')).toBeDefined();
 		expect(button('Clear urgent mark on ABC-311 Payments outage')).toBeDefined();
 		click('End war room');
@@ -202,7 +201,7 @@ describe('WarRoom', () => {
 	});
 
 	it('moves focus into the confirmation and back to the opener on cancel', async () => {
-		await open([active, expired]);
+		await open([fresh, stale]);
 		click('End war room');
 		await vi.waitFor(() => expect(document.activeElement?.hasAttribute('data-confirm')).toBe(true));
 		click('Cancel');
@@ -210,39 +209,39 @@ describe('WarRoom', () => {
 	});
 
 	it('sends what was confirmed, not a row that arrived after the confirmation opened', async () => {
-		await open([active, expired]);
+		await open([fresh, stale]);
 		click('End war room');
-		const extra: WarRoomEntry = { ...active, item: { key: 'ABC-2', item: 'epic' }, title: 'Late one' };
-		net.entries = [active, expired, extra];
+		const extra: WarRoomEntry = { ...fresh, item: { key: 'ABC-2', item: 'epic' }, title: 'Late one' };
+		net.entries = [fresh, stale, extra];
 		for (const f of live.fns) void f();
 		await vi.waitFor(() => expect(document.body.querySelectorAll('li')).toHaveLength(3));
 		expect(document.body.textContent).toContain('Clear 2 marks?');
 		click('Clear');
 		await vi.waitFor(() => expect(net.writes).toHaveLength(1));
-		expect((net.writes[0].body as { items: unknown[] }).items).toEqual([active.item, expired.item]);
+		expect((net.writes[0].body as { items: unknown[] }).items).toEqual([fresh.item, stale.item]);
 	});
 
 	it('drops the confirmation when a confirmed row vanishes', async () => {
-		await open([active, expired]);
+		await open([fresh, stale]);
 		click('End war room');
-		net.entries = [active];
+		net.entries = [fresh];
 		for (const f of live.fns) void f();
 		await vi.waitFor(() => expect(button('End war room')).toBeDefined());
 		expect(document.body.textContent).not.toContain('Clear 2 marks?');
 	});
 
-	it('drops a renew confirmation when a confirmed row is no longer expired', async () => {
-		await open([active, expired]);
+	it('drops a renew confirmation when a confirmed row is no longer stale', async () => {
+		await open([fresh, stale]);
 		click('Re-mark all expired');
 		expect(document.body.textContent).toContain('Re-mark 1 expired for another cycle?');
-		net.entries = [active, { ...expired, mark: { ...expired.mark, active: true, expires_at: iso(14 * day) } }];
+		net.entries = [fresh, { ...stale, mark: { ...stale.mark, stale: false, age_days: 0 } }];
 		for (const f of live.fns) void f();
 		await vi.waitFor(() => expect(document.body.textContent).not.toContain('Re-mark 1 expired for another cycle?'));
 		expect(button('End war room')).toBeDefined();
 	});
 
 	it('moves focus to the next row after a row clear', async () => {
-		await open([active, expired]);
+		await open([fresh, stale]);
 		button('Clear urgent mark on ABC-1 Payments rebuild')!.click();
 		await vi.waitFor(() => expect(document.body.querySelectorAll('li')).toHaveLength(1));
 		await vi.waitFor(() => expect(document.activeElement?.closest('li')).toBe(document.body.querySelector('li')));

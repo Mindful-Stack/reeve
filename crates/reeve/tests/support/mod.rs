@@ -240,7 +240,7 @@ pub fn urgent_via(mut s: StoryWithReadiness, sources: &[(&str, ItemType)]) -> St
     s
 }
 
-/// The story as the server sends it right after a mark on it: its own active mark, which makes it its own source.
+/// The story as the server sends it right after a mark on it: its own fresh mark, which makes it its own source.
 pub fn marked_urgent(s: StoryWithReadiness, reason: Option<&str>) -> StoryWithReadiness {
     let key = s.story.key.to_string();
     let mut s = urgent_via(s, &[(&key, ItemType::Story)]);
@@ -248,8 +248,9 @@ pub fn marked_urgent(s: StoryWithReadiness, reason: Option<&str>) -> StoryWithRe
         at: "2026-11-08T12:00:00Z".parse().unwrap(),
         by: "dan@example.com".into(),
         reason: reason.map(str::to_string),
-        expires_at: "2026-11-22T12:00:00Z".parse().unwrap(),
-        active: true,
+        stale_since: "2026-11-22T12:00:00Z".parse().unwrap(),
+        stale: false,
+        age_days: 0,
         done: false,
     });
     s

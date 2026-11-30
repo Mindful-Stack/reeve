@@ -31,7 +31,7 @@ pub use domain::{
         GoalLink, GoalProgress, PlanningGoal, ReachedInitiative, Sprint, SprintCounts, StoryTimes,
         Summary, first_bucket_initiatives, goal_gates, is_first_bucket, planning_goals, summarise,
     },
-    urgency::{Lineage, MarkFact, MarkState, Urgency, UrgentMark, expires_at, urgency},
+    urgency::{Lineage, MarkFact, MarkState, Urgency, UrgentMark, age_days, stale_since, urgency},
     web_link::{WebLink, WebLinkError},
 };
 pub use handler::*;

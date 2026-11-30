@@ -52,9 +52,9 @@ enum Cmd {
         /// keeps open), so the document matches a `pg_dump --snapshot` of the same id (scripts/backup.sh).
         #[arg(long)]
         snapshot: Option<String>,
-        /// The document's `exported_at` (RFC 3339), and the instant urgency is computed at (an urgent mark is active
-        /// until one cycle after it was set). Default: now. A restore rehearsal passes the live export's `exported_at`,
-        /// so a mark expiring between the backup and the rehearsal does not differ.
+        /// The document's `exported_at` (RFC 3339), and the instant urgency, staleness and mark ages are computed at.
+        /// Default: now. A restore rehearsal passes the live export's `exported_at`, so a mark that turned stale or
+        /// aged between the backup and the rehearsal does not differ.
         #[arg(long)]
         at: Option<chrono::DateTime<chrono::Utc>>,
     },

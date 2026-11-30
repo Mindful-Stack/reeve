@@ -60,8 +60,8 @@ strip() {
 	[ -s "$3" ] || fail "$2 holds nothing but its exported_at line"
 }
 strip "$live" "the live export" "$scratch/live.stripped"
-# The restored document is exported at the live one's instant: urgency (an urgent mark is active for one cycle) is
-# computed at exported_at, so a mark that expired since the backup must not read as a difference.
+# The restored document is exported at the live one's instant: urgency, staleness and mark ages are computed at
+# exported_at, so a mark that turned stale or aged since the backup must not read as a difference.
 at=$(sed -n 's/^  "exported_at": "\([^"]*\)",\{0,1\}$/\1/p' "$live")
 [[ $at =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(Z|[+-][0-9]{2}:[0-9]{2})$ ]] ||
 	fail "the live export's exported_at is not an RFC 3339 time: '$at'"

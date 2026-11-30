@@ -2,7 +2,7 @@
 //! promise classification reads.
 use super::*;
 use crate::domain::promise::{Clock, PromiseError, PromiseItem, Request, change};
-use reeve_protocol::SetPromise;
+use reeve_protocol::{PromiseMark, SetPromise};
 
 /// A domain refusal as the person reads it; `PromiseError` owns the wording.
 fn refused(e: PromiseError) -> HandlerError {
@@ -15,6 +15,9 @@ fn promisable(item: ItemType) -> Result<PromiseItem, HandlerError> {
     PromiseItem::of(item)
         .ok_or_else(|| HandlerError::Validation("an initiative cannot be promised".into()))
 }
+
+/// The `from` value of the two entries a conversion writes.
+const URGENT_MARK: &str = "urgent_mark";
 
 impl Handlers {
     /// Today (the UTC date of `now`) and the active and draft sprints' planned ends, read once on the caller's snapshot
@@ -41,14 +44,54 @@ impl Handlers {
     ) -> Result<(), HandlerError> {
         interactive(c)?;
         let mut tx = self.pool.begin().await?;
-        self.set_promise_in(&mut tx, c, item, key, body).await?;
+        self.set_promise_in(&mut tx, c, item, key, body, None)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Turns the urgent mark on a story or an epic into a promise (kb/ADR-0024 R4) in one transaction: the promise is
+    /// set as `set_promise` sets it (logged `promised` only when it changes), then the mark is cleared (logged
+    /// `urgent_cleared`), both entries with `"from": "urgent_mark"`. The row lock `set_promise_in` takes holds the
+    /// item until commit, so a concurrent clear cannot slip between the two. An item without a mark is refused and the
+    /// promise written before is rolled back. Interactive only; takes and changes no version (kb/ADR-0024 R7).
+    pub async fn promise_mark(&self, c: &Ctx, body: PromiseMark) -> Result<(), HandlerError> {
+        interactive(c)?;
+        match (&body.on, &body.shortcut) {
+            (None, None) => {
+                return Err(HandlerError::Validation(
+                    "give a date or a sprint shortcut".into(),
+                ));
+            }
+            (Some(_), Some(_)) => return Err(refused(PromiseError::Both)),
+            _ => {}
+        }
+        let (item, key) = (body.item.item, body.item.key);
+        let set = SetPromise {
+            on: body.on,
+            shortcut: body.shortcut,
+            to: body.to,
+        };
+        let mut tx = self.pool.begin().await?;
+        self.set_promise_in(&mut tx, c, item, &key, set, Some(URGENT_MARK))
+            .await?;
+        if !self
+            .clear_in(&mut tx, c, item, &key, Some(URGENT_MARK))
+            .await?
+        {
+            // Dropping `tx` rolls back the promise written above.
+            return Err(HandlerError::Validation(format!(
+                "{key} has no urgent mark"
+            )));
+        }
         tx.commit().await?;
         Ok(())
     }
 
     /// Inside the caller's transaction: lock the row, apply the rules, write, and record the entry last. `previous` is
-    /// the promise read under the row lock. An unchanged date and recipient writes and logs nothing. GRA-632 composes it
-    /// with clearing an urgent mark (kb/ADR-0024 R4).
+    /// the promise read under the row lock. An unchanged date and recipient writes and logs nothing. `from` names the
+    /// action the promise came from (`urgent_mark`) and is added to the `promised` payload; `promise_mark` composes it
+    /// with clearing the mark (kb/ADR-0024 R4).
     pub(super) async fn set_promise_in(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -56,6 +99,7 @@ impl Handlers {
         item: ItemType,
         key: &Key,
         body: SetPromise,
+        from: Option<&str>,
     ) -> Result<(), HandlerError> {
         interactive(c)?;
         let which = promisable(item)?;
@@ -90,17 +134,12 @@ impl Handlers {
             .promise
             .as_ref()
             .map(|q| serde_json::json!({"on": q.on(), "to": q.to()}));
+        let mut payload = serde_json::json!({"item_type": name, "on": p.on(), "to": p.to(), "previous": previous});
+        if let Some(f) = from {
+            payload["from"] = f.into();
+        }
         self.activity
-            .record(
-                tx,
-                self.rec(
-                    c,
-                    name,
-                    &key.to_string(),
-                    "promised",
-                    serde_json::json!({"item_type": name, "on": p.on(), "to": p.to(), "previous": previous}),
-                ),
-            )
+            .record(tx, self.rec(c, name, &key.to_string(), "promised", payload))
             .await?;
         Ok(())
     }

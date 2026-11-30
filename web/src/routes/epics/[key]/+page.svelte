@@ -164,8 +164,6 @@
 		...promise.items(epic?.promise != null, false, busy)
 	]);
 
-	/** When the page last loaded: the urgent line's "N d ago" counts from it. */
-	let loadedAt = $state(new Date());
 	/** Whether the "Mark urgent" dialog is open, and the reason a failed mark left in it. */
 	let marking = $state(false);
 	let markError = $state<string | null>(null);
@@ -231,7 +229,6 @@
 			]);
 			if (seq !== latest) return;
 			epic = e;
-			loadedAt = new Date();
 			if (editing) briefBase = followBase(briefBase, { version: e.version, text: e.brief ?? '' });
 			if (editingDetails) detailsBase = followBase(detailsBase, { version: e.version, text: fieldsText(epicDetails(e)) });
 			stories = s;
@@ -569,9 +566,7 @@
 				mark={ep.urgent_mark}
 				sources={ep.urgent_sources}
 				{titleOf}
-				now={loadedAt}
 				{busy}
-				onremark={openMark}
 				onclear={() => void clearUrgent()}
 			/>
 			{#if ep.promise}<PromiseLine promise={ep.promise} />{/if}

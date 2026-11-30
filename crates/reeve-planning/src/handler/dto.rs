@@ -436,8 +436,9 @@ impl From<&MarkState> for reeve_protocol::UrgentMarkDto {
             at: m.mark.at,
             by: m.mark.by.clone(),
             reason: m.mark.reason.clone(),
-            expires_at: m.expires_at,
-            active: m.active,
+            stale_since: m.stale_since,
+            stale: m.stale,
+            age_days: m.age_days,
             done: m.done,
         }
     }

@@ -104,7 +104,7 @@ pub enum Cmd {
     /// Import from another tracker (admins with an interactive token only). Rehearses unless --apply.
     #[command(subcommand)]
     Import(import::Import),
-    /// The war room: every urgent mark, active and expired.
+    /// The war room: every urgent mark, fresh, stale and on done stories.
     #[command(subcommand)]
     WarRoom(war_room::WarRoom),
     /// The terminal board for your own work (uses your `reeve auth login`, never REEVE_TOKEN).
@@ -217,12 +217,9 @@ pub async fn urgent<T: Serialize + DeserializeOwned>(
         .filter(|r| !r.is_empty());
     let body = serde_json::to_value(MarkUrgent { reason })?;
     let out = c.post::<T>(&path, body).await?;
-    // Read the clock after the answer: the server stamps the mark when it handles the POST, so a clock read before it
-    // would measure a fresh 14-day mark as just over 14 days and say "expires in 15 d".
-    let now = chrono::Utc::now();
     Ok(finish(out, json, |v| {
         let u = view(v);
-        crate::render::urgent_answer(u.level, u.key, u.own, u.sources, now)
+        crate::render::urgent_answer(u.level, u.key, u.own, u.sources)
     }))
 }
 

@@ -72,7 +72,7 @@ vi.mock('#lib/api/client.ts', async (orig) => {
 		if ((method === 'POST' || method === 'DELETE') && path === '/api/v1/initiatives/ABC-1/urgent') {
 			s.urgentWrites.push({ method, path, body });
 			if (s.urgentFail) return failure('boom');
-			const mark = method === 'POST' ? { at: '2026-11-09T08:00:00Z', by: 'dan@example.com', reason: (body as { reason: string | null }).reason, expires_at: '2099-01-01T00:00:00Z', active: true, done: false } : null;
+			const mark = method === 'POST' ? { at: '2026-11-09T08:00:00Z', by: 'dan@example.com', reason: (body as { reason: string | null }).reason, stale_since: '2099-01-01T00:00:00Z', stale: false, age_days: 0, done: false } : null;
 			s.ini = { ...s.ini, urgent_mark: mark, urgent_sources: mark ? [{ key: 'ABC-1', item: 'initiative' }] : [] };
 			return s.ini;
 		}
@@ -1134,7 +1134,7 @@ describe('initiative page: Add decision across a page change', () => {
 });
 
 describe('initiative page: urgent mark', () => {
-	const mark = (over: Record<string, unknown> = {}) => ({ at: '2026-11-01T08:00:00Z', by: 'dan@example.com', reason: 'Customer down', expires_at: '2099-01-01T00:00:00Z', active: true, done: false, ...over });
+	const mark = (over: Record<string, unknown> = {}) => ({ at: '2026-11-01T08:00:00Z', by: 'dan@example.com', reason: 'Customer down', stale_since: '2099-01-01T00:00:00Z', stale: false, age_days: 0, done: false, ...over });
 	const menu = async () => {
 		(document.body.querySelector('button[aria-label="Actions for ABC-1"]') as HTMLButtonElement).click();
 		await vi.waitFor(() => {
@@ -1204,29 +1204,16 @@ describe('initiative page: urgent mark', () => {
 		expect(document.body.querySelector('[data-testid="urgent-line"]')!.textContent).not.toContain('marked by');
 	});
 
-	it('shows an expired own mark with Re-mark (prefilled) and Clear', async () => {
-		const expires = new Date(Date.now() - 3 * 86_400_000 - 3_600_000).toISOString();
-		net.ini = { ...net.ini, urgent_mark: mark({ active: false, expires_at: expires }), urgent_sources: [] };
+	it('shows a stale own mark on its urgent line with its age', async () => {
+		net.ini = { ...net.ini, urgent_mark: mark({ stale: true, age_days: 16 }), urgent_sources: [{ key: 'ABC-1', item: 'initiative' }] };
 		await open();
-		const line = document.body.querySelector('[data-testid="urgent-expired"]')!;
-		expect(line.textContent).toContain('Urgent mark expired 3 d ago');
-		(line.querySelector('button[aria-label="Re-mark ABC-1"]') as HTMLButtonElement).click();
-		flushSync();
-		expect((document.body.querySelector('dialog input') as HTMLInputElement).value).toBe('Customer down');
-		(document.body.querySelector('dialog form') as HTMLFormElement).requestSubmit();
-		await vi.waitFor(() => expect(net.urgentWrites).toHaveLength(1));
-		expect(net.urgentWrites[0]).toMatchObject({ method: 'POST', body: { reason: 'Customer down' } });
 		await vi.waitFor(() => {
 			flushSync();
-			expect(document.body.querySelector('[data-testid="urgent-expired"]')).toBeNull();
+			expect(document.body.querySelector('[data-testid="urgent-line"]')!.textContent).toContain("marked by dan, 16 d ago · 'Customer down' · stale");
 		});
-	});
-
-	it('clears an expired mark with its Clear button', async () => {
-		net.ini = { ...net.ini, urgent_mark: mark({ active: false, expires_at: '2026-11-01T00:00:00Z' }), urgent_sources: [] };
-		await open();
-		(document.body.querySelector('button[aria-label="Clear urgent mark on ABC-1"]') as HTMLButtonElement).click();
-		await vi.waitFor(() => expect(net.urgentWrites).toEqual([{ method: 'DELETE', path: '/api/v1/initiatives/ABC-1/urgent', body: null }]));
+		expect(document.body.querySelector('[data-testid="urgent-line"] .urgent-chip')!.getAttribute('title')).not.toContain('stale');
+		expect(document.body.textContent).not.toContain('expired');
+		expect(item(await menu(), 'Clear urgent mark'), 'Clear stays in the Actions menu').toBeDefined();
 	});
 
 	it('keeps the dialog open and shows a failed write inside it', async () => {
@@ -1256,58 +1243,20 @@ describe('initiative page: urgent mark', () => {
 		expect(cards.find((c) => c.textContent?.includes('Quiet'))!.querySelector('.urgent-chip')).toBeNull();
 	});
 
-	it('says Urgent mark expired on an epic card whose own mark ran out', async () => {
-		const m = { at: '2026-11-01T00:00:00Z', by: 'dan@example.com', reason: null, expires_at: '2026-11-02T00:00:00Z', active: false, done: false };
-		net.epics = [{ key: 'ABC-5', title: 'Login', brief: '', version: 1, initiative: 'ABC-1', urgent_mark: m, urgent_sources: [], promise: null } as Epic];
+	it('puts the Urgent chip on an epic card whose own mark is stale', async () => {
+		const m = { at: '2026-11-01T00:00:00Z', by: 'dan@example.com', reason: null, stale_since: '2026-11-15T00:00:00Z', stale: true, age_days: 16, done: false };
+		net.epics = [{ key: 'ABC-5', title: 'Login', brief: '', version: 1, initiative: 'ABC-1', urgent_mark: m, urgent_sources: [{ key: 'ABC-5', item: 'epic' }], promise: null } as Epic];
 		await open();
-		await vi.waitFor(() => {
+		const chip = await vi.waitFor(() => {
 			flushSync();
-			expect(document.body.querySelector('li.epic-card')?.textContent).toContain('Urgent mark expired');
+			const c = document.body.querySelector('li.epic-card .urgent-chip');
+			expect(c).not.toBeNull();
+			return c!;
 		});
-		expect(document.body.querySelector('li.epic-card .urgent-chip')).toBeNull();
-	});
-	it('moves focus to the Actions menu after the expired line is cleared', async () => {
-		net.ini = { ...net.ini, urgent_mark: mark({ active: false, expires_at: '2026-11-01T00:00:00Z' }), urgent_sources: [] };
-		await open();
-		const clear = document.body.querySelector('button[aria-label="Clear urgent mark on ABC-1"]') as HTMLButtonElement;
-		clear.focus();
-		clear.click();
-		await vi.waitFor(() => {
-			flushSync();
-			expect(document.body.querySelector('[data-testid="urgent-expired"]')).toBeNull();
-			expect(document.activeElement).toBe(document.body.querySelector('button[aria-label="Actions for ABC-1"]'));
-		});
-	});
-
-	it('keeps the focus on the expired line\'s Clear button after a failed clear', async () => {
-		net.ini = { ...net.ini, urgent_mark: mark({ active: false, expires_at: '2026-11-01T00:00:00Z' }), urgent_sources: [] };
-		await open();
-		net.urgentFail = true;
-		const clear = document.body.querySelector('button[aria-label="Clear urgent mark on ABC-1"]') as HTMLButtonElement;
-		clear.focus();
-		clear.click();
-		// A browser drops focus from a control that becomes disabled; jsdom keeps it, so give it up by hand.
-		clear.blur();
-		await vi.waitFor(() => {
-			flushSync();
-			expect(document.body.textContent).toContain('boom');
-			expect(document.activeElement).toBe(document.body.querySelector('button[aria-label="Clear urgent mark on ABC-1"]'));
-		});
-	});
-
-	it('moves focus to the Actions menu after a successful Re-mark', async () => {
-		net.ini = { ...net.ini, urgent_mark: mark({ active: false, expires_at: '2026-11-01T00:00:00Z' }), urgent_sources: [] };
-		await open();
-		const re = document.body.querySelector('button[aria-label="Re-mark ABC-1"]') as HTMLButtonElement;
-		re.focus();
-		re.click();
-		flushSync();
-		(document.body.querySelector('dialog form') as HTMLFormElement).requestSubmit();
-		await vi.waitFor(() => {
-			flushSync();
-			expect(document.body.querySelector('dialog')).toBeNull();
-			expect(document.activeElement).toBe(document.body.querySelector('button[aria-label="Actions for ABC-1"]'));
-		});
+		expect(chip.textContent).toBe('Urgent');
+		expect(chip.getAttribute('title')).toBe('Urgent · marked by dan, 16 d ago');
+		expect(chip.getAttribute('title')).not.toContain('stale');
+		expect(document.body.textContent).not.toContain('expired');
 	});
 
 	it('returns focus to the reason input after a failed mark', async () => {

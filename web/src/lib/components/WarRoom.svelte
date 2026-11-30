@@ -1,4 +1,4 @@
-<!-- The war room strip: every urgent mark on one line each, active first. Loads its own data, so the planning page's
+<!-- The war room strip: every urgent mark on one line each: fresh, stale, then done stories'. Loads its own data, so the planning page's
      "Mine" filter does not hide it. Clearing and renewing in bulk ask inline, never through a browser dialog. -->
 <script lang="ts">
 	import { tick } from 'svelte';
@@ -11,12 +11,9 @@
 	import MarkUrgentDialog from './MarkUrgentDialog.svelte';
 
 	let {
-		clock = () => new Date(),
 		onchange,
 		onempty
 	}: {
-		/** The time source; tests pass a fixed one. Read whenever a list is applied, so "expires in" stays current. */
-		clock?: () => Date;
 		/** Called after a write of the strip's own landed, so the page can refresh its cards. */
 		onchange?: () => void;
 		/** Called when a write of the strip's own emptied it, so the page can move focus out of the vanished strip. */
@@ -24,8 +21,6 @@
 	} = $props();
 
 	let entries = $state<WarRoomEntry[]>([]);
-	// svelte-ignore state_referenced_locally
-	let at = $state(clock());
 	/** The bulk action being confirmed with the refs captured when it opened: what is confirmed is what is sent. */
 	let confirm = $state<{ kind: 'clear' | 'renew'; items: ItemRef[] } | null>(null);
 	let remarking = $state<WarRoomEntry | null>(null);
@@ -35,8 +30,8 @@
 	let latest = 0;
 	let heading: HTMLElement | undefined = $state();
 
-	/** An expired mark that can be renewed: never a done story's (the drawer offers no mark on a done story either). */
-	const renewable = (e: WarRoomEntry) => !e.mark.active && !e.mark.done;
+	/** A stale mark that can be renewed: never a done story's (the drawer offers no mark on a done story either). */
+	const renewable = (e: WarRoomEntry) => e.mark.stale && !e.mark.done;
 	const renewables = $derived(entries.filter(renewable));
 	const word = (n: number) => `${n} ${n === 1 ? 'mark' : 'marks'}`;
 	const same = (a: ItemRef, b: ItemRef) => a.item === b.item && a.key === b.key;
@@ -49,7 +44,6 @@
 
 	function apply(list: WarRoomEntry[]) {
 		entries = list;
-		at = clock();
 		if (confirm) {
 			// Every confirmed ref must still be listed, and for a renewal still be renewable (renewed elsewhere otherwise).
 			const pool = confirm.kind === 'renew' ? list.filter(renewable) : list;
@@ -161,7 +155,7 @@
 	}
 
 	/** "marked by dana, 2 d ago · 'reason' · expires in 5 d · done": the item pages' own-mark line, word for word. */
-	const whyLine = (e: WarRoomEntry, now: Date) => [ownMarkText(e.mark, now), ...(e.mark.done ? ['done'] : [])].join(' · ');
+	const whyLine = (e: WarRoomEntry) => [ownMarkText(e.mark), ...(e.mark.done ? ['done: makes nothing urgent'] : [])].join(' · ');
 
 	const route = (r: ItemRef) => itemRoute(r, page.url);
 </script>
@@ -199,7 +193,7 @@
 		{#if writeError}<p class="error" role="alert">{writeError}</p>{/if}
 		<ul>
 			{#each entries as e, i (e.item.item + e.item.key)}
-				<li class:expired={!e.mark.active}>
+				<li class:done={e.mark.done}>
 					<span class="what">
 						<a href={route(e.item)}>{e.title}</a>
 						<span class="key">{e.item.item} {e.item.key}</span>
@@ -208,7 +202,7 @@
 						{#if e.initiative && e.item.item !== 'initiative'}in {e.initiative.title} · {e.initiative.horizon}
 						{:else if e.initiative}{e.initiative.horizon}{/if}
 					</span>
-					<span class="why">{whyLine(e, at)}</span>
+					<span class="why">{whyLine(e)}</span>
 					<span class="row-actions">
 						{#if renewable(e)}<button
 								type="button"
@@ -279,10 +273,10 @@
 		gap: 2px 12px;
 		font-size: 14px;
 	}
-	li.expired {
+	li.done {
 		color: var(--muted);
 	}
-	li.expired a {
+	li.done a {
 		color: var(--muted);
 	}
 	.what a {

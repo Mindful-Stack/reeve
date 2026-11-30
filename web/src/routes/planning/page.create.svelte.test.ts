@@ -62,7 +62,7 @@ vi.mock('#lib/api/client.ts', async (orig) => {
 			const i = state.initiatives.find((x) => x.key === urgent[1])!;
 			const marked = method === 'POST';
 			i.urgent_mark = marked
-				? { at: '2026-11-09T09:00:00Z', by: 'dana@example.com', reason: (body as { reason: string | null }).reason, expires_at: '2026-11-23T09:00:00Z', active: true, done: false }
+				? { at: '2026-11-09T09:00:00Z', by: 'dana@example.com', reason: (body as { reason: string | null }).reason, stale_since: '2026-11-23T09:00:00Z', stale: false, age_days: 0, done: false }
 				: null;
 			i.urgent_sources = marked ? [{ key: i.key, item: 'initiative' }] : [];
 			return {};
@@ -548,7 +548,7 @@ describe('planning page: moves', () => {
 
 
 describe('planning page: urgent marks', () => {
-	const mark = { at: '2026-11-09T09:00:00Z', by: 'dana@example.com', reason: null, expires_at: '2026-11-23T09:00:00Z', active: true, done: false };
+	const mark = { at: '2026-11-09T09:00:00Z', by: 'dana@example.com', reason: null, stale_since: '2026-11-23T09:00:00Z', stale: false, age_days: 0, done: false };
 	async function loaded() {
 		await vi.waitFor(() => {
 			flushSync();

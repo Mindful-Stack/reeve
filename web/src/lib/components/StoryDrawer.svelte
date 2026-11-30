@@ -29,7 +29,6 @@
 	import { PR_LABEL, safePrUrl } from '#lib/prs.ts';
 	import { age, errorMessage, short } from '#lib/format.ts';
 	import { decisionHref, storyHref } from '#lib/drawer.ts';
-	import { expiry } from '#lib/urgency.ts';
 	import { focusIsFree } from '#lib/focus.ts';
 	import ActivityList from '#lib/components/ActivityList.svelte';
 	import Brief from '#lib/components/Brief.svelte';
@@ -151,7 +150,6 @@
 			]);
 			if (seq !== latest) return;
 			story = s;
-			loadedAt = new Date();
 			if (editingDescription) descriptionBase = followBase(descriptionBase, { version: s.version, text: s.description });
 			readiness = r;
 			decisions = d;
@@ -366,8 +364,6 @@
 		}
 	}
 
-	/** When the drawer last loaded: the urgent line's "N d ago" counts from it. */
-	let loadedAt = $state(new Date());
 	/** Whether the "Mark urgent" dialog is open, and the reason a failed mark left in it. */
 	let marking = $state(false);
 	let markError = $state<string | null>(null);
@@ -663,14 +659,12 @@
 			mark={s.urgent_mark?.done ? null : s.urgent_mark}
 			sources={s.urgent_sources}
 			{titleOf}
-			now={loadedAt}
 			{busy}
-			onremark={openMark}
 			onclear={() => void clearUrgent()}
 		/>
 		{#if s.urgent_mark?.done}
 			<p class="urgent-done muted" data-testid="urgent-done">
-				<span>Urgent mark · done · {expiry(s.urgent_mark, loadedAt)}</span>
+				<span>Urgent mark · done: makes nothing urgent</span>
 				<span aria-hidden="true">·</span>
 				<button type="button" class="ghost" aria-label="Clear urgent mark on {s.key}" onclick={() => void clearUrgent()} disabled={busy}>Clear</button>
 			</p>

@@ -3025,7 +3025,9 @@ async fn urgent_routes_mark_clear_and_list_the_war_room() {
     .await;
     assert_eq!(st, 200, "{b}");
     assert_eq!(b["value"]["urgent_mark"]["reason"], "Customer X");
-    assert_eq!(b["value"]["urgent_mark"]["active"], true);
+    assert_eq!(b["value"]["urgent_mark"]["stale"], false);
+    assert_eq!(b["value"]["urgent_mark"]["age_days"], 0);
+    assert!(b["value"]["urgent_mark"].get("active").is_none());
     assert_eq!(
         b["value"]["urgent_sources"],
         json!([{"key": key, "item": "initiative"}])
@@ -3035,7 +3037,7 @@ async fn urgent_routes_mark_clear_and_list_the_war_room() {
         room["value"][0]["item"],
         json!({"key": key, "item": "initiative"})
     );
-    assert_eq!(room["value"][0]["mark"]["active"], true);
+    assert_eq!(room["value"][0]["mark"]["stale"], false);
     assert_eq!(room["value"][0]["mark"]["reason"], "Customer X");
     let (st, _) = call(
         &h.app,
@@ -3157,7 +3159,7 @@ async fn urgent_routes_mark_clear_and_list_the_war_room() {
         .iter()
         .find(|r| r["item"] == json!({"key": ek, "item": "epic"}))
         .expect("renewed row listed");
-    assert_eq!(row["mark"]["active"], true);
+    assert_eq!(row["mark"]["stale"], false);
 }
 
 #[tokio::test]
@@ -3188,6 +3190,11 @@ async fn urgent_writes_refuse_automation_and_a_wrong_typed_item_fails() {
             Some(items.clone()),
         ),
         ("POST", "/api/v1/war-room/renew".to_string(), Some(items)),
+        (
+            "POST",
+            "/api/v1/war-room/promise".to_string(),
+            Some(json!({"item": {"key": key, "item": "initiative"}, "on": "2099-01-01"})),
+        ),
     ];
     for (m, p, b) in calls {
         let (st, body) = call(&h.app, bot, m, &p, b).await;
@@ -3209,6 +3216,26 @@ async fn urgent_writes_refuse_automation_and_a_wrong_typed_item_fails() {
     .await;
     assert_eq!(st, 400, "{body}");
     assert_eq!(body["code"], "validation");
+    // An unknown field is refused by the extractor, before the handler sees the initiative.
+    let (st, body) = call(
+        &h.app,
+        t,
+        "POST",
+        "/api/v1/war-room/promise",
+        Some(
+            json!({"item": {"key": key, "item": "initiative"}, "on": "2099-01-01", "reason": "x"}),
+        ),
+    )
+    .await;
+    assert_eq!(st, 400, "{body}");
+    assert_eq!(body["code"], "validation", "{body}");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("unknown field `reason`"),
+        "the extractor refused the stray field, not the handler the initiative: {body}"
+    );
 }
 
 /// kb/ADR-0025 R2 over the wire: the promise routes answer with the item, refuse automation with the same envelope as

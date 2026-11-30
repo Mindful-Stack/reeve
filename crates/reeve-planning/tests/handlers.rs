@@ -6434,6 +6434,19 @@ async fn urgent_marks_are_set_renewed_and_cleared_by_people_only() {
     h.clear_urgent(&dan, ItemType::Initiative, &k)
         .await
         .unwrap();
+    let cleared = sink
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|a| a.action == "urgent_cleared")
+        .map(|a| a.payload.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        cleared,
+        [serde_json::json!({"item_type": "initiative"})],
+        "a plain clear carries no `from`"
+    );
     h.clear_urgent(&dan, ItemType::Initiative, &k)
         .await
         .unwrap();
@@ -6450,9 +6463,10 @@ async fn urgent_marks_are_set_renewed_and_cleared_by_people_only() {
     );
 }
 
-/// The war room lists active marks first, expired ones after, with the marked item's initiative.
+/// The war room lists fresh marks first, stale ones after, then marks on done stories, with the marked item's
+/// initiative.
 #[tokio::test]
-async fn the_war_room_lists_active_then_expired_marks() {
+async fn the_war_room_lists_fresh_then_stale_then_done_marks() {
     let (_c, pool) = common::pg().await;
     let (h, _sink) = mk(pool);
     let dan = ctx("dan@example.com", false);
@@ -6480,6 +6494,15 @@ async fn the_war_room_lists_active_then_expired_marks() {
         .await
         .unwrap();
     assert!(h.war_room(dan.now).await.unwrap().is_empty());
+    let done = plain_story(&h, &dan, "d1", "Shipped", Some(epic.key())).await;
+    let early_ctx = Ctx {
+        now: dan.now - chrono::Duration::days(20),
+        ..dan.clone()
+    };
+    h.mark_urgent(&early_ctx, ItemType::Story, &done, None)
+        .await
+        .unwrap();
+    mark_done_at(&h, &done, dan.now).await;
     h.mark_urgent(&dan, ItemType::Story, story.key(), Some("blocker".into()))
         .await
         .unwrap();
@@ -6492,12 +6515,16 @@ async fn the_war_room_lists_active_then_expired_marks() {
         .unwrap();
     // sprint length is 14 days: the story's mark is 15 days old, the initiative's is fresh.
     let room = h.war_room(later.now).await.unwrap();
-    assert_eq!(room.len(), 2);
+    assert_eq!(room.len(), 3);
+    assert_eq!(
+        room[2].key, done,
+        "a done story's mark sorts last though it is oldest"
+    );
     assert_eq!(
         (room[0].item, &room[0].key),
         (ItemType::Initiative, ini.key())
     );
-    assert!(room[0].state.active);
+    assert!(!room[0].state.stale);
     assert_eq!(room[0].title, "Orion");
     assert_eq!(
         room[0].initiative,
@@ -6509,7 +6536,8 @@ async fn the_war_room_lists_active_then_expired_marks() {
         "an initiative is its own initiative"
     );
     assert_eq!((room[1].item, &room[1].key), (ItemType::Story, story.key()));
-    assert!(!room[1].state.active, "expired sorts after active");
+    assert!(room[1].state.stale, "stale sorts after fresh");
+    assert_eq!(room[1].state.age_days, 15);
     assert_eq!(room[1].title, "Booking flow");
     assert_eq!(room[1].state.mark.reason.as_deref(), Some("blocker"));
     assert_eq!(
@@ -6521,10 +6549,18 @@ async fn the_war_room_lists_active_then_expired_marks() {
         }),
         "a nested item carries its initiative"
     );
-    // at the mark's own time both are active, oldest first
+    // at the story mark's own time neither unfinished mark is stale, oldest first; the done story's is last
     let early = h.war_room(dan.now).await.unwrap();
-    assert!(early.iter().all(|e| e.state.active));
+    assert_eq!(early.len(), 3);
+    assert!(
+        early[..2].iter().all(|e| !e.state.stale),
+        "at the story's own time neither unfinished mark is stale"
+    );
     assert_eq!(early[0].key, *story.key());
+    assert_eq!(
+        early[2].key, done,
+        "the done story's mark is last at any instant"
+    );
 }
 
 /// Bulk clear and renew touch exactly the listed items and roll back as a whole.
@@ -6613,13 +6649,19 @@ async fn bulk_clear_and_renew_touch_exactly_the_listed_items() {
     assert_eq!(room.len(), 1, "the unmarked item stays unmarked");
     assert_eq!(room[0].state.mark.at, later.now);
     assert_eq!(room[0].state.mark.reason.as_deref(), Some("why 2"));
-    assert!(room[0].state.active);
-    assert_eq!(count(&sink, "urgent_marked", &c.to_string()), 2);
+    assert!(!room[0].state.stale);
+    assert_eq!(count(&sink, "urgent_marked", &c.to_string()), 1);
+    assert_eq!(
+        count(&sink, "urgent_renewed", &c.to_string()),
+        1,
+        "a renewal logs its own action (kb/ADR-0024 R6)"
+    );
     assert_eq!(
         count(&sink, "urgent_marked", &a.to_string()),
         1,
         "a was not renewed"
     );
+    assert_eq!(count(&sink, "urgent_renewed", &a.to_string()), 0);
     // limits and roles
     let many: Vec<(ItemType, Key)> = (0..101)
         .map(|_| (ItemType::Initiative, c.clone()))
@@ -6695,9 +6737,10 @@ async fn renew_dedupes_and_never_revives_a_cleared_mark() {
         (ItemType::Initiative, k.clone()),
     ];
     h.war_room_renew(&dan, &twice).await.unwrap();
+    assert_eq!(count(&sink, "urgent_marked", &k.to_string()), 1, "mark");
     assert_eq!(
-        count(&sink, "urgent_marked", &k.to_string()),
-        2,
+        count(&sink, "urgent_renewed", &k.to_string()),
+        1,
         "mark + one renewal"
     );
     h.war_room_clear(&dan, &twice).await.unwrap();
@@ -6729,11 +6772,12 @@ async fn renew_dedupes_and_never_revives_a_cleared_mark() {
     tx.commit().await.unwrap();
     // and a renewal of an unmarked item through the handler writes nothing
     h.war_room_renew(&dan, &twice[..1]).await.unwrap();
-    assert_eq!(count(&sink, "urgent_marked", &k.to_string()), 2);
+    assert_eq!(count(&sink, "urgent_marked", &k.to_string()), 1);
+    assert_eq!(count(&sink, "urgent_renewed", &k.to_string()), 1);
 }
 
 /// A renewal keeps the reason the row holds when it writes, never one it read earlier: a reason committed while the
-/// renewal waits on the row survives it, and the `urgent_marked` entry carries that reason.
+/// renewal waits on the row survives it, and the `urgent_renewed` entry carries that reason.
 #[tokio::test]
 async fn renew_keeps_a_reason_it_never_read() {
     let (_c, pool) = common::pg().await;
@@ -6773,11 +6817,12 @@ async fn renew_keeps_a_reason_it_never_read() {
         .lock()
         .unwrap()
         .iter()
-        .filter(|a| a.action == "urgent_marked" && a.entity_key == k.to_string())
+        .filter(|a| a.action == "urgent_renewed" && a.entity_key == k.to_string())
         .map(|a| a.payload.clone())
         .collect();
-    assert_eq!(entries.len(), 2, "mark + renewal");
-    assert_eq!(entries[1]["reason"], "fresh");
+    assert_eq!(entries.len(), 1, "one renewal");
+    assert_eq!(entries[0]["reason"], "fresh");
+    assert_eq!(count(&sink, "urgent_marked", &k.to_string()), 1);
 }
 
 fn source_keys(v: &[reeve_protocol::ItemRefDto]) -> Vec<String> {
@@ -6919,17 +6964,21 @@ async fn every_item_dto_carries_its_urgency() {
     assert_eq!(source_keys(&ex_row(s.key()).urgent_sources), sk);
     assert!(ex_row(s.key()).urgent_mark.is_some());
     assert!(ex_row(sib.key()).urgent_sources.is_empty());
-    // An expired mark is still shown on its item but makes nothing urgent.
+    // A stale mark is still urgent everywhere (kb/ADR-0024 R3).
     let later = now + chrono::Duration::days(15);
     let dto = h.story_dto(s.key(), later).await.unwrap();
-    assert!(dto.urgent_sources.is_empty());
-    assert!(!dto.urgent_mark.unwrap().active);
-    assert!(
-        h.initiative_dto(i.key(), later)
-            .await
-            .unwrap()
-            .urgent_sources
-            .is_empty()
+    assert_eq!(source_keys(&dto.urgent_sources), sk);
+    let m = dto.urgent_mark.unwrap();
+    assert!(m.stale);
+    assert_eq!(m.age_days, 15);
+    assert_eq!(
+        source_keys(
+            &h.initiative_dto(i.key(), later)
+                .await
+                .unwrap()
+                .urgent_sources
+        ),
+        sk
     );
 }
 
@@ -7545,7 +7594,7 @@ async fn story_list_urgent_selects_the_rows_shown_urgent() {
     let marked = plain_story(&h, &c, "m", "Marked", Some(e2.key())).await;
     let sibling = plain_story(&h, &c, "sib", "Sibling", Some(e2.key())).await;
     let done = plain_story(&h, &c, "d", "Done", None).await;
-    let expired = plain_story(&h, &c, "x", "Expired", None).await;
+    let expired = plain_story(&h, &c, "x", "Stale", None).await;
     let boundary = plain_story(&h, &c, "b", "Boundary", None).await;
     let calm = plain_story(&h, &c, "p", "Calm", None).await;
     h.mark_urgent(&c, ItemType::Initiative, i.key(), None)
@@ -7585,11 +7634,8 @@ async fn story_list_urgent_selects_the_rows_shown_urgent() {
         ..Default::default()
     };
     let got = list_keys(&h, &urgent, None, None, now).await;
-    let expected = vec![a1, a2, marked];
-    assert_eq!(
-        got, expected,
-        "not {sibling}, {done}, {expired}, {boundary} nor {calm}"
-    );
+    let expected = vec![a1, a2, marked, expired.clone(), boundary.clone()];
+    assert_eq!(got, expected, "not {sibling}, {done} nor {calm}");
     let shown_urgent: Vec<Key> = h
         .list_stories(
             &StoryFilter::default(),
@@ -7608,6 +7654,65 @@ async fn story_list_urgent_selects_the_rows_shown_urgent() {
     assert_eq!(
         got, shown_urgent,
         "the filter agrees with the rows the response shows urgent"
+    );
+    let row = |k: &Key, rows: &[reeve_protocol::StoryWithReadiness]| {
+        rows.iter()
+            .find(|r| &r.story.key == k)
+            .unwrap()
+            .story
+            .urgent_mark
+            .clone()
+            .unwrap()
+    };
+    let all = h
+        .list_stories(
+            &StoryFilter::default(),
+            None,
+            None,
+            false,
+            DoneFilter::All,
+            now,
+        )
+        .await
+        .unwrap();
+    assert!(row(&expired, &all).stale, "one second past one cycle");
+    assert!(
+        !row(&boundary, &all).stale,
+        "exactly at stale_since: urgent and not yet stale"
+    );
+}
+
+/// A stale epic mark still reaches its unfinished stories, and `urgent` selects them (kb/ADR-0024 R3, kb/ADR-0021 R4).
+#[tokio::test]
+async fn a_stale_epic_mark_keeps_its_stories_urgent() {
+    let (_c, pool) = common::pg().await;
+    let (h, _) = mk(pool);
+    let c = ctx("dan@example.com", false);
+    let e = h.create_epic(&c, "e", "E", None, "", None).await.unwrap();
+    let s = plain_story(&h, &c, "s", "S", Some(e.key())).await;
+    h.mark_urgent(&c, ItemType::Epic, e.key(), None)
+        .await
+        .unwrap();
+    let later = c.now
+        + chrono::Duration::days(settings().sprint_length_days.into())
+        + chrono::Duration::seconds(1);
+    let urgent = StoryFilter {
+        urgent: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        list_keys(&h, &urgent, None, None, later).await,
+        vec![s.clone()]
+    );
+    let dto = h.story_dto(&s, later).await.unwrap();
+    assert_eq!(source_keys(&dto.urgent_sources), vec![e.key().to_string()]);
+    assert!(
+        h.epic_dto(e.key(), later)
+            .await
+            .unwrap()
+            .urgent_mark
+            .unwrap()
+            .stale
     );
 }
 
@@ -7941,6 +8046,34 @@ async fn promise_entries(
     .fetch_all(pool)
     .await
     .unwrap()
+}
+
+/// The persisted urgent-mark entries of one item, in order: (action, payload).
+async fn urgent_entries(pool: &sqlx::PgPool, key: &Key) -> Vec<(String, serde_json::Value)> {
+    sqlx::query_as(
+        "SELECT action, payload FROM test_activity WHERE entity_key = $1 AND action IN ('urgent_marked', 'urgent_renewed', 'urgent_cleared') ORDER BY id",
+    )
+    .bind(key.to_string())
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+fn mark_body(
+    item: ItemType,
+    key: &Key,
+    on: Option<chrono::NaiveDate>,
+    shortcut: Option<reeve_protocol::PromiseShortcut>,
+) -> reeve_protocol::PromiseMark {
+    reeve_protocol::PromiseMark {
+        item: reeve_protocol::ItemRefDto {
+            key: key.clone(),
+            item,
+        },
+        on,
+        shortcut,
+        to: None,
+    }
 }
 
 fn promise_table(item: ItemType) -> &'static str {
@@ -8472,6 +8605,27 @@ impl ActivitySink for CheckSink {
     }
 }
 
+/// Records what the write's own transaction shows as the story's `promised_on` when each entry is recorded, then
+/// writes the entry into `test_activity` on that transaction (as `DbSink` does) and succeeds. One call through it
+/// shows both that the write and its entry happened inside the transaction and that the refusal rolled both back.
+struct PendingSink(Mutex<Vec<(&'static str, Option<chrono::NaiveDate>)>>);
+#[async_trait]
+impl ActivitySink for PendingSink {
+    async fn record(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        rec: ActivityRecord,
+    ) -> Result<(), RepoError> {
+        let on: Option<chrono::NaiveDate> =
+            sqlx::query_scalar("SELECT promised_on FROM stories WHERE key = $1")
+                .bind(&rec.entity_key)
+                .fetch_one(&mut **tx)
+                .await?;
+        self.0.lock().unwrap().push((rec.action, on));
+        insert_test_activity(tx, &rec).await
+    }
+}
+
 /// kb/ADR-0010 R5: the entry is the write's last work, inside its transaction. The sink sees the new date on set and
 /// NULL on clear; its failure leaves the old promise and no entry.
 #[tokio::test]
@@ -8517,6 +8671,220 @@ async fn promise_writes_record_their_entry_last_and_roll_back_with_it() {
         assert_eq!(stored(&pool, item, &k).await, old_cols);
         assert!(promise_entries(&pool, &k).await.is_empty());
     }
+}
+
+/// kb/ADR-0024 R4: one action sets the promise and clears the mark; both entries name `from`; no version is taken.
+#[tokio::test]
+async fn promise_mark_sets_the_promise_and_clears_the_mark_in_one_action() {
+    use serde_json::json;
+    let (_c, pool) = common::pg().await;
+    let h = mk_db(pool.clone()).await;
+    let c = promise_ctx();
+    let s = plain_story(&h, &c, "s", "S", None).await;
+    let v = h.ports.stories.get_story(&s).await.unwrap().version();
+    h.mark_urgent(&c, ItemType::Story, &s, Some("hot".into()))
+        .await
+        .unwrap();
+    h.promise_mark(&c, mark_body(ItemType::Story, &s, Some(nov(20)), None))
+        .await
+        .unwrap();
+    assert_eq!(stored(&pool, ItemType::Story, &s).await.unwrap().0, nov(20));
+    assert!(
+        h.war_room(c.now).await.unwrap().is_empty(),
+        "the mark is gone"
+    );
+    let p = promise_entries(&pool, &s).await;
+    assert_eq!(p.len(), 1);
+    assert_eq!(p[0].2["from"], json!("urgent_mark"));
+    assert_eq!(p[0].2["on"], json!("2026-11-20"));
+    let u = urgent_entries(&pool, &s).await;
+    assert_eq!(
+        u.last().unwrap(),
+        &(
+            "urgent_cleared".to_string(),
+            json!({"item_type": "story", "from": "urgent_mark"})
+        )
+    );
+    // One ordered read of both kinds: `promised` is written before `urgent_cleared` (spec: "logs promised then
+    // urgent_cleared").
+    let order: Vec<String> = sqlx::query_scalar(
+        "SELECT action FROM test_activity WHERE entity_key = $1 AND action IN ('promised', 'urgent_cleared') ORDER BY id",
+    )
+    .bind(s.to_string())
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(order, ["promised", "urgent_cleared"]);
+    assert_eq!(
+        h.ports.stories.get_story(&s).await.unwrap().version(),
+        v,
+        "no version taken or changed (R7)"
+    );
+}
+
+/// The promise step writes and logs before the clear finds no mark: the refusal rolls both back. The sink proves the
+/// write and its `test_activity` row happened inside the transaction of this one call (a handler that checked for a
+/// mark first and returned early would leave the same final state, so the final state alone cannot tell), and the
+/// reads after the call prove that same row and write were rolled back.
+#[tokio::test]
+async fn promise_mark_on_an_unmarked_item_rolls_back_the_promise_it_wrote() {
+    let (_c, pool) = common::pg().await;
+    let h = mk_db(pool.clone()).await;
+    let sink = Arc::new(PendingSink(Mutex::new(vec![])));
+    let check = Handlers {
+        activity: sink.clone(),
+        ..h.clone()
+    };
+    let c = promise_ctx();
+    let s = plain_story(&h, &c, "s", "S", None).await;
+    h.set_promise(
+        &c,
+        ItemType::Story,
+        &s,
+        promise_body(Some(nov(20)), None, None),
+    )
+    .await
+    .unwrap();
+    let before = stored(&pool, ItemType::Story, &s).await;
+    let r = check
+        .promise_mark(&c, mark_body(ItemType::Story, &s, Some(nov(25)), None))
+        .await;
+    assert_eq!(validation_text(r), format!("{s} has no urgent mark"));
+    // Inside the transaction: `promised` was recorded (and inserted) with the new date already written.
+    assert_eq!(
+        *sink.0.lock().unwrap(),
+        [("promised", Some(nov(25)))],
+        "step 2 wrote and logged before the refusal; no `urgent_cleared` was recorded"
+    );
+    // After the refusal: the write and the row the same call inserted are both gone.
+    assert_eq!(
+        stored(&pool, ItemType::Story, &s).await,
+        before,
+        "the original promise stands"
+    );
+    assert_eq!(
+        promise_entries(&pool, &s).await.len(),
+        1,
+        "only the first set; the `promised` row of 25 Nov rolled back"
+    );
+    assert!(urgent_entries(&pool, &s).await.is_empty());
+}
+
+/// Already promised on that date: only the mark goes, logged with `from`; no `promised` entry.
+#[tokio::test]
+async fn promise_mark_on_the_current_date_only_clears_the_mark() {
+    let (_c, pool) = common::pg().await;
+    let h = mk_db(pool.clone()).await;
+    let c = promise_ctx();
+    let s = plain_story(&h, &c, "s", "S", None).await;
+    h.set_promise(
+        &c,
+        ItemType::Story,
+        &s,
+        promise_body(Some(nov(20)), None, None),
+    )
+    .await
+    .unwrap();
+    h.mark_urgent(&c, ItemType::Story, &s, None).await.unwrap();
+    h.promise_mark(&c, mark_body(ItemType::Story, &s, Some(nov(20)), None))
+        .await
+        .unwrap();
+    assert_eq!(
+        promise_entries(&pool, &s).await.len(),
+        1,
+        "only the first set"
+    );
+    assert_eq!(
+        urgent_entries(&pool, &s).await.last().unwrap().1["from"],
+        "urgent_mark"
+    );
+    assert!(h.war_room(c.now).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn promise_mark_refuses_what_a_promise_or_a_mark_refuses() {
+    let (_c, pool) = common::pg().await;
+    let h = mk_db(pool.clone()).await;
+    let c = promise_ctx();
+    let bot = Ctx {
+        via: Via::Automation,
+        ..c.clone()
+    };
+    let i = h
+        .create_initiative(&c, "i", "I", "", "Now", None, None, None)
+        .await
+        .unwrap();
+    h.mark_urgent(&c, ItemType::Initiative, i.key(), None)
+        .await
+        .unwrap();
+    let s = plain_story(&h, &c, "s", "S", None).await;
+    h.mark_urgent(&c, ItemType::Story, &s, None).await.unwrap();
+    let d = plain_story(&h, &c, "d", "D", None).await;
+    h.mark_urgent(&c, ItemType::Story, &d, None).await.unwrap();
+    mark_done_at(&h, &d, c.now).await;
+    assert_eq!(
+        validation_text(
+            h.promise_mark(
+                &c,
+                mark_body(ItemType::Initiative, i.key(), Some(nov(20)), None)
+            )
+            .await
+        ),
+        "an initiative cannot be promised"
+    );
+    assert!(
+        validation_text(
+            h.promise_mark(&c, mark_body(ItemType::Story, &d, Some(nov(20)), None))
+                .await
+        )
+        .contains("is done")
+    );
+    assert_eq!(
+        validation_text(
+            h.promise_mark(&c, mark_body(ItemType::Story, &s, None, None))
+                .await
+        ),
+        "give a date or a sprint shortcut"
+    );
+    assert_eq!(
+        validation_text(
+            h.promise_mark(
+                &c,
+                mark_body(
+                    ItemType::Story,
+                    &s,
+                    Some(nov(20)),
+                    Some(reeve_protocol::PromiseShortcut::ThisSprint)
+                )
+            )
+            .await
+        ),
+        "give a date or a sprint shortcut, not both"
+    );
+    assert!(
+        validation_text(
+            h.promise_mark(&c, mark_body(ItemType::Story, &s, Some(nov(11)), None))
+                .await
+        )
+        .contains("is past")
+    );
+    assert!(matches!(
+        h.promise_mark(&bot, mark_body(ItemType::Story, &s, Some(nov(20)), None)).await.unwrap_err(),
+        HandlerError::Refused(r) if r == vec![Reason::InteractiveOnly]
+    ));
+    let ghost: Key = "ABC-9999".parse().unwrap();
+    assert!(matches!(
+        h.promise_mark(&c, mark_body(ItemType::Story, &ghost, Some(nov(20)), None))
+            .await
+            .unwrap_err(),
+        HandlerError::NotFound
+    ));
+    assert_eq!(
+        h.war_room(c.now).await.unwrap().len(),
+        3,
+        "every refusal left every mark"
+    );
+    assert!(promise_entries(&pool, &s).await.is_empty());
 }
 
 /// `previous` is read under the row lock: a set or clear that starts while another writer holds the row waits for it,

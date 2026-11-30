@@ -162,7 +162,6 @@ where
 
     pub fn draw(&mut self) -> std::io::Result<()> {
         let now = Instant::now();
-        self.state.set_wall(chrono::Utc::now());
         let s = &self.state;
         self.terminal
             .draw(|f| view::draw(f, s, now))

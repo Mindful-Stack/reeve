@@ -1,5 +1,5 @@
-//! Urgency (kb/ADR-0017): which items the stored urgent marks make urgent. Pure: the stored marks, their lineage and
-//! the handler's clock in; per-item sources out. Nothing here reads the clock or the database.
+//! Urgency (kb/ADR-0024): which items the stored urgent marks make urgent, and how old each mark is. Pure: the stored
+//! marks, their lineage and the handler's clock in; per-item sources out. Nothing here reads the clock or the database.
 use chrono::{DateTime, Duration, Utc};
 use reeve_protocol::{ItemType, Key};
 use std::collections::HashMap;
@@ -36,8 +36,11 @@ pub struct Lineage {
 pub struct MarkState {
     pub item: ItemType,
     pub mark: UrgentMark,
-    pub expires_at: DateTime<Utc>,
-    pub active: bool,
+    /// One sprint length after the mark was set; the mark is stale once `now` is past it (kb/ADR-0024 R3).
+    pub stale_since: DateTime<Utc>,
+    pub stale: bool,
+    /// Whole days since the mark was set, floored, never negative.
+    pub age_days: u32,
     pub done: bool,
 }
 
@@ -48,11 +51,11 @@ pub struct Urgency {
 }
 
 impl Urgency {
-    /// The mark stored on `key`, active or expired.
+    /// The mark stored on `key`, fresh or stale.
     pub fn mark(&self, key: &Key) -> Option<&MarkState> {
         self.marks.get(key)
     }
-    /// The active marks making `key` urgent: its own first, then in key-number order. Empty: not urgent.
+    /// The marks making `key` urgent: its own first, then in key-number order. Empty: not urgent.
     pub fn sources(&self, key: &Key) -> &[(Key, ItemType)] {
         self.sources.get(key).map(Vec::as_slice).unwrap_or(&[])
     }
@@ -61,9 +64,16 @@ impl Urgency {
     }
 }
 
-/// When a mark set at `at` stops being active: one cycle later (kb/ADR-0017 R2).
-pub fn expires_at(at: DateTime<Utc>, length_days: u32) -> DateTime<Utc> {
+/// The instant one sprint length after a mark set at `at`; a mark is stale once it is older than that (kb/ADR-0024 R3).
+pub fn stale_since(at: DateTime<Utc>, length_days: u32) -> DateTime<Utc> {
     at + Duration::days(length_days.into())
+}
+
+/// Whole days from `at` to `now`, floored; 0 when `now` precedes `at` (a reader's `now` can precede a concurrent
+/// mark's `at`, and `export --at` takes any instant). `num_days` truncates toward zero, which is the floor for a
+/// non-negative duration; the negative case is saturated before the cast.
+pub fn age_days(at: DateTime<Utc>, now: DateTime<Utc>) -> u32 {
+    u32::try_from((now - at).num_days().max(0)).unwrap_or(u32::MAX)
 }
 
 pub fn urgency(
@@ -79,19 +89,20 @@ pub fn urgency(
         .collect();
     let mut out = Urgency::default();
     for m in marks {
-        let expires = expires_at(m.mark.at, length_days);
-        let active = now < expires;
+        let since = stale_since(m.mark.at, length_days);
         out.marks.insert(
             m.key.clone(),
             MarkState {
                 item: m.item,
                 mark: m.mark.clone(),
-                expires_at: expires,
-                active,
+                stale_since: since,
+                stale: now > since,
+                age_days: age_days(m.mark.at, now),
                 done: m.done,
             },
         );
-        if !active || m.done {
+        // A mark on a done story makes nothing urgent (R5); a stale mark spreads as a fresh one does (R3).
+        if m.done {
             continue;
         }
         let mut targets: Vec<&Key> = vec![&m.key];
@@ -247,25 +258,61 @@ mod tests {
         );
         assert!(urgent(&u).is_empty());
         let m = u.mark(&k(4)).unwrap();
-        assert!(m.active && m.done);
+        assert!(m.done && !m.stale);
     }
     #[test]
-    fn a_mark_expires_exactly_one_cycle_after_it_was_set() {
+    fn a_mark_turns_stale_one_instant_after_one_cycle_and_still_spreads() {
         let m = [mark(ItemType::Initiative, 1, None, false)];
         let edge = t0() + Duration::days(14);
-        assert!(
-            urgency(&m, &tree(), edge - Duration::seconds(1), 14)
-                .mark(&k(1))
-                .unwrap()
-                .active
-        );
         let at_edge = urgency(&m, &tree(), edge, 14);
-        assert!(!at_edge.mark(&k(1)).unwrap().active);
+        let s = at_edge.mark(&k(1)).unwrap();
+        assert_eq!(s.stale_since, edge);
         assert!(
-            urgent(&at_edge).is_empty(),
-            "an expired mark spreads nothing"
+            !s.stale,
+            "exactly one cycle old is not yet older than one cycle (R3)"
         );
-        assert_eq!(at_edge.mark(&k(1)).unwrap().expires_at, edge);
+        assert_eq!(s.age_days, 14);
+        let after = urgency(&m, &tree(), edge + Duration::milliseconds(1), 14);
+        assert!(after.mark(&k(1)).unwrap().stale);
+        assert_eq!(
+            urgent(&after),
+            [1, 2, 3, 5, 6],
+            "a stale mark spreads exactly as a fresh one (R3)"
+        );
+        assert_eq!(urgent(&at_edge), urgent(&after));
+    }
+    #[test]
+    fn age_floors_whole_days() {
+        let m = [mark(ItemType::Story, 3, Some(2), false)];
+        let u = urgency(&m, &tree(), t0() + Duration::hours(71), 14);
+        assert_eq!(u.mark(&k(3)).unwrap().age_days, 2, "2 d 23 h is 2 days");
+        let u = urgency(&m, &tree(), t0() + Duration::hours(23), 14);
+        assert_eq!(u.mark(&k(3)).unwrap().age_days, 0);
+    }
+    #[test]
+    fn a_mark_set_after_now_has_age_zero_is_not_stale_and_still_spreads() {
+        let m = [mark(ItemType::Story, 3, Some(2), false)];
+        let u = urgency(&m, &tree(), t0() - Duration::seconds(1), 14);
+        let s = u.mark(&k(3)).unwrap();
+        assert_eq!(s.age_days, 0, "saturated, never negative");
+        assert!(!s.stale);
+        assert_eq!(urgent(&u), [1, 2, 3]);
+        // One second ahead truncates to 0 days, so it cannot tell saturation from a plain cast; two whole days ahead
+        // is -2 days, which `as u32` would turn into 4294967294.
+        let u = urgency(&m, &tree(), t0() - Duration::days(2), 14);
+        assert_eq!(
+            u.mark(&k(3)).unwrap().age_days,
+            0,
+            "a whole negative day saturates to 0"
+        );
+        assert!(!u.mark(&k(3)).unwrap().stale);
+    }
+    #[test]
+    fn a_stale_mark_on_a_done_story_still_makes_nothing_urgent() {
+        let m = [mark(ItemType::Story, 4, Some(2), true)];
+        let u = urgency(&m, &tree(), t0() + Duration::days(30), 14);
+        assert!(urgent(&u).is_empty());
+        assert!(u.mark(&k(4)).unwrap().done);
     }
     #[test]
     fn sources_are_deduplicated_own_first_then_key_order() {

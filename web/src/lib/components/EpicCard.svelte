@@ -32,9 +32,7 @@
 		</span>
 	{/if}
 	{#if epic.urgent_sources.length > 0}
-		<span class="line"><UrgentChip line={urgentLine(epic.urgent_mark, epic.urgent_sources, epic.key, new Date(), () => undefined)} /></span>
-	{:else if epic.urgent_mark && !epic.urgent_mark.active}
-		<span class="muted line">Urgent mark expired</span>
+		<span class="line"><UrgentChip line={urgentLine(epic.urgent_mark, epic.urgent_sources, epic.key, () => undefined)} /></span>
 	{/if}
 	{#if epic.promise}<span class="line"><PromiseChip promise={epic.promise} /></span>{/if}
 	<GoalLinkButton key={epic.key} />

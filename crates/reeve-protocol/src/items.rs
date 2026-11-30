@@ -24,7 +24,7 @@ pub struct InitiativeDto {
     pub progress: Option<f32>,
     pub external_ref: Option<String>,
     pub version: i64,
-    /// The urgent mark stored on this item, active or expired (kb/ADR-0017). Servers always send it.
+    /// The urgent mark stored on this item, fresh or stale (kb/ADR-0024). Servers always send it.
     #[serde(default)]
     #[schema(required = true)]
     pub urgent_mark: Option<UrgentMarkDto>,
@@ -62,7 +62,7 @@ pub struct EpicDto {
     pub discovery_complete: Option<DiscoveryMarkDto>,
     pub external_ref: Option<String>,
     pub version: i64,
-    /// The urgent mark stored on this item, active or expired (kb/ADR-0017). Servers always send it.
+    /// The urgent mark stored on this item, fresh or stale (kb/ADR-0024). Servers always send it.
     #[serde(default)]
     #[schema(required = true)]
     pub urgent_mark: Option<UrgentMarkDto>,
@@ -115,7 +115,7 @@ pub struct StoryDto {
     #[serde(default)]
     #[schema(required = true)]
     pub goals: Vec<crate::sprints::GoalRefDto>,
-    /// The urgent mark stored on this item, active or expired (kb/ADR-0017). Servers always send it.
+    /// The urgent mark stored on this item, fresh or stale (kb/ADR-0024). Servers always send it.
     #[serde(default)]
     #[schema(required = true)]
     pub urgent_mark: Option<UrgentMarkDto>,

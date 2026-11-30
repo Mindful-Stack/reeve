@@ -6,7 +6,6 @@ use crate::promise;
 use crate::relations::{BlockerLine, relations, web_links};
 use crate::terminal::{block, line};
 use crate::urgency::{own_mark_text, urgent_lines, urgent_marker};
-use chrono::{DateTime, Utc};
 use reeve_protocol::*;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
@@ -153,14 +152,14 @@ fn with_block(text: String, block: Option<String>) -> String {
 /// `story` for `story show`: with the urgent lines, then the promise line, after the first line, and the
 /// relations block and the web links block last. A blocker is printed by its key and nothing else: a `StoryDto` holds no more of it, and
 /// whether it holds the story back is the readiness reasons' to say, not this block's.
-pub fn story_show(s: &StoryDto, now: DateTime<Utc>) -> String {
-    story_with_relations(s, &[], now)
+pub fn story_show(s: &StoryDto) -> String {
+    story_with_relations(s, &[])
 }
 
 /// `story_show` for `story context`, which has the blocker stories: a blocker found in `blockers` is printed with
 /// its title, state and owner.
-pub fn story_with_relations(s: &StoryDto, blockers: &[StoryDto], now: DateTime<Utc>) -> String {
-    let mut lines = urgent_lines(s.urgent_mark.as_ref(), &s.urgent_sources, &s.key, now);
+pub fn story_with_relations(s: &StoryDto, blockers: &[StoryDto]) -> String {
+    let mut lines = urgent_lines(s.urgent_mark.as_ref(), &s.urgent_sources, &s.key);
     lines.extend(s.promise.as_ref().map(promise::line_text));
     let blocked_by: Vec<BlockerLine<'_>> = s
         .blocked_by
@@ -257,12 +256,12 @@ pub fn epic_promise_answer(e: &EpicDto) -> String {
 
 /// `initiative` for `initiative show`: with the urgent lines after the first line, and the relations block
 /// and the web links block last.
-pub fn initiative_show(i: &InitiativeDto, now: DateTime<Utc>) -> String {
+pub fn initiative_show(i: &InitiativeDto) -> String {
     with_block(
         with_block(
             with_urgency(
                 initiative(i),
-                urgent_lines(i.urgent_mark.as_ref(), &i.urgent_sources, &i.key, now),
+                urgent_lines(i.urgent_mark.as_ref(), &i.urgent_sources, &i.key),
             ),
             relations(&[], i.links.as_deref().unwrap_or(&[])),
         ),
@@ -272,8 +271,8 @@ pub fn initiative_show(i: &InitiativeDto, now: DateTime<Utc>) -> String {
 
 /// `epic` for `epic show`: with the urgent lines, then the promise line, after the first line, and the relations
 /// block and the web links block last.
-pub fn epic_show(e: &EpicDto, now: DateTime<Utc>) -> String {
-    let mut lines = urgent_lines(e.urgent_mark.as_ref(), &e.urgent_sources, &e.key, now);
+pub fn epic_show(e: &EpicDto) -> String {
+    let mut lines = urgent_lines(e.urgent_mark.as_ref(), &e.urgent_sources, &e.key);
     lines.extend(e.promise.as_ref().map(promise::epic_line_text));
     with_block(
         with_block(
@@ -285,25 +284,22 @@ pub fn epic_show(e: &EpicDto, now: DateTime<Utc>) -> String {
 }
 
 /// The answer to marking an item urgent: its mark line (`!` after the key once the server counts it urgent), then
-/// the urgent lines. The server's `sources` decide urgency; nothing here reads the mark's timestamps.
+/// the urgent lines. The server's `sources` decide urgency, and its `stale` and `age_days` word the mark; nothing here
+/// reads a clock.
 pub fn urgent_answer(
     level: Level,
     key: &Key,
     own: Option<&UrgentMarkDto>,
     sources: &[ItemRefDto],
-    now: DateTime<Utc>,
 ) -> String {
     let first = format!("{}{}", mark(level, key), urgent_marker(sources));
-    with_urgency(first, urgent_lines(own, sources, key, now))
+    with_urgency(first, urgent_lines(own, sources, key))
 }
 
 /// The war room's rows, one per line, or its empty text.
-/// `<glyph> <KEY> <title> · in <initiative title> · <own mark text>[ · done]`. An initiative row's `initiative` is the
-/// row itself, so only epic and story rows name one.
-pub fn war_room_rows<'a>(
-    rows: impl IntoIterator<Item = &'a WarRoomEntryDto>,
-    now: DateTime<Utc>,
-) -> String {
+/// `<glyph> <KEY> <title> · in <initiative title> · <own mark text>[ · done: makes nothing urgent]`. An initiative
+/// row's `initiative` is the row itself, so only epic and story rows name one.
+pub fn war_room_rows<'a>(rows: impl IntoIterator<Item = &'a WarRoomEntryDto>) -> String {
     let lines: Vec<String> = rows
         .into_iter()
         .map(|r| {
@@ -317,9 +313,9 @@ pub fn war_room_rows<'a>(
             {
                 parts.push(format!("in {}", line(&i.title)));
             }
-            parts.push(own_mark_text(&r.mark, now));
+            parts.push(own_mark_text(&r.mark));
             if r.mark.done {
-                parts.push("done".into());
+                parts.push("done: makes nothing urgent".into());
             }
             parts.join(" · ")
         })
@@ -901,15 +897,15 @@ pub(crate) fn continued(text: &str, indent: &str) -> String {
     out
 }
 
-/// The context bundle as Markdown at a given instant. Every required decision's record path appears as stored, unless it
+/// The context bundle as Markdown. Every required decision's record path appears as stored, unless it
 /// holds a character that could drive the terminal; `--json` is the exact form. The story's urgent lines follow its
 /// title line. The description and the briefs are long text, through `block` here as at every other long-text site.
-pub fn context_markdown(c: &StoryContextDto, now: DateTime<Utc>) -> String {
+pub fn context_markdown(c: &StoryContextDto) -> String {
     let mut o = String::new();
     let _ = writeln!(
         o,
         "# Story\n\n{}\n",
-        story_with_relations(&c.story, &c.blockers, now)
+        story_with_relations(&c.story, &c.blockers)
     );
     if !c.story.description.is_empty() {
         let _ = writeln!(o, "{}\n", block(&c.story.description));
@@ -1811,15 +1807,17 @@ mod tests {
         }
     }
 
-    fn own_mark(active: bool, done: bool) -> UrgentMarkDto {
+    /// A mark by dana: two days old, or sixteen and stale; the age and staleness are the server's.
+    fn own_mark(stale: bool, done: bool) -> UrgentMarkDto {
         UrgentMarkDto {
             at: chrono::Utc.with_ymd_and_hms(2026, 11, 8, 12, 0, 0).unwrap(),
             by: "dana@example.com".into(),
             reason: None,
-            expires_at: chrono::Utc
-                .with_ymd_and_hms(2026, 11, 20, 12, 0, 0)
+            stale_since: chrono::Utc
+                .with_ymd_and_hms(2026, 11, 22, 12, 0, 0)
                 .unwrap(),
-            active,
+            stale,
+            age_days: if stale { 16 } else { 2 },
             done,
         }
     }
@@ -1899,7 +1897,7 @@ mod tests {
     fn marked() -> UrgentMarkDto {
         UrgentMarkDto {
             reason: Some("customer waiting".into()),
-            ..own_mark(true, false)
+            ..own_mark(false, false)
         }
     }
 
@@ -2057,7 +2055,7 @@ mod tests {
                     "/prs/0/url",
                 ],
             );
-            let shown = assert_one_line(&s, &paths, |s| story_show(s, now()));
+            let shown = assert_one_line(&s, &paths, story_show);
             assert_shown(
                 &shown,
                 &[
@@ -2092,7 +2090,7 @@ mod tests {
             let shown = assert_one_line(
                 &(s, vec![blocker()]),
                 &paths.under("/0").and(blocker_paths().under("/1/*")),
-                |(s, b)| story_with_relations(s, b, now()),
+                |(s, b)| story_with_relations(s, b),
             );
             assert_shown(&shown, &["/1/0/title", "/1/0/owner"]);
         }
@@ -2362,7 +2360,7 @@ mod tests {
             ],
         );
         assert_shown(
-            &assert_one_line(&i, &Paths::none(), |i| initiative_show(i, now())),
+            &assert_one_line(&i, &Paths::none(), initiative_show),
             &[
                 "/urgent_mark/reason",
                 "/links/0/label",
@@ -2376,7 +2374,7 @@ mod tests {
             &["/title", "/external_ref"],
         );
         assert_shown(
-            &assert_one_line(&e, &Paths::none(), |e| epic_show(e, now())),
+            &assert_one_line(&e, &Paths::none(), epic_show),
             &[
                 "/urgent_mark/by",
                 "/promise/fact/to",
@@ -2406,7 +2404,7 @@ mod tests {
             ..war_room_row("ABC-1", ItemType::Story, Some("Leave"), false)
         }];
         assert_shown(
-            &assert_one_line(&rows, &Paths::none(), |rows| war_room_rows(rows, now())),
+            &assert_one_line(&rows, &Paths::none(), |rows| war_room_rows(rows)),
             &[
                 "/0/title",
                 "/0/initiative/title",
@@ -2502,7 +2500,7 @@ mod tests {
             .and(comment_paths().under("/comments/*"))
             .and(reasons_paths().under("/readiness/reasons"))
             .long(&["/story/description", "/epic/brief", "/initiative/brief"]);
-        let shown = assert_one_line(&ctx, &paths, |c| context_markdown(c, now()));
+        let shown = assert_one_line(&ctx, &paths, context_markdown);
         assert_shown(
             &shown,
             &[
@@ -2554,7 +2552,7 @@ mod tests {
             goals: vec![],
             attachments: vec![],
         };
-        let md = context_markdown(&ctx, now());
+        let md = context_markdown(&ctx);
         // The description, the initiative's brief and the epic's brief; the comment's body continues inside its list
         // item, and alone and under a `show` right of its header.
         assert_eq!(md.matches(TWO).count(), 3, "{md}");
@@ -2736,7 +2734,7 @@ mod tests {
                 comments: cs.clone(),
                 ..bare_context()
             };
-            let md = context_markdown(&ctx, now());
+            let md = context_markdown(&ctx);
             assert_eq!(crate::terminal::block(&md), md, "{md:?}");
             assert_only_real_comment_headers(&md, "- ", "    ", &cs);
         }
@@ -3404,7 +3402,7 @@ mod tests {
             ],
         );
         let shown = assert_one_line(&fixture, &Paths::none(), |(key, own, sources)| {
-            urgent_answer(Level::Story, key, own.as_ref(), sources, now())
+            urgent_answer(Level::Story, key, own.as_ref(), sources)
         });
         assert_shown(&shown, &["/1/by", "/1/reason"]);
     }
@@ -3447,7 +3445,7 @@ mod tests {
             chip_text, epic_chip_text, epic_line_text, line_text, sprint_row_text,
         };
         use crate::relations::{BlockerLine, relations};
-        use crate::urgency::{expiry, own_mark_text, urgent_lines};
+        use crate::urgency::{own_mark_text, urgent_lines};
         for ((own, epic), promise_fields, _) in promise_shapes() {
             let s = full_story(promised(own, epic));
             let paths = story_paths(own, epic);
@@ -3485,9 +3483,8 @@ mod tests {
             ["/to"]
         );
         let m = marked();
-        assert_no_stored_text(&m, &Paths::none(), |m| expiry(m, now()));
         assert_shown(
-            &assert_one_line(&m, &Paths::none(), |m| own_mark_text(m, now())),
+            &assert_one_line(&m, &Paths::none(), own_mark_text),
             &["/by", "/reason"],
         );
         let fixture = (
@@ -3500,7 +3497,7 @@ mod tests {
         );
         assert_shown(
             &assert_one_line(&fixture, &Paths::none(), |(key, own, sources)| {
-                urgent_lines(own.as_ref(), sources, key, now()).join("\n")
+                urgent_lines(own.as_ref(), sources, key).join("\n")
             }),
             &["/1/by", "/1/reason"],
         );
@@ -3598,7 +3595,7 @@ mod tests {
     fn a_done_storys_active_mark_gets_no_bang() {
         let s = StoryDto {
             delivery: DeliveryState::Done,
-            urgent_mark: Some(own_mark(true, true)),
+            urgent_mark: Some(own_mark(false, true)),
             urgent_sources: vec![],
             ..dto(vec![])
         };
@@ -3621,46 +3618,53 @@ mod tests {
                 text: "It works".into(),
                 done: false,
             }],
-            urgent_mark: Some(own_mark(true, false)),
+            urgent_mark: Some(own_mark(false, false)),
             urgent_sources: vec![ref_("ABC-1", ItemType::Story)],
             ..dto(vec![])
         };
         let plain = story(&s);
         let mut want: Vec<&str> = plain.lines().collect();
-        want.insert(1, "  urgent · marked by dana, 2 d ago · expires in 10 d");
-        assert_eq!(story_show(&s, now()), want.join("\n"));
+        want.insert(1, "  urgent · marked by dana, 2 d ago");
+        assert_eq!(story_show(&s), want.join("\n"));
         assert!(plain.contains("\n  [ ] It works"), "{plain}");
     }
 
     #[test]
     fn urgent_answer_is_the_mark_line_then_the_urgent_lines() {
         let key: Key = "ABC-1".parse().unwrap();
-        let m = own_mark(true, false);
+        let m = own_mark(false, false);
         let out = urgent_answer(
             Level::Story,
             &key,
             Some(&m),
             &[ref_("ABC-1", ItemType::Story)],
-            now(),
         );
         assert_eq!(
             out,
             format!(
-                "{} !\n  urgent · marked by dana, 2 d ago · expires in 10 d",
+                "{} !\n  urgent · marked by dana, 2 d ago",
                 mark(Level::Story, &key)
             )
         );
-        // Nothing urgent by the server's count: no bang, and the expired own mark gets its line.
-        let m = own_mark(false, false);
-        let out = urgent_answer(Level::Epic, &key, Some(&m), &[], now());
+        // Nothing urgent by the server's count: no bang, and the done own mark gets its line, never called stale.
+        let m = own_mark(true, true);
+        let out = urgent_answer(Level::Epic, &key, Some(&m), &[]);
         assert!(out.starts_with(&mark(Level::Epic, &key)), "{out}");
         assert!(!out.lines().next().unwrap().ends_with('!'), "{out}");
-        // A done story's active mark: urgency comes from the sources (none), never from the mark.
-        let m = own_mark(true, true);
-        let out = urgent_answer(Level::Story, &key, Some(&m), &[], now());
+        assert_eq!(
+            out.lines().nth(1),
+            Some("  urgent mark · done: makes nothing urgent"),
+            "{out}"
+        );
+        // A done story's fresh mark: urgency comes from the sources (none), never from the mark.
+        let m = own_mark(false, true);
+        let out = urgent_answer(Level::Story, &key, Some(&m), &[]);
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(lines[0], mark(Level::Story, &key), "{out}");
-        assert_eq!(lines[1], "  urgent mark · done · expires in 10 d", "{out}");
+        assert_eq!(
+            lines[1], "  urgent mark · done: makes nothing urgent",
+            "{out}"
+        );
         assert_eq!(lines.len(), 2, "{out}");
     }
 
@@ -3678,7 +3682,7 @@ mod tests {
                 title: t.into(),
                 horizon: "h".into(),
             }),
-            mark: own_mark(true, done),
+            mark: own_mark(false, done),
         }
     }
 
@@ -3689,9 +3693,9 @@ mod tests {
             war_room_row("ABC-40", ItemType::Epic, Some("Payments"), false),
             war_room_row("ABC-9", ItemType::Story, None, true),
         ];
-        let out = war_room_rows(&rows, now());
+        let out = war_room_rows(&rows);
         let lines: Vec<&str> = out.lines().collect();
-        let tail = "marked by dana, 2 d ago · expires in 10 d";
+        let tail = "marked by dana, 2 d ago";
         assert_eq!(
             lines[0],
             format!(
@@ -3709,11 +3713,11 @@ mod tests {
         assert_eq!(
             lines[2],
             format!(
-                "{} t-ABC-9 · {tail} · done",
+                "{} t-ABC-9 · {tail} · done: makes nothing urgent",
                 mark(Level::Story, &rows[2].item.key)
             )
         );
-        assert_eq!(war_room_rows(&[], now()), "The war room is empty.");
+        assert_eq!(war_room_rows(&[]), "The war room is empty.");
     }
 
     #[test]
@@ -3733,7 +3737,7 @@ mod tests {
             ..initiative_dto()
         };
         assert_eq!(
-            initiative_show(&i, now()),
+            initiative_show(&i),
             format!("{}\n  urgent · via epic ABC-40", initiative(&i))
         );
         let e = EpicDto {
@@ -3741,7 +3745,7 @@ mod tests {
             ..epic_dto()
         };
         assert_eq!(
-            epic_show(&e, now()),
+            epic_show(&e),
             format!("{}\n  urgent · via story ABC-9", epic(&e))
         );
     }
@@ -3762,7 +3766,7 @@ mod tests {
             goals: vec![],
             attachments: vec![],
         };
-        let out = context_markdown(&c, now());
+        let out = context_markdown(&c);
         let lines: Vec<&str> = out.lines().collect();
         let at = lines
             .iter()
@@ -4738,7 +4742,7 @@ mod tests {
             links: Some(links.clone()),
             ..dto(vec![])
         };
-        let out = story_show(&s, now());
+        let out = story_show(&s);
         assert_eq!(
             out,
             format!(
@@ -4752,7 +4756,7 @@ mod tests {
                 links,
                 ..dto(vec![])
             };
-            assert_eq!(story_show(&plain, now()), story(&plain));
+            assert_eq!(story_show(&plain), story(&plain));
         }
         // An epic and an initiative have no blockers; the width follows the labels shown.
         let e = EpicDto {
@@ -4760,7 +4764,7 @@ mod tests {
             ..epic_dto()
         };
         assert_eq!(
-            epic_show(&e, now()),
+            epic_show(&e),
             format!(
                 "{}\nrelations:\n  relates to  ■ ABC-40 Reminder emails",
                 epic(&e)
@@ -4771,7 +4775,7 @@ mod tests {
             ..initiative_dto()
         };
         assert_eq!(
-            initiative_show(&i, now()),
+            initiative_show(&i),
             format!(
                 "{}\nrelations:\n  follows  ● ABC-25 Billing account",
                 initiative(&i)
@@ -4817,7 +4821,7 @@ mod tests {
             goals: vec![],
             attachments: vec![],
         };
-        let out = context_markdown(&c, now());
+        let out = context_markdown(&c);
         assert!(
             out.contains(
                 "relations:\n  blocked by        ● ABC-28 Invoice template (in review, mia@example.com)\n  blocked by        ▲ ABC-29 Numbering (todo, no owner)\n  is duplicated by  ● ABC-50 Old invoice\n"
@@ -4846,26 +4850,23 @@ mod tests {
             ..dto(vec![])
         };
         assert_eq!(
-            story_show(&s, now()),
+            story_show(&s),
             format!("{}\nrelations:\n  blocked by  ● ABC-28\n{block}", story(&s))
         );
         let e = EpicDto {
             web_links: Some(vec![page.clone()]),
             ..epic_dto()
         };
-        assert_eq!(epic_show(&e, now()), format!("{}\n{block}", epic(&e)));
+        assert_eq!(epic_show(&e), format!("{}\n{block}", epic(&e)));
         let i = InitiativeDto {
             web_links: Some(vec![page]),
             ..initiative_dto()
         };
-        assert_eq!(
-            initiative_show(&i, now()),
-            format!("{}\n{block}", initiative(&i))
-        );
+        assert_eq!(initiative_show(&i), format!("{}\n{block}", initiative(&i)));
         let plain = StoryDto {
             web_links: Some(vec![]),
             ..dto(vec![])
         };
-        assert_eq!(story_show(&plain, now()), story(&plain));
+        assert_eq!(story_show(&plain), story(&plain));
     }
 }

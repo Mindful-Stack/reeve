@@ -641,8 +641,9 @@ fn mark_state(item: ItemType) -> MarkState {
             by: "marker@x".into(),
             reason: Some("outage".into()),
         },
-        expires_at: day(23),
-        active: true,
+        stale_since: day(23),
+        stale: true,
+        age_days: 15,
         done: false,
     }
 }
@@ -650,7 +651,7 @@ fn mark_state(item: ItemType) -> MarkState {
 fn mark_json() -> Value {
     json!({
         "at": "2026-11-09T03:00:00Z", "by": "marker@x", "reason": "outage",
-        "expires_at": "2026-11-23T12:00:00Z", "active": true, "done": false
+        "stale_since": "2026-11-23T12:00:00Z", "stale": true, "age_days": 15, "done": false
     })
 }
 

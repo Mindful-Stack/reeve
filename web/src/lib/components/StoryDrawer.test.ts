@@ -852,8 +852,9 @@ describe('StoryDrawer urgent mark', () => {
 		at: '2026-11-07T00:00:00Z',
 		by: 'dana@example.com',
 		reason: 'customer waiting',
-		expires_at: '2099-01-01T00:00:00Z',
-		active: true,
+		stale_since: '2026-11-21T00:00:00Z',
+		stale: false,
+		age_days: 2,
 		done: false,
 		...over
 	});
@@ -963,7 +964,7 @@ describe('StoryDrawer urgent mark', () => {
 		expect(d.querySelector('.notice')).toBeNull();
 	});
 
-	it('a mark on a done story reads "Urgent mark · done" with Clear and no chip', async () => {
+	it('a mark on a done story reads "Urgent mark · done: makes nothing urgent" with Clear and no chip', async () => {
 		serve(storyDto({ ...story, delivery: 'done', resolution: 'completed', urgent_mark: mark({ done: true }), urgent_sources: [] }));
 		const d = await open();
 		const line = await vi.waitFor(() => {
@@ -972,7 +973,7 @@ describe('StoryDrawer urgent mark', () => {
 			expect(l).not.toBeNull();
 			return l!;
 		});
-		expect(line.textContent).toContain('Urgent mark · done · expires');
+		expect(line.textContent).toContain('Urgent mark · done: makes nothing urgent');
 		expect(d.querySelector('[data-testid="urgent-line"]')).toBeNull();
 		await openMenu(d);
 		expect(items().map((b) => b.textContent)).toEqual(['Clear urgent mark']);
@@ -980,15 +981,15 @@ describe('StoryDrawer urgent mark', () => {
 		await vi.waitFor(() => expect(net.sent.some((s) => s.method === 'DELETE' && s.path === '/api/v1/stories/RV-5/urgent')).toBe(true));
 	});
 
-	it('a done and no-longer-active mark shows only the done line: no expired line, one Clear', async () => {
-		serve(storyDto({ ...story, delivery: 'done', resolution: 'completed', urgent_mark: mark({ done: true, active: false }), urgent_sources: [] }));
+	it("a done story's stale mark shows only the done line: one Clear", async () => {
+		serve(storyDto({ ...story, delivery: 'done', resolution: 'completed', urgent_mark: mark({ done: true, stale: true, age_days: 16 }), urgent_sources: [] }));
 		const d = await open();
 		await vi.waitFor(() => {
 			flushSync();
 			expect(d.querySelector('[data-testid="urgent-done"]')).not.toBeNull();
 		});
-		expect(d.querySelector('[data-testid="urgent-expired"]')).toBeNull();
-		expect(d.querySelector('button[aria-label="Re-mark RV-5"]')).toBeNull();
+		expect(d.textContent).not.toContain('stale');
+		expect(d.querySelector('button[aria-label="Renew urgent mark on RV-5"]')).toBeNull();
 		expect(d.querySelectorAll('button[aria-label="Clear urgent mark on RV-5"]')).toHaveLength(1);
 		// A same-labelled button elsewhere on the page must not take the focus.
 		const other = document.createElement('button');
@@ -1004,29 +1005,14 @@ describe('StoryDrawer urgent mark', () => {
 		expect(d.contains(document.activeElement)).toBe(true);
 	});
 
-	it('after a re-mark the focus returns to the drawer actions button, not another with the same label', async () => {
-		serve(storyDto({ ...story, urgent_mark: mark({ active: false, expires_at: '2026-11-01T00:00:00Z' }), urgent_sources: [] }));
+	it("a stale own mark reads '· stale' on the urgent line", async () => {
+		serve(storyDto({ ...story, urgent_mark: mark({ stale: true, age_days: 16 }), urgent_sources: [{ key: 'RV-5', item: 'story' }] }));
 		const d = await open();
-		const remark = await vi.waitFor(() => {
-			flushSync();
-			const b = d.querySelector<HTMLButtonElement>('button[aria-label="Re-mark RV-5"]');
-			expect(b).not.toBeNull();
-			return b!;
-		});
-		const other = document.createElement('button');
-		other.setAttribute('aria-label', 'More actions for RV-5');
-		document.body.prepend(other);
-		remark.focus();
-		remark.click();
-		flushSync();
-		await tick();
-		[...document.body.querySelectorAll<HTMLButtonElement>('dialog button')].find((b) => b.textContent === 'Mark urgent')!.click();
 		await vi.waitFor(() => {
 			flushSync();
-			expect(document.body.querySelector('dialog')).toBeNull();
-			expect(document.activeElement).toBe(d.querySelector('[data-control="story-actions"]'));
+			expect(d.querySelector('[data-testid="urgent-line"]')?.textContent).toContain('marked by dana, 16 d ago');
 		});
-		expect(document.activeElement).not.toBe(other);
+		expect(d.querySelector('[data-testid="urgent-line"]')!.textContent).toContain("'customer waiting' · stale");
 	});
 
 	it('hides Mark urgent… on a done story', async () => {

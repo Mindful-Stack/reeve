@@ -1848,7 +1848,7 @@
               },
               {
                 "$ref": "#/components/schemas/UrgentMarkDto",
-                "description": "The urgent mark stored on this item, active or expired (kb/ADR-0017). Servers always send it."
+                "description": "The urgent mark stored on this item, fresh or stale (kb/ADR-0024). Servers always send it."
               }
             ]
           },
@@ -2761,7 +2761,7 @@
               },
               {
                 "$ref": "#/components/schemas/UrgentMarkDto",
-                "description": "The urgent mark stored on this item, active or expired (kb/ADR-0017). Servers always send it."
+                "description": "The urgent mark stored on this item, fresh or stale (kb/ADR-0024). Servers always send it."
               }
             ]
           },
@@ -3048,7 +3048,7 @@
         "type": "object"
       },
       "MarkUrgent": {
-        "description": "Mark (or renew) an item urgent; the reason is optional, at most 200 characters.",
+        "description": "Mark an item urgent, replacing any mark it had (its age restarts); the reason is optional, at most 200 characters.",
         "properties": {
           "reason": {
             "type": [
@@ -3896,6 +3896,42 @@
           "unknown"
         ],
         "type": "string"
+      },
+      "PromiseMark": {
+        "additionalProperties": false,
+        "description": "`POST /war-room/promise`: turn the urgent mark on a story or an epic into a promise in one action (kb/ADR-0024 R4):\nthe promise is set as `SetPromise` sets it, then the mark is cleared. A date or a sprint shortcut, exactly one;\n`to` left out keeps the current recipient, `\"\"` clears it. Any other field is refused.",
+        "properties": {
+          "item": {
+            "$ref": "#/components/schemas/ItemRefDto"
+          },
+          "on": {
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shortcut": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PromiseShortcut"
+              }
+            ]
+          },
+          "to": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "item"
+        ],
+        "type": "object"
       },
       "PromiseShortcut": {
         "description": "A sprint whose planned end a promise takes (R6): the active sprint or the draft (next) one.",
@@ -5683,7 +5719,7 @@
                       },
                       {
                         "$ref": "#/components/schemas/UrgentMarkDto",
-                        "description": "The urgent mark stored on this item, active or expired (kb/ADR-0017). Servers always send it."
+                        "description": "The urgent mark stored on this item, fresh or stale (kb/ADR-0024). Servers always send it."
                       }
                     ]
                   },
@@ -6436,7 +6472,7 @@
                       },
                       {
                         "$ref": "#/components/schemas/UrgentMarkDto",
-                        "description": "The urgent mark stored on this item, active or expired (kb/ADR-0017). Servers always send it."
+                        "description": "The urgent mark stored on this item, fresh or stale (kb/ADR-0024). Servers always send it."
                       }
                     ]
                   },
@@ -8093,7 +8129,7 @@
                       },
                       {
                         "$ref": "#/components/schemas/UrgentMarkDto",
-                        "description": "The urgent mark stored on this item, active or expired (kb/ADR-0017). Servers always send it."
+                        "description": "The urgent mark stored on this item, fresh or stale (kb/ADR-0024). Servers always send it."
                       }
                     ]
                   },
@@ -9036,7 +9072,7 @@
                         },
                         {
                           "$ref": "#/components/schemas/UrgentMarkDto",
-                          "description": "The urgent mark stored on this item, active or expired (kb/ADR-0017). Servers always send it."
+                          "description": "The urgent mark stored on this item, fresh or stale (kb/ADR-0024). Servers always send it."
                         }
                       ]
                     },
@@ -9379,7 +9415,7 @@
                         },
                         {
                           "$ref": "#/components/schemas/UrgentMarkDto",
-                          "description": "The urgent mark stored on this item, active or expired (kb/ADR-0017). Servers always send it."
+                          "description": "The urgent mark stored on this item, fresh or stale (kb/ADR-0024). Servers always send it."
                         }
                       ]
                     },
@@ -10338,7 +10374,7 @@
               },
               "value": {
                 "items": {
-                  "description": "One row of the war room: a stored mark, active or expired.",
+                  "description": "One row of the war room: a stored mark, fresh, stale or on a done story.",
                   "properties": {
                     "initiative": {
                       "oneOf": [
@@ -11169,7 +11205,7 @@
               },
               {
                 "$ref": "#/components/schemas/UrgentMarkDto",
-                "description": "The urgent mark stored on this item, active or expired (kb/ADR-0017). Servers always send it."
+                "description": "The urgent mark stored on this item, fresh or stale (kb/ADR-0024). Servers always send it."
               }
             ]
           },
@@ -11387,10 +11423,12 @@
         "type": "string"
       },
       "UrgentMarkDto": {
-        "description": "The urgent mark stored on an item (kb/ADR-0017). `expires_at` and `active` are the server's answer; clients never\ncompute expiry. `done`: the marked item is a done story, so the mark makes nothing urgent.",
+        "description": "The urgent mark stored on an item (kb/ADR-0024). `stale_since` (one sprint length after `at`), `stale` and\n`age_days` (whole days since `at`) are computed by the server on read; clients never derive them from their own\nclock. `done`: the marked item is a done story, so the mark makes nothing urgent.",
         "properties": {
-          "active": {
-            "type": "boolean"
+          "age_days": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
           },
           "at": {
             "format": "date-time",
@@ -11402,22 +11440,26 @@
           "done": {
             "type": "boolean"
           },
-          "expires_at": {
-            "format": "date-time",
-            "type": "string"
-          },
           "reason": {
             "type": [
               "string",
               "null"
             ]
+          },
+          "stale": {
+            "type": "boolean"
+          },
+          "stale_since": {
+            "format": "date-time",
+            "type": "string"
           }
         },
         "required": [
           "at",
           "by",
-          "expires_at",
-          "active",
+          "stale_since",
+          "stale",
+          "age_days",
           "done"
         ],
         "type": "object"
@@ -11489,7 +11531,7 @@
         "type": "string"
       },
       "WarRoomEntryDto": {
-        "description": "One row of the war room: a stored mark, active or expired.",
+        "description": "One row of the war room: a stored mark, fresh, stale or on a done story.",
         "properties": {
           "initiative": {
             "oneOf": [
@@ -20793,6 +20835,88 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/WarRoomItems"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Vec_WarRoomEntryDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Empty"
+                }
+              }
+            },
+            "description": "validation error"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Empty"
+                }
+              }
+            },
+            "description": "unauthenticated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Empty"
+                }
+              }
+            },
+            "description": "not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Empty"
+                }
+              }
+            },
+            "description": "version conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Empty"
+                }
+              }
+            },
+            "description": "refused with reasons"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/war-room/promise": {
+      "post": {
+        "operationId": "war_room_promise",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromiseMark"
               }
             }
           },

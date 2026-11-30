@@ -72,9 +72,9 @@
 	// Urgent: the server's sources are non-empty (a done story has none). The ring is an inset shadow, distinct from
 	// `.fresh`'s accent border, and the chip keeps the word so it is never colour alone.
 	const urgent = $derived(s.urgent_sources.length > 0);
-	/** Tooltip text; `now` is read at each evaluation, so the expiry never freezes. */
+	/** Tooltip text. */
 	function urgentTip(): string {
-		return urgentLine(s.urgent_mark, s.urgent_sources, s.key, new Date(), (r) => (r.item === 'epic' && r.key === s.epic ? epicTitle : undefined));
+		return urgentLine(s.urgent_mark, s.urgent_sources, s.key, (r) => (r.item === 'epic' && r.key === s.epic ? epicTitle : undefined));
 	}
 </script>
 

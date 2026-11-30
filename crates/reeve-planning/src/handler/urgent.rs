@@ -1,7 +1,7 @@
-//! Urgent marks (kb/ADR-0017): marking, clearing, the war room, and the urgency every DTO assembler reads.
+//! Urgent marks (kb/ADR-0024): marking, renewing, clearing, the war room, and the urgency every DTO assembler reads.
 use super::*;
 use crate::domain::items::{Epic, Initiative, Story};
-use crate::domain::urgency::{Lineage, MarkState, Urgency, UrgentMark, expires_at, urgency};
+use crate::domain::urgency::{Lineage, MarkState, Urgency, UrgentMark, urgency};
 use std::collections::HashMap;
 
 const MAX_REASON: usize = 200;
@@ -37,9 +37,9 @@ fn clean_reason(r: Option<String>) -> Result<Option<String>, HandlerError> {
 }
 
 impl Handlers {
-    /// The urgency of every item, from the caller's snapshot: three statements when an active mark reaches an epic or
-    /// initiative, one otherwise. Every DTO assembler reads it once per snapshot, on the transaction that reads its
-    /// rows, and passes it down; the export computes it on its own transaction.
+    /// The urgency of every item, from the caller's snapshot: three statements when a mark on an unfinished item
+    /// reaches an epic or initiative, one otherwise. Every DTO assembler reads it once per snapshot, on the transaction
+    /// that reads its rows, and passes it down; the export computes it on its own transaction.
     pub async fn urgency_in(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -49,8 +49,9 @@ impl Handlers {
         let mut epics = Vec::new();
         let mut initiatives = Vec::new();
         for m in &marks {
-            // Expired marks and marks on done stories make nothing urgent, so their lineage is not needed.
-            if m.done || now >= expires_at(m.mark.at, self.settings.sprint_length_days) {
+            // A mark on a done story makes nothing urgent, so its lineage is not needed; a stale mark spreads as a
+            // fresh one does (kb/ADR-0024 R3, R5), so its lineage is read.
+            if m.done {
                 continue;
             }
             match m.item {
@@ -72,7 +73,8 @@ impl Handlers {
         ))
     }
 
-    /// Marks (or renews) one item; the reason is optional. Interactive only (kb/ADR-0017 R4).
+    /// Marks one item, replacing any mark it had (its age restarts); the reason is optional. Interactive only
+    /// (kb/ADR-0024 R2, R6).
     pub async fn mark_urgent(
         &self,
         c: &Ctx,
@@ -109,7 +111,8 @@ impl Handlers {
         {
             return Err(HandlerError::NotFound);
         }
-        self.record_marked(tx, c, item, key, &reason).await
+        self.record_marked(tx, c, item, key, "urgent_marked", &reason)
+            .await
     }
 
     async fn record_marked(
@@ -118,6 +121,7 @@ impl Handlers {
         c: &Ctx,
         item: ItemType,
         key: &Key,
+        action: &'static str,
         reason: &Option<String>,
     ) -> Result<(), HandlerError> {
         let name = item_name(item);
@@ -128,7 +132,7 @@ impl Handlers {
                     c,
                     name,
                     &key.to_string(),
-                    "urgent_marked",
+                    action,
                     serde_json::json!({"item_type": name, "reason": reason}),
                 ),
             )
@@ -148,37 +152,41 @@ impl Handlers {
             return Err(HandlerError::NotFound);
         }
         let mut tx = self.pool.begin().await?;
-        self.clear_in(&mut tx, c, item, key).await?;
+        self.clear_in(&mut tx, c, item, key, None).await?;
         tx.commit().await?;
         Ok(())
     }
 
-    async fn clear_in(
+    /// Clears one item's mark inside the caller's transaction and answers whether it cleared one; no entry when it
+    /// carried none. `from` names the action that cleared it (`urgent_mark` when a promise replaced it) and is added to
+    /// the `urgent_cleared` payload.
+    pub(super) async fn clear_in(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         c: &Ctx,
         item: ItemType,
         key: &Key,
-    ) -> Result<(), HandlerError> {
-        if self.ports.urgency.clear_urgent_mark(tx, item, key).await? {
-            let name = item_name(item);
-            self.activity
-                .record(
-                    tx,
-                    self.rec(
-                        c,
-                        name,
-                        &key.to_string(),
-                        "urgent_cleared",
-                        serde_json::json!({"item_type": name}),
-                    ),
-                )
-                .await?;
+        from: Option<&str>,
+    ) -> Result<bool, HandlerError> {
+        if !self.ports.urgency.clear_urgent_mark(tx, item, key).await? {
+            return Ok(false);
         }
-        Ok(())
+        let name = item_name(item);
+        let mut payload = serde_json::json!({"item_type": name});
+        if let Some(f) = from {
+            payload["from"] = f.into();
+        }
+        self.activity
+            .record(
+                tx,
+                self.rec(c, name, &key.to_string(), "urgent_cleared", payload),
+            )
+            .await?;
+        Ok(true)
     }
 
-    /// Every stored mark, active ones first, each group oldest first, from one read-only snapshot.
+    /// Every stored mark: fresh marks, then stale ones, then marks on done stories, each group oldest first, from one
+    /// read-only snapshot.
     pub async fn war_room(&self, now: DateTime<Utc>) -> Result<Vec<WarRoomEntry>, HandlerError> {
         let mut tx = self
             .pool
@@ -274,7 +282,17 @@ impl Handlers {
                 })
             })
             .collect();
-        out.sort_by_key(|e| (!e.state.active, e.state.mark.at, e.key.number()));
+        // Fresh, then stale, then done stories' (kb/ADR-0024 R4: the stale ones are the question the war room asks).
+        out.sort_by_key(|e| {
+            let group = if e.state.done {
+                2
+            } else if e.state.stale {
+                1
+            } else {
+                0
+            };
+            (group, e.state.mark.at, e.key.number())
+        });
         Ok(out)
     }
 
@@ -288,14 +306,14 @@ impl Handlers {
         interactive(c)?;
         let (mut tx, items) = self.bulk_begin(items).await?;
         for (t, k) in &items {
-            self.clear_in(&mut tx, c, *t, k).await?;
+            self.clear_in(&mut tx, c, *t, k, None).await?;
         }
         tx.commit().await?;
         Ok(())
     }
 
-    /// Re-marks exactly the listed items, each keeping the reason its row holds when the renewal writes (never one
-    /// read earlier, so a reason set meanwhile survives); an item without a mark is skipped.
+    /// Renews exactly the listed items (logged `urgent_renewed`), each keeping the reason its row holds when the
+    /// renewal writes (never one read earlier, so a reason set meanwhile survives); an item without a mark is skipped.
     pub async fn war_room_renew(
         &self,
         c: &Ctx,
@@ -311,7 +329,8 @@ impl Handlers {
                 .renew_urgent_mark(&mut tx, *t, k, c.now, &c.actor)
                 .await?
             {
-                self.record_marked(&mut tx, c, *t, k, &reason).await?;
+                self.record_marked(&mut tx, c, *t, k, "urgent_renewed", &reason)
+                    .await?;
             }
         }
         tx.commit().await?;

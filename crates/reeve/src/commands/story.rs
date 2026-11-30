@@ -203,7 +203,7 @@ pub enum Story {
         #[arg(long)]
         by: KeyRef,
     },
-    /// Mark the story urgent for one cycle, or renew its mark; --clear removes it (interactive tokens only).
+    /// Mark urgent; marking again replaces the mark and restarts its age; --clear removes it (interactive tokens only).
     Urgent {
         /// Story key.
         key: KeyRef,
@@ -386,8 +386,7 @@ pub async fn run(c: &Client, s: Story, json: bool) -> anyhow::Result<i32> {
         }
         Story::Show { key } => {
             let out = c.get::<StoryDto>(&format!("/stories/{key}")).await?;
-            let now = chrono::Utc::now();
-            finish(out, json, |s| crate::render::story_show(s, now))
+            finish(out, json, crate::render::story_show)
         }
         Story::Ls {
             epic,
@@ -599,8 +598,7 @@ pub async fn run(c: &Client, s: Story, json: bool) -> anyhow::Result<i32> {
             let out = c
                 .get::<StoryContextDto>(&format!("/stories/{key}/context"))
                 .await?;
-            let now = chrono::Utc::now();
-            finish(out, json, |x| crate::render::context_markdown(x, now))
+            finish(out, json, crate::render::context_markdown)
         }
         Story::Block { key, by } => finish(
             c.post::<reeve_protocol::Empty>(
