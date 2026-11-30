@@ -869,13 +869,22 @@ impl State {
     }
 
     /// The selected story's key when `a` may run on it now; otherwise its reason is in the status line. After a write
-    /// whose outcome is unknown, every urgency action waits for the fresh read (`Entry::mark_pending`).
+    /// whose outcome is unknown, every urgency action waits for the fresh read (`Entry::mark_pending`); when that read
+    /// failed, they say so and wait for `r`.
     fn urgent_target(&mut self, a: Action, now: Instant) -> Option<Key> {
         let (key, blocked) = match self.board.writable(self.session.read_only()) {
-            // The board's mark may be one a write just replaced: wait for the read that write triggered.
+            // The board's mark may be one a write just replaced: wait for the read that write triggered, or, when it
+            // failed, for the one `r` sends.
             Ok(e) if e.mark_pending => (
                 e.item.story.key.clone(),
-                Some(urgent::REFRESHING.to_string()),
+                Some(
+                    if self.board.mark_refresh_failed() {
+                        urgent::NOT_REFRESHED
+                    } else {
+                        urgent::REFRESHING
+                    }
+                    .to_string(),
+                ),
             ),
             Ok(e) => (e.item.story.key.clone(), urgent::blocked(&e.item.story, a)),
             Err(why) => {

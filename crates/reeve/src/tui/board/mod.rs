@@ -158,6 +158,10 @@ impl State {
     pub fn stale(&self) -> Option<&str> {
         self.stale.as_deref()
     }
+    /// The last load failed and none is out: a pending mark waits for `r` (or live's next refetch).
+    pub fn mark_refresh_failed(&self) -> bool {
+        self.stale.is_some() && !self.in_flight
+    }
     pub fn filter(&self) -> Filter {
         self.filter
     }
@@ -248,15 +252,6 @@ impl State {
         }
     }
 
-    /// The read a pending mark waited for failed, and no other read is queued: the urgency actions act again on the
-    /// mark the board holds (the failure is in the status line and the board shows it is stale), and the server
-    /// refuses what no longer applies. Without this, `u`, `U` and `p` would wait until a manual refresh.
-    fn release_mark_gates(&mut self) {
-        for e in self.entries.values_mut() {
-            e.mark_pending = false;
-        }
-    }
-
     fn apply_reply(&mut self, sent: Seq, story: &StoryDto) {
         if let Some(e) = self.entries.get_mut(&story.key)
             && e.seq < sent
@@ -322,14 +317,18 @@ impl State {
             }
             Msg::Loaded { stamp, result } => {
                 self.in_flight = false;
-                if stamp.sent <= self.written {
-                    // Sent before a write completed or an activity entry arrived: its snapshot may predate that change.
-                    self.queued = false;
-                    o.extend(self.request_load());
-                    return o;
-                }
+                // A failure is handled first, whenever its request was sent: it holds no snapshot to discard, so it is
+                // reported rather than silently retried, and a pending mark stays pending (the urgency actions say the
+                // mark could not be refreshed) until a load succeeds: live's refetch, a queued load, or `r`.
                 match result {
                     Completion::Ok(Reply::Stories(list)) => {
+                        if stamp.sent <= self.written {
+                            // Sent before a write completed or an activity entry arrived: its snapshot may predate that
+                            // change.
+                            self.queued = false;
+                            o.extend(self.request_load());
+                            return o;
+                        }
                         let before = self.place(cx);
                         self.apply_load(stamp.sent, list);
                         self.loaded = true;
@@ -339,15 +338,9 @@ impl State {
                     Completion::Failed(f) => {
                         o.status(format!("refresh failed: {}", describe(&f)));
                         self.stale = Some(describe(&f));
-                        if !self.queued {
-                            self.release_mark_gates();
-                        }
                     }
                     other => {
                         self.stale = Some(format!("unexpected reply: {other:?}"));
-                        if !self.queued {
-                            self.release_mark_gates();
-                        }
                     }
                 }
                 if std::mem::take(&mut self.queued) {
@@ -818,6 +811,47 @@ mod tests {
             b.get(&key("ABC-2")).is_some(),
             "a load sent after the entry applies"
         );
+    }
+
+    /// A failed read is handled as a failure even when an activity entry made its snapshot stale: there is no snapshot
+    /// to discard, so it is not silently retried, the failure shows, and a pending mark stays pending until a load
+    /// succeeds (live's debounced refetch, or `r`).
+    #[test]
+    fn a_failed_load_that_an_invalidate_made_stale_is_reported_not_silently_retried() {
+        let mut b = loaded(vec![story("ABC-1", Todo, 1)], 1);
+        let _ = b.on_note(&Note::WriteStarted(key("ABC-1")), &cx());
+        let o = b.on_note(
+            &Note::WriteFinished {
+                key: key("ABC-1"),
+                stamp: stamp(4, 6),
+                outcome: WriteOutcome::Unknown,
+            },
+            &cx(),
+        );
+        assert_eq!(requests(&o.effects).len(), 1, "the write's reload, sent 7");
+        let _ = b.on_note(&Note::Invalidate, &Ctx { seq: 8, ..cx() });
+        let o = b.update(
+            Msg::Loaded {
+                stamp: stamp(7, 8),
+                result: Completion::Failed(Failure::Transport("timed out".into())),
+            },
+            &cx(),
+        );
+        assert!(requests(&o.effects).is_empty(), "no silent retry");
+        assert_eq!(b.stale(), Some("no answer: timed out"));
+        assert!(b.mark_refresh_failed());
+        assert!(b.get(&key("ABC-1")).unwrap().mark_pending);
+        // A load that succeeds clears it.
+        let _ = b.on_note(&Note::Refetch, &cx());
+        let _ = b.update(
+            Msg::Loaded {
+                stamp: stamp(9, 9),
+                result: stories(vec![story("ABC-1", Todo, 1)]),
+            },
+            &cx(),
+        );
+        assert!(!b.mark_refresh_failed());
+        assert!(!b.get(&key("ABC-1")).unwrap().mark_pending);
     }
 
     #[test]

@@ -26,6 +26,8 @@ const PROMISE_NOT_WHEN_DONE: &str = "done stories cannot be promised";
 /// Why `u`, `U` or `p` does nothing right after a write on the story whose outcome the board learns only from its
 /// next read (a renewal or a conversion): the mark on the board may be the one that write replaced.
 pub const REFRESHING: &str = "the urgent mark is still refreshing";
+/// The read a pending mark waited for failed and none is out: `r` reads again.
+pub const NOT_REFRESHED: &str = "the urgent mark could not be refreshed; press r to retry";
 /// The server's cap on a reason, in characters; the prompt keeps a longer one, as the web's `maxlength` does.
 const REASON_MAX: usize = 200;
 

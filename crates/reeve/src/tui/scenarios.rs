@@ -1421,20 +1421,44 @@ fn after_a_renewal_the_mark_actions_wait_for_the_fresh_read() {
 }
 
 #[test]
-fn a_failed_read_after_a_renewal_does_not_strand_the_mark_actions() {
+fn a_failed_read_after_a_renewal_keeps_the_mark_actions_waiting_and_says_how_to_retry() {
     let mut sim = Sim::loaded(TokenKind::Interactive, vec![my_stale_story(3)]);
     sim.char('u');
     sim.reply(is_renew, Completion::Ok(Reply::WarRoom(vec![])));
-    // The read the renewal caused fails, and nothing else will read again: the failure shows, and the gate opens.
+    // The read the renewal caused fails: the board still holds the mark the renewal replaced, so neither a second
+    // renewal, a clear nor a promise may act on it; each says how to get the fresh mark.
     sim.reply(
         is_stories,
         Completion::Failed(Failure::Transport("timed out".into())),
     );
     assert!(!sim.has_pending(is_stories), "no read in flight");
     assert_eq!(sim.status(), "refresh failed: no answer: timed out");
+    assert!(sim.s.board.get(&key("ABC-1")).unwrap().mark_pending);
+    for c in ['u', 'U', 'p'] {
+        sim.char(c);
+        assert_eq!(sim.s.overlay(), None, "{c}: no prompt");
+        assert_eq!(
+            sim.status(),
+            "ABC-1: the urgent mark could not be refreshed; press r to retry",
+            "{c}"
+        );
+    }
+    assert!(!sim.has_pending(is_renew), "no second renewal");
+    assert!(
+        !sim.has_pending(|r| matches!(r, Request::ClearUrgent { .. })),
+        "no clear"
+    );
+    // r reads again: while it is out the mark is refreshing; once it lands the gate opens on the mark it holds.
+    sim.char('r');
+    assert!(sim.has_pending(is_stories));
+    sim.char('p');
+    assert_eq!(sim.status(), "ABC-1: the urgent mark is still refreshing");
+    let mut renewed = my_stale_story(3);
+    renewed.story.urgent_mark = Some(own_mark());
+    sim.reply(is_stories, stories(vec![renewed]));
     assert!(!sim.s.board.get(&key("ABC-1")).unwrap().mark_pending);
-    sim.char('u');
-    assert!(sim.has_pending(is_renew), "the mark actions act again");
+    sim.char('p');
+    assert_eq!(sim.status(), "ABC-1: the urgent mark is not stale");
 }
 
 #[test]
