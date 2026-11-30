@@ -11,6 +11,7 @@
 	import { errorMessage } from '#lib/format.ts';
 	import { inheritedEpic } from '#lib/promise.ts';
 	import { itemRoute, ownMarkText } from '#lib/urgency.ts';
+	import Notice from '#lib/ui/Notice.svelte';
 	import PromiseDialog from './PromiseDialog.svelte';
 
 	let {
@@ -45,6 +46,9 @@
 	let confirm = $state<{ kind: 'clear' | 'renew'; items: ItemRef[] } | null>(null);
 	let dialogError = $state<string | null>(null);
 	let writeError = $state<string | null>(null);
+	/** The read that settles a write failed: the rows may be the ones the write replaced, so none is shown, only this
+	 *  error and its Retry, until a read succeeds. Home (`keepOnFailure` false) hides instead. */
+	let readError = $state<string | null>(null);
 	let busy = $state(false);
 	let latest = 0;
 	/** War room reads sent and not yet answered. */
@@ -79,16 +83,25 @@
 	}
 
 	/** Refetches the list. A failed load keeps what is shown on the planning page, whose own notice reports load
-	 *  failures; with `keepOnFailure` false (Home) it empties the strip, so the section hides. */
-	export async function reload() {
+	 *  failures; with `keepOnFailure` false (Home) it empties the strip, so the section hides. A failed read that was to
+	 *  settle a write of the strip's own (`afterWrite`) shows the read error with Retry in place of the rows instead,
+	 *  since those rows may be what the write replaced. A successful read clears that error. */
+	export async function reload(afterWrite = false) {
 		const seq = ++latest;
 		reading++;
 		try {
 			const list = await unwrap(api.GET('/api/v1/war-room'));
-			if (seq === latest) apply(list);
-		} catch {
-			// The planning page keeps what is shown; Home hides its section.
-			if (seq === latest && !keepOnFailure) apply([]);
+			if (seq === latest) {
+				readError = null;
+				apply(list);
+			}
+		} catch (e) {
+			if (seq !== latest) return;
+			if (!keepOnFailure) apply([]);
+			else if (afterWrite) {
+				readError = show(e);
+				confirm = null;
+			}
 		} finally {
 			reading--;
 		}
@@ -115,12 +128,13 @@
 			const answer = await write();
 			if (Array.isArray(answer) && quiet && latest === before) {
 				latest++;
+				readError = null;
 				apply(answer as WarRoomEntry[]);
-			} else await reload();
+			} else await reload(true);
 			onchange?.();
 			return { ran: true, error: null };
 		} catch (e) {
-			await reload();
+			await reload(true);
 			return { ran: true, error: show(e) };
 		} finally {
 			busy = false;
@@ -291,7 +305,7 @@
 	const route = (r: ItemRef) => itemRoute(r, page.url);
 </script>
 
-{#if shown.length}
+{#if shown.length || readError}
 	<section aria-label={label} class="war-room" bind:this={section}>
 		<div class="head">
 			<h2 tabindex="-1" bind:this={headingEl}>
@@ -299,7 +313,7 @@
 					><path d="M5 2h2v20H5zM8 3h12l-3 5 3 5H8z" /></svg
 				>{heading}
 			</h2>
-			{#if offerBulk}
+			{#if offerBulk && !readError}
 				{#if confirm}
 					{@const n = confirm.items.length}
 					<span class="ask">
@@ -330,44 +344,48 @@
 			{/if}
 		</div>
 		{#if writeError}<p class="error" role="alert">{writeError}</p>{/if}
-		<ul>
-			{#each shown as e, i (e.item.item + e.item.key)}
-				<li class:done={e.mark.done}>
-					<span class="what">
-						<a href={route(e.item)}>{e.title}</a>
-						<span class="key">{e.item.item} {e.item.key}</span>
-					</span>
-					<span class="where">
-						{#if e.initiative && e.item.item !== 'initiative'}in {e.initiative.title} · {e.initiative.horizon}
-						{:else if e.initiative}{e.initiative.horizon}{/if}
-					</span>
-					<span class="why">{whyLine(e)}</span>
-					<span class="row-actions">
-						{#if renewable(e)}<button
+		{#if readError}
+			<Notice tone="error" onretry={() => void reload(true)}>Could not refresh the war room: {readError}</Notice>
+		{:else}
+			<ul>
+				{#each shown as e, i (e.item.item + e.item.key)}
+					<li class:done={e.mark.done}>
+						<span class="what">
+							<a href={route(e.item)}>{e.title}</a>
+							<span class="key">{e.item.item} {e.item.key}</span>
+						</span>
+						<span class="where">
+							{#if e.initiative && e.item.item !== 'initiative'}in {e.initiative.title} · {e.initiative.horizon}
+							{:else if e.initiative}{e.initiative.horizon}{/if}
+						</span>
+						<span class="why">{whyLine(e)}</span>
+						<span class="row-actions">
+							{#if renewable(e)}<button
+									type="button"
+									class="ghost"
+									aria-label="Renew urgent mark on {e.item.key} {e.title}"
+									onclick={() => renewRow(e, i)}
+									disabled={busy}>Renew</button
+								>{/if}
+							<button
 								type="button"
 								class="ghost"
-								aria-label="Renew urgent mark on {e.item.key} {e.title}"
-								onclick={() => renewRow(e, i)}
-								disabled={busy}>Renew</button
-							>{/if}
-						<button
-							type="button"
-							class="ghost"
-							aria-label="Clear urgent mark on {e.item.key} {e.title}"
-							onclick={() => clearRow(e, i)}
-							disabled={busy}>Clear</button
-						>
-						{#if promisable(e)}<button
-								type="button"
-								class="ghost"
-								aria-label="Promise {e.item.key} {e.title}…"
-								onclick={() => startPromise(e, i)}
-								disabled={busy}>Promise…</button
-							>{/if}
-					</span>
-				</li>
-			{/each}
-		</ul>
+								aria-label="Clear urgent mark on {e.item.key} {e.title}"
+								onclick={() => clearRow(e, i)}
+								disabled={busy}>Clear</button
+							>
+							{#if promisable(e)}<button
+									type="button"
+									class="ghost"
+									aria-label="Promise {e.item.key} {e.title}…"
+									onclick={() => startPromise(e, i)}
+									disabled={busy}>Promise…</button
+								>{/if}
+						</span>
+					</li>
+				{/each}
+			</ul>
+		{/if}
 	</section>
 {/if}
 

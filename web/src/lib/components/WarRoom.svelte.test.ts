@@ -432,6 +432,54 @@ describe('WarRoom', () => {
 		expect(keys()).toEqual(['story ABC-311']);
 	});
 
+	/** Renews ABC-311 while a live read is out, so its answer is settled by a fresh read, and fails every read from then
+	 *  on: the reconciliation read after the write fails. */
+	async function renewThenFailTheRead() {
+		const r = held();
+		net.readGate = r.gate;
+		const before = net.gets;
+		const refresh = reload();
+		await vi.waitFor(() => expect(net.gets).toBe(before + 1));
+		net.readGate = null;
+		net.failWarRoom = true;
+		click('Renew urgent mark on ABC-311 Payments outage');
+		await vi.waitFor(() => expect(net.writes).toHaveLength(1));
+		r.release();
+		await refresh;
+	}
+
+	it('a failed read after a write shows a retryable error instead of the rows it could not confirm', async () => {
+		await open([stale, staleEpic]);
+		await renewThenFailTheRead();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(alertText()).toContain('Could not refresh the war room: the war room is down');
+		});
+		// The rows may be the ones the renewal replaced: none is shown, so none can be acted on.
+		expect(document.body.querySelectorAll('section[aria-label="War room"] li')).toHaveLength(0);
+		expect(button('Renew urgent mark on ABC-311 Payments outage')).toBeUndefined();
+		expect(button('End war room')).toBeUndefined();
+		// Retry reads again: the rows come back as the server has them now, and the error goes.
+		net.failWarRoom = false;
+		click('Retry');
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.querySelectorAll('section[aria-label="War room"] li')).toHaveLength(2);
+		});
+		expect(alertText()).toBeUndefined();
+		expect(button('Renew urgent mark on ABC-311 Payments outage')).toBeUndefined();
+		expect(button('Renew urgent mark on ABC-40 Checkout')).toBeDefined();
+	});
+
+	it('a failed read after a write hides the strip when keepOnFailure is false', async () => {
+		await open([stale, staleEpic], { keepOnFailure: false });
+		await renewThenFailTheRead();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.querySelector('section')).toBeNull();
+		});
+	});
+
 	it('turns a stale row into a promise after reading the item and the sprints', async () => {
 		const onchange = vi.fn();
 		net.items['/api/v1/stories/ABC-311'] = storyRead;
