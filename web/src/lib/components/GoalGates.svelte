@@ -1,12 +1,14 @@
 <!-- web/src/lib/components/GoalGates.svelte: what a goal's work waits on, derived on read by the server
      (`GET /sprints/planning`): the initiatives and epics among its items without a discovery mark, and its open required
-     decisions that are not satisfied, each with what it needs (kb/ADR-0027 R3), then how many of each are done. These
+     decisions that are not satisfied, each with what it needs (kb/ADR-0027 R3) and how many of the goal's todo stories
+     it holds, then how many of each are done. These
      are not sprint-membership counts, so the panel's rule line (kb/ADR-0014 R2) is not repeated here. -->
 <script lang="ts">
 	import { page } from '$app/state';
 	import type { GoalGates } from '#lib/api/types.ts';
 	import { shortLabel } from '#lib/board.ts';
 	import { decisionHref } from '#lib/drawer.ts';
+	import { goalHolds } from '#lib/sprint.ts';
 	import { itemRoute } from '#lib/urgency.ts';
 
 	let {
@@ -41,7 +43,8 @@
 				{#each gates.discoveries as d (d.key)}
 					<li data-testid="discovery-{d.key}">
 						<a href={itemRoute(d, page.url)}><span class="key">{d.key}</span> {d.title}</a>
-						<span class="muted">{d.item} in discovery</span>
+						<span class="muted">{d.item} in discovery</span> ·
+						<span class="small">{goalHolds(d.holds)}</span>
 					</li>
 				{/each}
 				{#each gates.decisions as g}
@@ -51,7 +54,8 @@
 						<li data-testid="decision-{r.decision_id}">
 							<a data-sveltekit-reset="false" href={decisionHref(page.url, r.decision_id)}>#{r.decision_id} {r.title}</a> ·
 							<span class="small">{shortLabel(r).replace(/^decision:? /, '')}</span> ·
-							<span class="muted">on {g.on}</span>
+							<span class="muted">on {g.on}</span> ·
+							<span class="small">{goalHolds(g.holds)}</span>
 						</li>
 					{/if}
 				{/each}

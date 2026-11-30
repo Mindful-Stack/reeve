@@ -197,9 +197,10 @@ pub struct GoalGatesDto {
     /// Each link's initiative (an initiative itself, an epic's, a story's epic's), once, in link order (links come by
     /// key number). Empty when the goal's links reach none.
     pub initiatives: Vec<GoalInitiativeDto>,
-    /// Initiatives first, then epics, each by key number.
+    /// By `holds`, most first; then initiatives before epics, each by key number.
     pub discoveries: Vec<DiscoveryGateDto>,
-    /// By decision id. Each a `Reason::Decision*` variant, which carries the decision's id and title.
+    /// By `holds`, most first, then by decision id. Each a `Reason::Decision*` variant, which carries the decision's id
+    /// and title.
     pub decisions: Vec<DecisionGateDto>,
     /// All the goal's initiatives and epics; marked = total - discoveries.len().
     pub discovery_total: u32,
@@ -213,6 +214,11 @@ pub struct DiscoveryGateDto {
     pub key: Key,
     pub item: ItemType,
     pub title: String,
+    /// The goal's todo stories whose discovery item this is: the goal's share of what the queue's row for the same item
+    /// holds, so a client words it "holds N of this goal's stories". Servers always send it; JSON without it reads as 0.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub holds: u32,
 }
 
 /// An open, unsatisfied required decision: the item it is on and the readiness reason it gives (kb/ADR-0027 R3).
@@ -220,6 +226,10 @@ pub struct DiscoveryGateDto {
 pub struct DecisionGateDto {
     pub on: Key,
     pub reason: Reason,
+    /// The goal's todo stories under `on` (or `on` itself, a story). Servers always send it; JSON without it reads as 0.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub holds: u32,
 }
 
 /// An initiative a goal's links reach, with what a client needs to show it beside the goal.

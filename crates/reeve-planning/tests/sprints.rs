@@ -3391,17 +3391,20 @@ mod planning_gates {
             .unwrap()
             .0;
 
-        let no_record = |d: &RequiredDecision| DecisionGate {
+        // `s1`, the one story, is todo under the marked `e1`: its discovery item is `i`, and it is under `d1`'s `e1`.
+        let no_record = |d: &RequiredDecision, holds: u32| DecisionGate {
             on: d.on().clone(),
             reason: Reason::DecisionNoRecord {
                 decision_id: d.id(),
                 title: d.title().into(),
             },
+            holds,
         };
-        let disc = |key: &Key, item, title: &str| DiscoveryGate {
+        let disc = |key: &Key, item, title: &str, holds: u32| DiscoveryGate {
             key: key.clone(),
             item,
             title: title.into(),
+            holds,
         };
         let planned = h.sprint_planning().await.unwrap();
         let gates: Vec<GoalGates> = planned
@@ -3422,8 +3425,8 @@ mod planning_gates {
                 GoalGates {
                     goal_id: ga.id,
                     initiatives: vec![i.key().clone()],
-                    discoveries: vec![disc(i.key(), ItemType::Initiative, "Bookings")],
-                    decisions: vec![no_record(&d1)],
+                    discoveries: vec![disc(i.key(), ItemType::Initiative, "Bookings", 1)],
+                    decisions: vec![no_record(&d1, 1)],
                     discovery_total: 2,
                     decisions_total: 2,
                 },
@@ -3431,17 +3434,18 @@ mod planning_gates {
                     goal_id: gd.id,
                     initiatives: vec![i.key().clone()],
                     discoveries: vec![
-                        disc(i.key(), ItemType::Initiative, "Bookings"),
-                        disc(e2.key(), ItemType::Epic, "Payments"),
+                        disc(i.key(), ItemType::Initiative, "Bookings", 1),
+                        disc(e2.key(), ItemType::Epic, "Payments", 0),
                     ],
                     decisions: vec![
-                        no_record(&d1),
+                        no_record(&d1, 1),
                         DecisionGate {
                             on: e2.key().clone(),
                             reason: Reason::DecisionRepoNotConfigured {
                                 decision_id: d3.id(),
                                 title: "Which provider".into(),
                             },
+                            holds: 0,
                         },
                     ],
                     discovery_total: 3,

@@ -435,12 +435,12 @@ async fn planning_lists_each_goals_gates_and_a_goal_is_created_linked() {
         json!([
             {
                 "goal_id": aid, "initiatives": [],
-                "discoveries": [{"key": epic, "item": "epic", "title": "Unmarked"}],
+                "discoveries": [{"key": epic, "item": "epic", "title": "Unmarked", "holds": 0}],
                 "decisions": [], "discovery_total": 1, "decisions_total": 0
             },
             {
                 "goal_id": gid, "initiatives": [],
-                "discoveries": [{"key": epic, "item": "epic", "title": "Unmarked"}],
+                "discoveries": [{"key": epic, "item": "epic", "title": "Unmarked", "holds": 0}],
                 "decisions": [], "discovery_total": 1, "decisions_total": 0
             }
         ])

@@ -1026,6 +1026,7 @@ fn sprint_planning_dto_carries_every_field() {
                 key: k("ABC-2"),
                 item: ItemType::Epic,
                 title: "E".into(),
+                holds: 2,
             }],
             decisions: vec![DecisionGate {
                 on: k("ABC-4"),
@@ -1033,6 +1034,7 @@ fn sprint_planning_dto_carries_every_field() {
                     decision_id: 9,
                     title: "D".into(),
                 },
+                holds: 1,
             }],
             discovery_total: 4,
             decisions_total: 5,
@@ -1078,8 +1080,8 @@ fn sprint_planning_dto_carries_every_field() {
                     {"key": "ABC-1", "title": "Bookings", "horizon": "Now", "in_first_bucket": true},
                     {"key": "ABC-7", "title": "Payments", "horizon": "Later", "in_first_bucket": false}
                 ],
-                "discoveries": [{"key": "ABC-2", "item": "epic", "title": "E"}],
-                "decisions": [{"on": "ABC-4", "reason": {"reason": "decision_unchecked", "decision_id": 9, "title": "D"}}],
+                "discoveries": [{"key": "ABC-2", "item": "epic", "title": "E", "holds": 2}],
+                "decisions": [{"on": "ABC-4", "reason": {"reason": "decision_unchecked", "decision_id": 9, "title": "D"}, "holds": 1}],
                 "discovery_total": 4, "decisions_total": 5
             }],
             "first_bucket": "Now",
@@ -1095,6 +1097,19 @@ fn sprint_planning_dto_carries_every_field() {
             ]
         })
     );
+}
+
+/// An older server's gates (no `holds`) still read, as holding none.
+#[test]
+fn old_gate_json_without_holds_parses() {
+    let d: DiscoveryGateDto =
+        serde_json::from_value(json!({"key": "ABC-2", "item": "epic", "title": "E"})).unwrap();
+    assert_eq!(d.holds, 0);
+    let g: DecisionGateDto = serde_json::from_value(
+        json!({"on": "ABC-4", "reason": {"reason": "decision_unchecked", "decision_id": 9, "title": "D"}}),
+    )
+    .unwrap();
+    assert_eq!(g.holds, 0);
 }
 
 /// An older server's goal (no `created_at`) still reads, as the Unix epoch.

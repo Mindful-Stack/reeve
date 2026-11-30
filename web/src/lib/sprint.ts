@@ -169,3 +169,7 @@ const SKIPPED: ReadonlySet<string> = new Set(SPRINT_SKIP);
 
 /** `onLive`'s `skip` for /sprint. */
 export const skipOnSprint = (e: Pick<ActivityEntry, 'action'>): boolean => SKIPPED.has(e.action);
+
+/** A gate's count on a goal (GRA-647): the goal's share of what the queue shows for the same item, so worded by its
+ *  scope, never as the queue's "holds N stories". */
+export const goalHolds = (n: number): string => `holds ${n} of this goal's stories`;

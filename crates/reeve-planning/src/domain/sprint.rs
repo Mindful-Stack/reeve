@@ -204,6 +204,9 @@ pub struct DiscoveryGate {
     pub key: Key,
     pub item: ItemType,
     pub title: String,
+    /// The goal's todo stories whose discovery item this is (`discovery_item`): the goal's share of what the queue's
+    /// discovery row for the same item holds.
+    pub holds: u32,
 }
 
 /// An open, unsatisfied decision among a goal's decisions: the item it is on and the reason `decision_reason` gives.
@@ -211,6 +214,23 @@ pub struct DiscoveryGate {
 pub struct DecisionGate {
     pub on: Key,
     pub reason: Reason,
+    /// The goal's todo stories under `on`, or `on` itself when it is a story.
+    pub holds: u32,
+}
+
+/// A story's discovery item: the nearest item above it without its discovery mark, which its readiness names first
+/// (`compute_readiness` lists the epic, then the epic's initiative). None when both are marked or it has no epic.
+fn discovery_item<'a>(
+    s: &Story,
+    epic: &std::collections::HashMap<&Key, &'a Epic>,
+    initiative: &std::collections::HashMap<&Key, &'a Initiative>,
+) -> Option<&'a Key> {
+    let e = *epic.get(s.epic()?)?;
+    if e.discovery().is_none() {
+        return Some(e.key());
+    }
+    let i = *initiative.get(e.initiative()?)?;
+    i.discovery().is_none().then(|| i.key())
 }
 
 /// Each goal's gates, in `goals` order. A goal's items are a linked initiative and its epics, a linked epic and its
@@ -221,7 +241,9 @@ pub struct DecisionGate {
 /// ancestor. The goal's decisions are those on its items and stories, withdrawn ones excluded; a gate is one for which
 /// `decision_reason` gives a reason. A link to an item that no longer exists adds nothing. Nothing here reads urgency
 /// (kb/ADR-0024 R7). `links` must be in key-number order per goal, as `SprintRepo::links_of_in` returns them: the fold
-/// trusts it, and a goal's `initiatives` follow it.
+/// trusts it, and a goal's `initiatives` follow it. Each gate counts the goal's todo stories it holds (`holds`); within
+/// `discoveries` and within `decisions` the gates go by `holds`, most first, then initiatives before epics by key
+/// number, and decisions by id.
 pub fn goal_gates(
     goals: &[i64],
     links: &[GoalLink],
@@ -236,7 +258,7 @@ pub fn goal_gates(
     let story: HashMap<&Key, &Story> = stories.iter().map(|s| (s.key(), s)).collect();
     let facts: Vec<DecisionFact> = decisions.iter().map(&fact).collect();
     // The stories each goal serves, from `serving`, dropped ones left out.
-    let mut served: HashMap<i64, Vec<&Key>> = HashMap::new();
+    let mut served: HashMap<i64, Vec<&Story>> = HashMap::new();
     for s in stories {
         if s.resolution() == Some(Resolution::Dropped) {
             continue; // never delivered, as `summarise` skips it
@@ -246,7 +268,7 @@ pub fn goal_gates(
             .and_then(|e| epic.get(e).copied())
             .and_then(Epic::initiative);
         for (g, _) in serving(s.key(), s.epic(), initiative_of, links) {
-            served.entry(g).or_default().push(s.key());
+            served.entry(g).or_default().push(s);
         }
     }
     goals
@@ -284,6 +306,32 @@ pub fn goal_gates(
                     }
                 }
             }
+            // "Held" is planning.md's word: a served story that is todo. Started and done ones are not held, and
+            // dropped ones were never served.
+            let todo: Vec<&Story> = served
+                .get(&goal_id)
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|s| s.delivery() == DeliveryState::Todo)
+                .collect();
+            let holds_discovery = |k: &Key| {
+                todo.iter()
+                    .filter(|s| discovery_item(s, &epic, &initiative) == Some(k))
+                    .count() as u32
+            };
+            let holds_decision = |on: &Key| {
+                todo.iter()
+                    .filter(|s| {
+                        s.key() == on
+                            || s.epic() == Some(on)
+                            || s.epic()
+                                .and_then(|e| epic.get(e).copied())
+                                .and_then(Epic::initiative)
+                                == Some(on)
+                    })
+                    .count() as u32
+            };
             let mut sorted: Vec<&Key> = goal_items.iter().copied().collect();
             sorted.sort_by_key(|k| (k.number(), k.to_string()));
             let mut discoveries = Vec::new();
@@ -296,6 +344,7 @@ pub fn goal_gates(
                             key: (*k).clone(),
                             item: ItemType::Initiative,
                             title: i.title().to_owned(),
+                            holds: holds_discovery(k),
                         });
                     }
                 }
@@ -308,12 +357,13 @@ pub fn goal_gates(
                             key: (*k).clone(),
                             item: ItemType::Epic,
                             title: e.title().to_owned(),
+                            holds: holds_discovery(k),
                         });
                     }
                 }
             }
             let mut under = goal_items;
-            under.extend(served.get(&goal_id).into_iter().flatten().copied());
+            under.extend(served.get(&goal_id).into_iter().flatten().map(|s| s.key()));
             let mut gates = Vec::new();
             let mut decisions_total = 0u32;
             for (d, f) in decisions.iter().zip(&facts) {
@@ -328,10 +378,14 @@ pub fn goal_gates(
                     gates.push(DecisionGate {
                         on: d.on().clone(),
                         reason,
+                        holds: holds_decision(d.on()),
                     });
                 }
             }
-            gates.sort_by_key(|g| g.reason.decision_id());
+            // By what each holds, most first, then today's order (initiatives before epics by key number; decisions by
+            // id). The sorts are stable.
+            discoveries.sort_by_key(|d| std::cmp::Reverse(d.holds));
+            gates.sort_by_key(|g| (std::cmp::Reverse(g.holds), g.reason.decision_id()));
             GoalGates {
                 goal_id,
                 initiatives: goal_initiatives,
@@ -1156,16 +1210,17 @@ mod tests {
             item_key: k(key),
         }
     }
-    fn no_record(id: i64, on: &str) -> DecisionGate {
+    fn no_record(id: i64, on: &str, holds: u32) -> DecisionGate {
         DecisionGate {
             on: k(on),
             reason: Reason::DecisionNoRecord {
                 decision_id: id,
                 title: format!("d{id}"),
             },
+            holds,
         }
     }
-    fn gate(key: &str, item: ItemType) -> DiscoveryGate {
+    fn gate(key: &str, item: ItemType, holds: u32) -> DiscoveryGate {
         let level = if item == ItemType::Initiative {
             "I"
         } else {
@@ -1175,6 +1230,7 @@ mod tests {
             key: k(key),
             item,
             title: format!("{level} {key}"),
+            holds,
         }
     }
 
@@ -1204,8 +1260,8 @@ mod tests {
             vec![GoalGates {
                 goal_id: 1,
                 initiatives: vec![k("ABC-1")],
-                discoveries: vec![gate("ABC-1", ItemType::Initiative)],
-                decisions: vec![no_record(1, "ABC-4"), no_record(3, "ABC-2")],
+                discoveries: vec![gate("ABC-1", ItemType::Initiative, 1)],
+                decisions: vec![no_record(1, "ABC-4", 1), no_record(3, "ABC-2", 1)],
                 discovery_total: 2,
                 decisions_total: 2,
             }]
@@ -1239,8 +1295,8 @@ mod tests {
                 GoalGates {
                     goal_id: 1,
                     initiatives: vec![k("ABC-9")],
-                    discoveries: vec![gate("ABC-9", ItemType::Initiative)],
-                    decisions: vec![no_record(2, "ABC-4")],
+                    discoveries: vec![gate("ABC-9", ItemType::Initiative, 1)],
+                    decisions: vec![no_record(2, "ABC-4", 1)],
                     discovery_total: 2,
                     decisions_total: 1,
                 },
@@ -1248,10 +1304,11 @@ mod tests {
                     goal_id: 2,
                     initiatives: vec![k("ABC-9")],
                     discoveries: vec![
-                        gate("ABC-9", ItemType::Initiative),
-                        gate("ABC-3", ItemType::Epic)
+                        gate("ABC-9", ItemType::Initiative, 1),
+                        gate("ABC-3", ItemType::Epic, 0)
                     ],
-                    decisions: vec![no_record(1, "ABC-3"), no_record(2, "ABC-4")],
+                    // By what each holds: d1 on the story-less epic holds none, so it goes after d2.
+                    decisions: vec![no_record(2, "ABC-4", 1), no_record(1, "ABC-3", 0)],
                     discovery_total: 3,
                     decisions_total: 2,
                 },
@@ -1313,13 +1370,14 @@ mod tests {
         assert_eq!(
             g.decisions,
             vec![
-                no_record(5, "ABC-4"),
+                no_record(5, "ABC-4", 1),
                 DecisionGate {
                     on: k("ABC-4"),
                     reason: Reason::DecisionProposedPrOpen {
                         decision_id: 6,
                         title: "d6".into(),
                     },
+                    holds: 1,
                 },
             ]
         );
@@ -1353,7 +1411,7 @@ mod tests {
                 goal_id: 1,
                 initiatives: vec![],
                 discoveries: vec![],
-                decisions: vec![no_record(1, "ABC-6")],
+                decisions: vec![no_record(1, "ABC-6", 1)],
                 discovery_total: 0,
                 decisions_total: 1,
             }]
@@ -1416,7 +1474,7 @@ mod tests {
             pending(2, "ABC-5", ItemType::Story),
         ];
         // Through the epic: only the done story's decision; linked directly: the dropped story is nothing.
-        for (link, want) in [("ABC-2", vec![no_record(1, "ABC-4")]), ("ABC-5", vec![])] {
+        for (link, want) in [("ABC-2", vec![no_record(1, "ABC-4", 0)]), ("ABC-5", vec![])] {
             let g = &goal_gates(
                 &[1],
                 &[lk(1, link)],
@@ -1453,6 +1511,69 @@ mod tests {
                 decisions: vec![],
                 discovery_total: 0,
                 decisions_total: 0,
+            }]
+        );
+    }
+
+    /// A gate holds the goal's todo stories: a discovery gate those whose discovery item it is (the nearest unmarked
+    /// item above the story: ABC-4 and ABC-9 count for their unmarked epic ABC-2, never also for the unmarked
+    /// initiative; ABC-5, under the marked ABC-3, counts for ABC-1), a decision gate those under its item or the story
+    /// itself. A started (ABC-6), a done (ABC-7) and a dropped (ABC-8) story are not held. A story with two decisions
+    /// counts for both. Rows go by `holds`, most first, then today's order: ABC-2 before the initiative, d4 first.
+    #[test]
+    fn gates_hold_the_goals_todo_stories_and_go_by_what_they_hold() {
+        let i = [ini("ABC-1", false)];
+        let e = [
+            epic("ABC-2", Some("ABC-1"), false),
+            epic("ABC-3", Some("ABC-1"), true),
+        ];
+        let s = [
+            story("ABC-4", Some("ABC-2")),
+            story("ABC-5", Some("ABC-3")),
+            story_with("ABC-6", Some("ABC-3"), DeliveryState::InProgress, None),
+            story_with(
+                "ABC-7",
+                Some("ABC-2"),
+                DeliveryState::Done,
+                Some(Resolution::Completed),
+            ),
+            story_with(
+                "ABC-8",
+                Some("ABC-3"),
+                DeliveryState::Done,
+                Some(Resolution::Dropped),
+            ),
+            story("ABC-9", Some("ABC-2")),
+        ];
+        let decisions = [
+            pending(1, "ABC-4", ItemType::Story),
+            pending(2, "ABC-4", ItemType::Story),
+            pending(3, "ABC-3", ItemType::Epic),
+            pending(4, "ABC-1", ItemType::Initiative),
+        ];
+        assert_eq!(
+            goal_gates(
+                &[1],
+                &[lk(1, "ABC-1")],
+                (&i[..], &e[..], &s[..]),
+                &decisions,
+                decision_fact
+            ),
+            vec![GoalGates {
+                goal_id: 1,
+                initiatives: vec![k("ABC-1")],
+                discoveries: vec![
+                    gate("ABC-2", ItemType::Epic, 2),
+                    gate("ABC-1", ItemType::Initiative, 1),
+                ],
+                decisions: vec![
+                    no_record(4, "ABC-1", 3),
+                    no_record(1, "ABC-4", 1),
+                    no_record(2, "ABC-4", 1),
+                    no_record(3, "ABC-3", 1),
+                ],
+                discovery_total: 3,
+                decisions_total: 4,
             }]
         );
     }
