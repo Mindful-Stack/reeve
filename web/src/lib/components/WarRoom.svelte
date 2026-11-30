@@ -89,7 +89,11 @@
 		}
 	}
 	void reload();
-	onLive(reload);
+	onLive(() => {
+		// An open conversion without the host's sprints rereads its own: a sprint's end may have moved.
+		if (promising && !hostSprints) readSprints(promiseSeq);
+		return reload();
+	});
 
 	/** A write that answers with the refreshed list (or nothing). Returns the failure text, or null on success. A failed
 	 *  write reloads too, since the list may have changed under it. `ran` is false when another write is in flight. */
@@ -97,9 +101,12 @@
 		if (busy) return { ran: false, error: null };
 		busy = true;
 		writeError = null;
+		// A read started while the write was out may have answered after the server took the write's answer, so the
+		// answer is applied only when no read started meanwhile; otherwise a fresh read settles it.
+		const before = latest;
 		try {
 			const answer = await write();
-			if (Array.isArray(answer)) {
+			if (Array.isArray(answer) && latest === before) {
 				latest++;
 				apply(answer as WarRoomEntry[]);
 			} else await reload();
@@ -171,7 +178,7 @@
 	}
 
 	/** The open conversion: the row, the item's current promise and inherited epic promise (read when it opened), and
-	 *  the sprints for the shortcuts. */
+	 *  the sprints for the shortcuts when the host has none (reread on every live change while it is open). */
 	let promising = $state<{
 		entry: WarRoomEntry;
 		index: number;
@@ -214,14 +221,21 @@
 		if (seq !== promiseSeq) return; // a later click superseded this one
 		// A live refresh may have answered while the read was out: open only for a row still shown and still stale.
 		if (!stillPromisable(e.item)) return;
-		promising = { entry: e, index, current, epic, sprints: hostSprints, sprintsFailed: false };
-		if (hostSprints) return;
+		promising = { entry: e, index, current, epic, sprints: null, sprintsFailed: false };
+		if (!hostSprints) readSprints(seq);
+	}
+
+	/** Reads the sprints for the open dialog of Promise… click `seq`; an answer for an older click is dropped. */
+	function readSprints(seq: number) {
 		unwrap(api.GET('/api/v1/sprints')).then(
 			(sp) => {
-				if (seq === promiseSeq && promising) promising.sprints = sp;
+				if (seq === promiseSeq && promising) {
+					promising.sprints = sp;
+					promising.sprintsFailed = false;
+				}
 			},
 			() => {
-				if (seq === promiseSeq && promising) promising.sprintsFailed = true;
+				if (seq === promiseSeq && promising && !promising.sprints) promising.sprintsFailed = true;
 			}
 		);
 	}
@@ -292,7 +306,9 @@
 								onclick={() => ask('renew')}
 								disabled={busy || renewables.length > MAX_BULK}>Renew all stale</button
 							>{#if renewables.length > MAX_BULK}<span class="muted">More than 100 stale marks: renew them row by row</span>{/if}{/if}
-						<button type="button" data-bulk="clear" onclick={() => ask('clear')} disabled={busy}>End war room</button>
+						<button type="button" data-bulk="clear" onclick={() => ask('clear')} disabled={busy || shown.length > MAX_BULK}
+							>End war room</button
+						>{#if shown.length > MAX_BULK}<span class="muted">More than 100 marks: clear them row by row</span>{/if}
 					</span>
 				{/if}
 			{/if}
@@ -346,7 +362,7 @@
 		<PromiseDialog
 			key={promising.entry.item.key}
 			convert
-			sprints={promising.sprints}
+			sprints={hostSprints ?? promising.sprints}
 			sprintsFailed={promising.sprintsFailed}
 			current={promising.current}
 			epic={promising.epic}

@@ -83,7 +83,9 @@ const net = vi.hoisted(() => ({
 	itemReads: [] as string[],
 	sprints: null as unknown,
 	sprintsGets: 0,
-	sprintsFail: false
+	sprintsFail: false,
+	/** While set, a write answers (with the list as it stood when it wrote) only when the gate resolves. */
+	writeGate: null as Promise<void> | null
 }));
 vi.mock('#lib/api/client.ts', async (orig) => {
 	const { installFetch, failure } = await import('#lib/test/net.ts');
@@ -114,7 +116,9 @@ vi.mock('#lib/api/client.ts', async (orig) => {
 				net.entries = net.entries.map((e) => (keys.includes(e.item.key) ? { ...e, mark: { ...e.mark, stale: false, age_days: 0 } } : e));
 			}
 			if (method === 'DELETE') net.entries = net.entries.filter((e) => !path.includes(`/${e.item.key}/`));
-			return path.startsWith('/api/v1/war-room') ? net.entries : {};
+			const answer = path.startsWith('/api/v1/war-room') ? net.entries : {};
+			if (net.writeGate) await net.writeGate;
+			return answer;
 		}
 		throw new Error(`unexpected ${method} ${path}`);
 	});
@@ -137,6 +141,7 @@ afterEach(() => {
 	net.sprints = sprintsFixture;
 	net.sprintsGets = 0;
 	net.sprintsFail = false;
+	net.writeGate = null;
 	live.fns.length = 0;
 });
 
@@ -345,6 +350,40 @@ describe('WarRoom', () => {
 		expect(document.body.textContent).not.toContain('More than 100 stale marks');
 	});
 
+	it('disables End war room above 100 marks and says why', async () => {
+		const many = Array.from({ length: 101 }, (_, i): WarRoomEntry => ({ ...fresh, item: { key: `ABC-${1000 + i}`, item: 'story' }, title: `Row ${i}` }));
+		await open(many);
+		const section = document.body.querySelector('section[aria-label="War room"]')!;
+		expect(button('End war room')!.disabled).toBe(true);
+		expect(section.textContent).toContain('More than 100 marks: clear them row by row');
+		unmount(app!);
+		app = null;
+		document.body.innerHTML = '';
+		await open(many.slice(0, 100));
+		expect(button('End war room')!.disabled).toBe(false);
+		expect(document.body.textContent).not.toContain('More than 100 marks');
+	});
+
+	it('a write answered after a newer read landed never brings back what that read removed', async () => {
+		await open([stale, staleEpic]);
+		const w = held();
+		net.writeGate = w.gate;
+		click('Renew urgent mark on ABC-311 Payments outage');
+		await vi.waitFor(() => expect(net.writes).toHaveLength(1));
+		// ABC-40 is cleared in another tab after the renewal took its answer; the live refresh removes it.
+		net.entries = net.entries.filter((e) => e.item.key !== 'ABC-40');
+		await reload();
+		flushSync();
+		expect(document.body.querySelectorAll('li')).toHaveLength(1);
+		const gets = net.gets;
+		w.release();
+		await vi.waitFor(() => expect(net.gets).toBeGreaterThan(gets));
+		await new Promise((r) => setTimeout(r, 20));
+		flushSync();
+		expect([...document.body.querySelectorAll('li')].map((l) => l.querySelector('.key')?.textContent)).toEqual(['story ABC-311']);
+		expect(button('Renew urgent mark on ABC-311 Payments outage')).toBeUndefined();
+	});
+
 	it('turns a stale row into a promise after reading the item and the sprints', async () => {
 		const onchange = vi.fn();
 		net.items['/api/v1/stories/ABC-311'] = storyRead;
@@ -492,6 +531,45 @@ describe('WarRoom', () => {
 			expect([...(dialog()?.querySelectorAll('button') ?? [])].some((b) => b.textContent === 'End of next sprint (15 Dec)')).toBe(true);
 		});
 		expect(net.sprintsGets).toBe(0);
+	});
+
+	it('follows the host\'s sprints while the dialog is open', async () => {
+		net.items['/api/v1/stories/ABC-311'] = storyRead;
+		const props = $state({ sprints: { ...sprintsFixture, draft: sprint({ id: 2, state: 'draft', ends_on: '2026-12-15' }) } as Sprints });
+		await open([stale], props);
+		button('Promise ABC-311 Payments outage…')!.click();
+		const shortcut = (label: string) => [...(dialog()?.querySelectorAll('button') ?? [])].find((b) => b.textContent === label);
+		await vi.waitFor(() => {
+			flushSync();
+			expect(shortcut('End of next sprint (15 Dec)')).toBeDefined();
+		});
+		shortcut('End of next sprint (15 Dec)')!.click();
+		flushSync();
+		// The sprint's end moves elsewhere and the host refetches: the dialog offers the new end and sends the date shown.
+		props.sprints = { ...sprintsFixture, draft: sprint({ id: 2, state: 'draft', ends_on: '2026-12-18' }) };
+		flushSync();
+		expect(shortcut('End of next sprint (18 Dec)')).toBeDefined();
+		dialog()!.querySelector('form')!.requestSubmit();
+		await vi.waitFor(() => expect(net.writes).toHaveLength(1));
+		expect(net.writes[0].body).toEqual({ item: { key: 'ABC-311', item: 'story' }, on: '2026-12-15' });
+	});
+
+	it('rereads its own sprints on a live change while the dialog is open', async () => {
+		net.items['/api/v1/stories/ABC-311'] = storyRead;
+		await open([stale]);
+		button('Promise ABC-311 Payments outage…')!.click();
+		const shortcut = (label: string) => [...(dialog()?.querySelectorAll('button') ?? [])].find((b) => b.textContent === label);
+		await vi.waitFor(() => {
+			flushSync();
+			expect(shortcut('End of next sprint (8 Dec)')).toBeDefined();
+		});
+		net.sprints = { ...sprintsFixture, draft: sprint({ id: 2, state: 'draft', ends_on: '2026-12-11' }) };
+		for (const fn of live.fns) await fn();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(shortcut('End of next sprint (11 Dec)')).toBeDefined();
+		});
+		expect(net.sprintsGets).toBe(2);
 	});
 
 	it('a failed read empties the strip when keepOnFailure is false, and keeps it otherwise', async () => {
