@@ -1026,6 +1026,7 @@ fn sprint_planning_dto_carries_every_field() {
                 key: k("ABC-2"),
                 item: ItemType::Epic,
                 title: "E".into(),
+                holds: 2,
             }],
             decisions: vec![DecisionGate {
                 on: k("ABC-4"),
@@ -1033,6 +1034,7 @@ fn sprint_planning_dto_carries_every_field() {
                     decision_id: 9,
                     title: "D".into(),
                 },
+                holds: 1,
             }],
             discovery_total: 4,
             decisions_total: 5,
