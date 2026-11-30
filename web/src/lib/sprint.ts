@@ -177,10 +177,16 @@ export const goalHolds = (n: number): string => `holds ${n} of this goal's stori
 /** The most entries `GET /activity` answers (its `limit` cap); the route has no cursor. */
 export const ACTIVITY_CAP = 500;
 
-/** The `since` of the left-out read (GRA-645): the oldest draft goal's `created_at`, or null without draft goals, when
- *  nothing is read. ISO strings compare in time order. */
+/** The `since` of the left-out read (GRA-645): the oldest draft goal's `created_at`, as the server sent it, or null
+ *  without draft goals, when nothing is read. Compared as parsed instants, not as strings: RFC 3339 strings with and
+ *  without a fraction ("…09:00:00Z", "…09:00:00.500Z") do not sort in time order. */
 export function leftOutSince(goals: Pick<Goal, 'created_at'>[]): string | null {
-	return goals.reduce<string | null>((min, g) => (min === null || g.created_at < min ? g.created_at : min), null);
+	let min: { at: number; s: string } | null = null;
+	for (const g of goals) {
+		const at = Date.parse(g.created_at);
+		if (min === null || at < min.at) min = { at, s: g.created_at };
+	}
+	return min?.s ?? null;
 }
 
 /** The goal ids an `opened` entry's payload left out; none for a payload without a list of numbers. */

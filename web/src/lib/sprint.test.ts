@@ -302,6 +302,14 @@ describe('left-out counts', () => {
 		expect(leftOutSince([])).toBeNull();
 	});
 
+	// RFC 3339 strings with and without a fraction mis-order as strings ('.' sorts before 'Z'): the instants decide.
+	it('picks the earlier of two goals in the same second that differ only by a fraction', () => {
+		const whole = goal({ id: 1, created_at: '2026-11-03T09:00:00Z' });
+		const half = goal({ id: 2, created_at: '2026-11-03T09:00:00.500Z' });
+		expect(leftOutSince([whole, half])).toBe('2026-11-03T09:00:00Z');
+		expect(leftOutSince([half, whole])).toBe('2026-11-03T09:00:00Z');
+	});
+
 	// Distinguishes counting entries from counting ids: goal 5 appears in three entries, goal 6 in one, goal 7 in none
 	// although an opening left others out after it was created.
 	it('counts the openings whose left_out names each goal, 0, 1 and 3, and omits a goal never left out', () => {
