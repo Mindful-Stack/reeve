@@ -630,7 +630,9 @@ Release 0.10.0 replaces the urgent mark's `expires_at` and `active` with `stale_
 CLI older than 0.10.0 fails to read `story ls|show|context`, `epic show`, `initiative show`, the board, the TUI and
 `war-room ls` (and the Lorekeeper skills that run them) once any item carries a mark, until `reeve update` (the CLI
 says so, kb/ADR-0030 R6); a web tab opened before the deploy shows the new fields after its next page load. No
-migration: the stored columns are unchanged, so a rollback needs no restore. Restoring is unchanged (restore with the
+migration: the stored columns are unchanged, so a rollback needs no restore; it breaks the other way round, though:
+after a rollback past 0.10.0, a CLI already at 0.10.0 fails on the same commands until `reeve update` installs the
+older build the server offers, and an open web tab needs a reload. Restoring is unchanged (restore with the
 image that made the backup, then upgrade); only a restore rehearsal that exports a backup taken before this deploy
 with the 0.10.0 image sees the mark fields differ, so rehearse against the new image with a backup taken after the
 deploy.
