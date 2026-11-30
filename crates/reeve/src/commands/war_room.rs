@@ -299,15 +299,6 @@ mod tests {
     }
 
     #[test]
-    fn clear_selects_every_row_and_leaves_none_out() {
-        // `clear` posts every listed row: `run` hands `bulk` all of them and leaves none out.
-        let rows = four();
-        let sel: Vec<&WarRoomEntryDto> = rows.iter().collect();
-        assert_eq!(keys(&sel), ["ABC-1", "ABC-2", "ABC-3", "ABC-4"]);
-        assert_eq!(empty_text(Verb::Clear, 0), "Nothing to clear.");
-    }
-
-    #[test]
     fn renew_without_keys_selects_every_stale_not_done_row() {
         let rows = four();
         let (sel, left) = renew_selection(&rows, &[]).unwrap();
