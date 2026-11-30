@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 // The war room strip: every mark on one line each, fresh first, with clear and renew in bulk behind an inline
-// confirmation.
+// confirmation, and a stale row's renew, clear and promise (kb/ADR-0024 R4). Home mounts it filtered to the viewer's
+// stale marks, so it scopes its focus to its own section.
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { WarRoomEntry } from '#lib/api/types.ts';
+import type { PromiseFact, Sprints, WarRoomEntry } from '#lib/api/types.ts';
+import { epic as epicDto, sprint, sprintView, story as storyDto } from '#lib/test/fixtures.ts';
 import WarRoom from './WarRoom.svelte';
 
 const live = vi.hoisted(() => ({ fns: [] as (() => unknown)[] }));
@@ -32,23 +34,84 @@ const stale: WarRoomEntry = {
 	mark: { at: '2026-11-01T12:00:00Z', by: 'dana@example.com', reason: 'Still burning', stale_since: '2026-11-08T12:00:00Z', stale: true, age_days: 9, done: false }
 };
 
+const staleEpic: WarRoomEntry = {
+	item: { key: 'ABC-40', item: 'epic' },
+	title: 'Checkout',
+	initiative: { key: 'ABC-1', title: 'Payments rebuild', horizon: 'Now' },
+	mark: { ...stale.mark, reason: null, age_days: 20 }
+};
+const staleInitiative: WarRoomEntry = {
+	item: { key: 'ABC-2', item: 'initiative' },
+	title: 'Ledger',
+	initiative: { key: 'ABC-2', title: 'Ledger', horizon: 'Later' },
+	mark: { ...stale.mark, age_days: 30 }
+};
+const done: WarRoomEntry = {
+	item: { key: 'ABC-312', item: 'story' },
+	title: 'Shipped fix',
+	initiative: null,
+	mark: { ...stale.mark, done: true }
+};
+const fact = (on: string): PromiseFact => ({ on, to: 'Acme', by: 'dana@example.com', at: '2026-11-01T09:00:00Z' });
+/** The sprints: this one ends 24 Nov, the next 8 Dec, and the server's date is 12 Nov. */
+const sprintsFixture: Sprints = {
+	active: sprintView(sprint({ ends_on: '2026-11-24' })),
+	draft: sprint({ id: 2, state: 'draft', ends_on: '2026-12-08' }),
+	closed: [],
+	today: '2026-11-12'
+};
+/** ABC-311 as `GET /stories/ABC-311` answers it: its own promise on 1 Dec. */
+const storyRead = storyDto({
+	key: 'ABC-311',
+	title: 'Payments outage',
+	promise: { own: fact('2026-12-01'), epic: null, on: '2026-12-01', holder: 'own', state: 'open', due: 'later', days: null }
+});
+/** ABC-40 as `GET /epics/ABC-40` answers it: its promise on 5 Dec. */
+const epicRead = epicDto({ key: 'ABC-40', title: 'Checkout', promise: { fact: fact('2026-12-05'), due: 'later', past: false } });
+
 const net = vi.hoisted(() => ({
 	entries: [] as WarRoomEntry[],
 	gets: 0,
-	writes: [] as { method: string; path: string; body: unknown }[]
+	failWarRoom: false,
+	writes: [] as { method: string; path: string; body: unknown }[],
+	/** The answer to each item read, by path (`/api/v1/stories/ABC-311`). */
+	items: {} as Record<string, unknown>,
+	/** Item reads that fail, by path. */
+	itemFail: [] as string[],
+	/** While set for a path, its read answers only when the gate resolves. */
+	itemGates: {} as Record<string, Promise<void>>,
+	itemReads: [] as string[],
+	sprints: null as unknown,
+	sprintsGets: 0,
+	sprintsFail: false
 }));
 vi.mock('#lib/api/client.ts', async (orig) => {
-	const { installFetch } = await import('#lib/test/net.ts');
+	const { installFetch, failure } = await import('#lib/test/net.ts');
 	installFetch(async ({ method, path, body }) => {
 		if (method === 'GET' && path === '/api/v1/war-room') {
 			net.gets++;
-			return net.entries;
+			return net.failWarRoom ? failure('the war room is down') : net.entries;
+		}
+		if (method === 'GET' && path === '/api/v1/sprints') {
+			net.sprintsGets++;
+			return net.sprintsFail ? failure('no sprints today') : net.sprints;
+		}
+		if (method === 'GET' && /^\/api\/v1\/(stories|epics)\/[^/]+$/.test(path)) {
+			net.itemReads.push(path);
+			const gate = net.itemGates[path];
+			if (gate) await gate;
+			if (net.itemFail.includes(path)) return failure(`cannot read ${path}`);
+			return net.items[path];
 		}
 		if (method !== 'GET') {
 			net.writes.push({ method, path, body });
-			if (path === '/api/v1/war-room/clear') {
-				const sent = (body as { items: { key: string }[] }).items.map((r) => r.key);
-				net.entries = net.entries.filter((e) => !sent.includes(e.item.key));
+			const sent = (body as { items?: { key: string }[]; item?: { key: string } } | null) ?? {};
+			const keys = sent.items?.map((r) => r.key) ?? (sent.item ? [sent.item.key] : []);
+			if (path === '/api/v1/war-room/clear' || path === '/api/v1/war-room/promise') {
+				net.entries = net.entries.filter((e) => !keys.includes(e.item.key));
+			}
+			if (path === '/api/v1/war-room/renew') {
+				net.entries = net.entries.map((e) => (keys.includes(e.item.key) ? { ...e, mark: { ...e.mark, stale: false, age_days: 0 } } : e));
 			}
 			if (method === 'DELETE') net.entries = net.entries.filter((e) => !path.includes(`/${e.item.key}/`));
 			return path.startsWith('/api/v1/war-room') ? net.entries : {};
@@ -65,16 +128,37 @@ afterEach(() => {
 	document.body.innerHTML = '';
 	net.entries = [];
 	net.gets = 0;
+	net.failWarRoom = false;
 	net.writes.length = 0;
+	net.items = {};
+	net.itemFail = [];
+	net.itemGates = {};
+	net.itemReads.length = 0;
+	net.sprints = sprintsFixture;
+	net.sprintsGets = 0;
+	net.sprintsFail = false;
 	live.fns.length = 0;
 });
 
-async function open(entries: WarRoomEntry[]) {
+type Props = Record<string, unknown>;
+async function open(entries: WarRoomEntry[], props: Props = {}) {
 	net.entries = entries;
-	app = mount(WarRoom, { target: document.body, props: {} });
-	if (entries.length) await vi.waitFor(() => expect(document.body.querySelector('section[aria-label="War room"]')).not.toBeNull());
+	app = mount(WarRoom, { target: document.body, props });
+	const label = (props.label as string | undefined) ?? 'War room';
+	if (entries.length) await vi.waitFor(() => expect(document.body.querySelector(`section[aria-label="${label}"]`)).not.toBeNull());
 	else await new Promise((r) => setTimeout(r, 20));
 	flushSync();
+}
+/** The mounted strip's exported `reload()`. */
+const reload = () => (app as unknown as { reload: () => Promise<void> }).reload();
+const confirmButton = () => document.body.querySelector<HTMLButtonElement>('[data-confirm]')!;
+const dialog = () => document.body.querySelector('dialog');
+const alertText = () => document.body.querySelector('section [role="alert"]')?.textContent;
+/** A promise the test resolves itself: an item read held until `release()`. */
+function held() {
+	let release = () => {};
+	const gate = new Promise<void>((r) => (release = r));
+	return { gate, release };
 }
 const button = (name: string) =>
 	[...document.body.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent?.trim()) === name || b.textContent?.trim() === name);
@@ -86,12 +170,12 @@ const click = (name: string) => {
 };
 
 describe('WarRoom', () => {
-	it('lists fresh and stale marks in a named region', async () => {
-		await open([fresh, stale]);
+	it('lists fresh, then stale, and mutes only done rows', async () => {
+		await open([fresh, stale, done]);
 		const region = document.body.querySelector('section[aria-label="War room"]')!;
-		expect(region.getAttribute('aria-label')).toBe('War room');
+		expect(region.querySelector('h2')!.textContent).toBe('War room');
 		const rows = region.querySelectorAll('li');
-		expect(rows).toHaveLength(2);
+		expect(rows).toHaveLength(3);
 		expect(rows[0].textContent).toContain('Payments rebuild');
 		expect(rows[0].textContent).toContain('Now');
 		// The same wording as the item pages' own-mark line (ownMarkText), and the item type before the key.
@@ -100,7 +184,10 @@ describe('WarRoom', () => {
 		expect(rows[1].querySelector('.key')!.textContent).toBe('story ABC-311');
 		expect(rows[1].classList.contains('done'), 'a stale row is not muted').toBe(false);
 		expect(rows[1].querySelector('.why')!.textContent).toBe("marked by dana, 9 d ago · 'Still burning' · stale");
-		expect([...rows[1].querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(['Re-mark', 'Clear']);
+		expect([...rows[1].querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(['Renew', 'Clear', 'Promise…']);
+		expect(rows[2].classList.contains('done')).toBe(true);
+		expect(rows[0].classList.contains('done')).toBe(false);
+		expect(region.textContent).not.toContain('expired');
 	});
 
 	it('shows the initiative and horizon of a story row', async () => {
@@ -122,7 +209,7 @@ describe('WarRoom', () => {
 		click('Cancel');
 		expect(button('End war room')).toBeDefined();
 		click('End war room');
-		click('Clear');
+		confirmButton().click();
 		await vi.waitFor(() => expect(net.writes).toHaveLength(1));
 		expect(net.writes[0]).toEqual({
 			method: 'POST',
@@ -132,37 +219,24 @@ describe('WarRoom', () => {
 		await vi.waitFor(() => expect(document.body.querySelector('section[aria-label="War room"]')).toBeNull());
 	});
 
-	it('renews only the stale rows', async () => {
-		await open([fresh, stale]);
-		click('Re-mark all expired');
-		expect(document.body.textContent).toContain('Re-mark 1 expired for another cycle?');
-		click('Re-mark');
+	it('renews only the stale rows that are not done', async () => {
+		await open([fresh, stale, done]);
+		click('Renew all stale');
+		expect(document.body.textContent).toContain('Renew 1 stale mark?');
+		expect(confirmButton().textContent).toBe('Renew');
+		expect(confirmButton().getAttribute('aria-label')).toBe('Renew 1 mark');
+		confirmButton().click();
 		await vi.waitFor(() => expect(net.writes).toHaveLength(1));
 		expect(net.writes[0]).toEqual({ method: 'POST', path: '/api/v1/war-room/renew', body: { items: [stale.item] } });
 	});
 
-	it('never offers to re-mark a done story, alone or in bulk', async () => {
-		const done: WarRoomEntry = {
-			item: { key: 'ABC-312', item: 'story' },
-			title: 'Shipped fix',
-			initiative: null,
-			mark: { ...stale.mark, done: true }
-		};
+	it('never offers to renew a done story, alone or in bulk', async () => {
 		await open([fresh, done]);
 		const row = document.body.querySelectorAll('li')[1];
 		expect(row.querySelector('.why')!.textContent).toContain(' · done: makes nothing urgent');
 		expect(row.classList.contains('done')).toBe(true);
 		expect([...row.querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(['Clear']);
-		expect(button('Re-mark all expired'), 'every stale row is done').toBeUndefined();
-		unmount(app!);
-		app = null;
-		document.body.innerHTML = '';
-		await open([fresh, stale, done]);
-		click('Re-mark all expired');
-		expect(document.body.textContent).toContain('Re-mark 1 expired for another cycle?');
-		click('Re-mark');
-		await vi.waitFor(() => expect(net.writes).toHaveLength(1));
-		expect(net.writes[0]).toEqual({ method: 'POST', path: '/api/v1/war-room/renew', body: { items: [stale.item] } });
+		expect(button('Renew all stale'), 'every stale row is done').toBeUndefined();
 	});
 
 	it('clears one row through its own route', async () => {
@@ -173,17 +247,21 @@ describe('WarRoom', () => {
 		expect(net.writes[0]).toMatchObject({ method: 'DELETE', path: '/api/v1/stories/ABC-311/urgent' });
 	});
 
-	it('re-marks one row with its reason prefilled', async () => {
-		await open([fresh, stale]);
-		expect(document.body.querySelectorAll('li')[0].textContent).not.toContain('Re-mark');
-		button('Re-mark ABC-311 Payments outage')!.click();
+	it('renews one stale row without a dialog', async () => {
+		const onchange = vi.fn();
+		await open([fresh, stale], { onchange });
+		expect(document.body.querySelectorAll('li')[0].textContent).not.toContain('Renew');
+		button('Renew urgent mark on ABC-311 Payments outage')!.click();
 		flushSync();
-		expect(document.body.querySelector('dialog h2')!.textContent).toBe('Mark ABC-311 urgent');
-		const input = document.body.querySelector<HTMLInputElement>('dialog input')!;
-		expect(input.value).toBe('Still burning');
-		click('Mark urgent');
+		expect(dialog()).toBeNull();
 		await vi.waitFor(() => expect(net.writes).toHaveLength(1));
-		expect(net.writes[0]).toEqual({ method: 'POST', path: '/api/v1/stories/ABC-311/urgent', body: { reason: 'Still burning' } });
+		expect(net.writes[0]).toEqual({ method: 'POST', path: '/api/v1/war-room/renew', body: { items: [stale.item] } });
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.querySelectorAll('li')[1].querySelector('.why')!.textContent).not.toContain('stale');
+		});
+		expect(onchange).toHaveBeenCalledTimes(1);
+		expect(dialog()).toBeNull();
 	});
 
 	it('links each row to its own page: the drawer for a story', async () => {
@@ -193,11 +271,17 @@ describe('WarRoom', () => {
 	});
 
 	it('names every row button by its item', async () => {
-		await open([fresh, stale]);
-		expect(button('Clear urgent mark on ABC-1 Payments rebuild')).toBeDefined();
-		expect(button('Clear urgent mark on ABC-311 Payments outage')).toBeDefined();
+		await open([fresh, stale, staleInitiative]);
+		const labels = (i: number) => [...document.body.querySelectorAll('li')[i].querySelectorAll('button')].map((b) => b.getAttribute('aria-label'));
+		expect(labels(0)).toEqual(['Clear urgent mark on ABC-1 Payments rebuild']);
+		expect(labels(1)).toEqual([
+			'Renew urgent mark on ABC-311 Payments outage',
+			'Clear urgent mark on ABC-311 Payments outage',
+			'Promise ABC-311 Payments outage…'
+		]);
+		expect(labels(2), 'an initiative is never promised').toEqual(['Renew urgent mark on ABC-2 Ledger', 'Clear urgent mark on ABC-2 Ledger']);
 		click('End war room');
-		expect(button('Clear 2 marks')).toBeDefined();
+		expect(button('Clear 3 marks')).toBeDefined();
 	});
 
 	it('moves focus into the confirmation and back to the opener on cancel', async () => {
@@ -216,7 +300,7 @@ describe('WarRoom', () => {
 		for (const f of live.fns) void f();
 		await vi.waitFor(() => expect(document.body.querySelectorAll('li')).toHaveLength(3));
 		expect(document.body.textContent).toContain('Clear 2 marks?');
-		click('Clear');
+		confirmButton().click();
 		await vi.waitFor(() => expect(net.writes).toHaveLength(1));
 		expect((net.writes[0].body as { items: unknown[] }).items).toEqual([fresh.item, stale.item]);
 	});
@@ -232,11 +316,11 @@ describe('WarRoom', () => {
 
 	it('drops a renew confirmation when a confirmed row is no longer stale', async () => {
 		await open([fresh, stale]);
-		click('Re-mark all expired');
-		expect(document.body.textContent).toContain('Re-mark 1 expired for another cycle?');
+		click('Renew all stale');
+		expect(document.body.textContent).toContain('Renew 1 stale mark?');
 		net.entries = [fresh, { ...stale, mark: { ...stale.mark, stale: false, age_days: 0 } }];
 		for (const f of live.fns) void f();
-		await vi.waitFor(() => expect(document.body.textContent).not.toContain('Re-mark 1 expired for another cycle?'));
+		await vi.waitFor(() => expect(document.body.textContent).not.toContain('Renew 1 stale mark?'));
 		expect(button('End war room')).toBeDefined();
 	});
 
@@ -245,5 +329,233 @@ describe('WarRoom', () => {
 		button('Clear urgent mark on ABC-1 Payments rebuild')!.click();
 		await vi.waitFor(() => expect(document.body.querySelectorAll('li')).toHaveLength(1));
 		await vi.waitFor(() => expect(document.activeElement?.closest('li')).toBe(document.body.querySelector('li')));
+	});
+
+	it('disables bulk renew above 100 stale rows and says why', async () => {
+		const many = Array.from({ length: 101 }, (_, i): WarRoomEntry => ({ ...stale, item: { key: `ABC-${1000 + i}`, item: 'story' }, title: `Row ${i}` }));
+		await open(many);
+		const section = document.body.querySelector('section[aria-label="War room"]')!;
+		expect(button('Renew all stale')!.disabled).toBe(true);
+		expect(section.textContent).toContain('More than 100 stale marks: renew them row by row');
+		unmount(app!);
+		app = null;
+		document.body.innerHTML = '';
+		await open(many.slice(0, 100));
+		expect(button('Renew all stale')!.disabled).toBe(false);
+		expect(document.body.textContent).not.toContain('More than 100 stale marks');
+	});
+
+	it('turns a stale row into a promise after reading the item and the sprints', async () => {
+		const onchange = vi.fn();
+		net.items['/api/v1/stories/ABC-311'] = storyRead;
+		await open([fresh, stale], { onchange });
+		button('Promise ABC-311 Payments outage…')!.click();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(dialog()?.querySelector('h2')?.textContent).toBe('Turn the urgent mark on ABC-311 into a promise');
+		});
+		expect(net.itemReads).toEqual(['/api/v1/stories/ABC-311']);
+		expect(dialog()!.querySelector<HTMLInputElement>('input[type="date"]')!.value).toBe('2026-12-01');
+		await vi.waitFor(() => {
+			flushSync();
+			expect([...dialog()!.querySelectorAll('button')].some((b) => b.textContent === 'End of next sprint (8 Dec)')).toBe(true);
+		});
+		expect(net.sprintsGets).toBe(1);
+		dialog()!.querySelector('form')!.requestSubmit();
+		await vi.waitFor(() => expect(net.writes).toHaveLength(1));
+		expect(net.writes[0]).toEqual({
+			method: 'POST',
+			path: '/api/v1/war-room/promise',
+			body: { item: { key: 'ABC-311', item: 'story' }, on: '2026-12-01' }
+		});
+		await vi.waitFor(() => {
+			flushSync();
+			expect(dialog()).toBeNull();
+			expect(document.body.querySelectorAll('li')).toHaveLength(1);
+		});
+		expect(onchange).toHaveBeenCalledTimes(1);
+	});
+
+	it('shows a failed item read in the strip and opens no dialog', async () => {
+		net.itemFail = ['/api/v1/stories/ABC-311'];
+		await open([stale]);
+		button('Promise ABC-311 Payments outage…')!.click();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(alertText()).toContain('cannot read /api/v1/stories/ABC-311');
+		});
+		expect(dialog()).toBeNull();
+		expect(net.writes).toEqual([]);
+	});
+
+	it('a slower read for an earlier Promise… click never opens over a later one', async () => {
+		const a = held();
+		const b = held();
+		net.itemGates['/api/v1/stories/ABC-311'] = a.gate;
+		net.itemGates['/api/v1/epics/ABC-40'] = b.gate;
+		net.items['/api/v1/stories/ABC-311'] = storyRead;
+		net.items['/api/v1/epics/ABC-40'] = epicRead;
+		await open([stale, staleEpic]);
+		button('Promise ABC-311 Payments outage…')!.click();
+		button('Promise ABC-40 Checkout…')!.click();
+		await vi.waitFor(() => expect(net.itemReads).toHaveLength(2));
+		b.release();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(dialog()?.querySelector('h2')?.textContent).toBe('Turn the urgent mark on ABC-40 into a promise');
+		});
+		a.release();
+		await new Promise((r) => setTimeout(r, 20));
+		flushSync();
+		expect(document.body.querySelectorAll('dialog')).toHaveLength(1);
+		expect(dialog()!.querySelector('h2')!.textContent).toBe('Turn the urgent mark on ABC-40 into a promise');
+		expect(dialog()!.querySelector<HTMLInputElement>('input[type="date"]')!.value).toBe('2026-12-05');
+		dialog()!.querySelector('form')!.requestSubmit();
+		await vi.waitFor(() => expect(net.writes).toHaveLength(1));
+		expect(net.writes[0].body).toEqual({ item: { key: 'ABC-40', item: 'epic' }, on: '2026-12-05' });
+	});
+
+	it('a failure answering for a superseded Promise… click sets no error', async () => {
+		const a = held();
+		net.itemGates['/api/v1/stories/ABC-311'] = a.gate;
+		net.itemFail = ['/api/v1/stories/ABC-311'];
+		net.items['/api/v1/epics/ABC-40'] = epicRead;
+		await open([stale, staleEpic]);
+		button('Promise ABC-311 Payments outage…')!.click();
+		button('Promise ABC-40 Checkout…')!.click();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(dialog()?.querySelector('h2')?.textContent).toBe('Turn the urgent mark on ABC-40 into a promise');
+		});
+		a.release();
+		await new Promise((r) => setTimeout(r, 20));
+		flushSync();
+		expect(alertText()).toBeUndefined();
+		expect(dialog()).not.toBeNull();
+	});
+
+	for (const [what, after] of [
+		['fresh', [{ ...stale, mark: { ...stale.mark, stale: false, age_days: 0 } }]],
+		['done', [{ ...stale, mark: { ...stale.mark, done: true } }]],
+		['cleared', [fresh]]
+	] as [string, WarRoomEntry[]][]) {
+		it(`a live refresh that makes the row ineligible (${what}) while its item read is held opens no dialog`, async () => {
+			const a = held();
+			net.itemGates['/api/v1/stories/ABC-311'] = a.gate;
+			net.items['/api/v1/stories/ABC-311'] = storyRead;
+			await open([fresh, stale]);
+			button('Promise ABC-311 Payments outage…')!.click();
+			await vi.waitFor(() => expect(net.itemReads).toHaveLength(1));
+			net.entries = after;
+			await reload();
+			flushSync();
+			a.release();
+			await new Promise((r) => setTimeout(r, 20));
+			flushSync();
+			expect(dialog()).toBeNull();
+			expect(alertText()).toBeUndefined();
+			expect(net.writes.filter((w) => w.path === '/api/v1/war-room/promise')).toEqual([]);
+		});
+	}
+
+	it('a row that turns ineligible while the dialog is open is not saved', async () => {
+		net.items['/api/v1/stories/ABC-311'] = storyRead;
+		await open([fresh, stale]);
+		button('Promise ABC-311 Payments outage…')!.click();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(dialog()).not.toBeNull();
+		});
+		net.entries = [fresh, { ...stale, mark: { ...stale.mark, stale: false, age_days: 0 } }];
+		await reload();
+		flushSync();
+		const date = dialog()!.querySelector<HTMLInputElement>('input[type="date"]')!;
+		date.value = '2026-12-24';
+		date.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+		dialog()!.querySelector('form')!.requestSubmit();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(dialog()).toBeNull();
+		});
+		expect(net.writes.filter((w) => w.path === '/api/v1/war-room/promise')).toEqual([]);
+		expect(alertText()).toBe('The urgent mark on ABC-311 is no longer stale; nothing was saved.');
+	});
+
+	it('uses the host\'s sprints and reads none', async () => {
+		net.items['/api/v1/stories/ABC-311'] = storyRead;
+		net.sprints = null;
+		await open([stale], { sprints: { ...sprintsFixture, draft: sprint({ id: 2, state: 'draft', ends_on: '2026-12-15' }) } });
+		button('Promise ABC-311 Payments outage…')!.click();
+		await vi.waitFor(() => {
+			flushSync();
+			expect([...(dialog()?.querySelectorAll('button') ?? [])].some((b) => b.textContent === 'End of next sprint (15 Dec)')).toBe(true);
+		});
+		expect(net.sprintsGets).toBe(0);
+	});
+
+	it('a failed read empties the strip when keepOnFailure is false, and keeps it otherwise', async () => {
+		await open([fresh, stale], { keepOnFailure: false });
+		net.failWarRoom = true;
+		await reload();
+		flushSync();
+		expect(document.body.querySelector('section')).toBeNull();
+		unmount(app!);
+		app = null;
+		document.body.innerHTML = '';
+		net.failWarRoom = false;
+		await open([fresh, stale]);
+		net.failWarRoom = true;
+		await reload();
+		flushSync();
+		expect(document.body.querySelectorAll('section[aria-label="War room"] li')).toHaveLength(2);
+	});
+
+	it('says shortcuts are unavailable when the sprints read fails', async () => {
+		net.items['/api/v1/stories/ABC-311'] = storyRead;
+		net.sprintsFail = true;
+		await open([stale]);
+		button('Promise ABC-311 Payments outage…')!.click();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.querySelector('[data-testid="promise-shortcuts-unavailable"]')).not.toBeNull();
+		});
+	});
+
+	it('filters, names and scopes itself', async () => {
+		net.entries = [fresh, stale, staleEpic];
+		const target = document.createElement('div');
+		document.body.append(target);
+		const first = mount(WarRoom, { target, props: {} });
+		const second = document.createElement('div');
+		document.body.append(second);
+		app = mount(WarRoom, {
+			target: second,
+			props: { filter: (e: WarRoomEntry) => e.mark.stale, heading: 'Your stale marks', label: 'Your stale marks', bulk: false }
+		});
+		await vi.waitFor(() => expect(document.body.querySelector('section[aria-label="Your stale marks"]')).not.toBeNull());
+		await vi.waitFor(() => expect(document.body.querySelector('section[aria-label="War room"]')).not.toBeNull());
+		flushSync();
+		const mine = document.body.querySelector<HTMLElement>('section[aria-label="Your stale marks"]')!;
+		expect(mine.querySelector('h2')!.textContent).toBe('Your stale marks');
+		expect([...mine.querySelectorAll('li .key')].map((k) => k.textContent)).toEqual(['story ABC-311', 'epic ABC-40']);
+		expect(mine.querySelector('[data-bulk]')).toBeNull();
+		expect([...mine.querySelectorAll('button')].some((b) => b.textContent?.trim() === 'End war room')).toBe(false);
+		mine.querySelector<HTMLButtonElement>('button[aria-label="Clear urgent mark on ABC-311 Payments outage"]')!.click();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.querySelector('section[aria-label="Your stale marks"]')!.querySelectorAll('li')).toHaveLength(1);
+			expect(document.activeElement?.closest('section')).toBe(document.body.querySelector('section[aria-label="Your stale marks"]'));
+		});
+		unmount(first);
+	});
+
+	it('renders nothing when the filter keeps no row', async () => {
+		net.entries = [fresh];
+		app = mount(WarRoom, { target: document.body, props: { filter: (e: WarRoomEntry) => e.mark.stale, label: 'Your stale marks' } });
+		await vi.waitFor(() => expect(net.gets).toBeGreaterThan(0));
+		await new Promise((r) => setTimeout(r, 20));
+		flushSync();
+		expect(document.body.querySelector('section')).toBeNull();
 	});
 });

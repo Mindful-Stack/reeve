@@ -225,7 +225,7 @@ pub async fn urgent<T: Serialize + DeserializeOwned>(
 
 /// `--on`: a sprint shortcut (`this-sprint`, `next-sprint`) or a calendar date (`YYYY-MM-DD`). Anything else is a usage
 /// error, so it never reaches the server.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PromiseOn {
     Shortcut(PromiseShortcut),
     Date(chrono::NaiveDate),

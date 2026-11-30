@@ -21,6 +21,9 @@ impl WriteOutcome {
     pub fn of(c: &Completion) -> Self {
         match c {
             Completion::Ok(Reply::Story(s)) => WriteOutcome::Applied(s.clone()),
+            // The war room's answer holds no story: the board learns what changed from the fresh read an unknown
+            // outcome triggers (kb/ADR-0011 R8).
+            Completion::Ok(Reply::WarRoom(_)) => WriteOutcome::Unknown,
             // A proxy's 5xx can hide a committed write: a server error is as unknown as no answer, and refetching is
             // safe.
             Completion::Failed(Failure::Transport(_) | Failure::Server(_)) => WriteOutcome::Unknown,
@@ -132,6 +135,15 @@ mod tests {
         ] {
             assert_eq!(WriteOutcome::of(&c), WriteOutcome::Unchanged, "{c:?}");
         }
+    }
+
+    #[test]
+    fn a_war_room_answer_is_committed_but_holds_no_story() {
+        use crate::tui::effect::{Completion, Reply};
+        assert_eq!(
+            WriteOutcome::of(&Completion::Ok(Reply::WarRoom(vec![]))),
+            WriteOutcome::Unknown
+        );
     }
 
     #[test]

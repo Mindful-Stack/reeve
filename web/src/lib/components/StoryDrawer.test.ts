@@ -868,6 +868,15 @@ describe('StoryDrawer urgent mark', () => {
 						: { ...current, urgent_mark: null, urgent_sources: [] };
 				return current;
 			}
+			// The war room's renewal makes the mark fresh; its conversion clears the mark. Both answer the war room.
+			if (url.pathname === '/api/v1/war-room/renew') {
+				current = { ...current, urgent_mark: mark() };
+				return [];
+			}
+			if (url.pathname === '/api/v1/war-room/promise') {
+				current = { ...current, urgent_mark: null, urgent_sources: [] };
+				return [];
+			}
 			if (url.pathname === '/api/v1/epics') return [{ key: 'RV-2', title: 'Migration findings' }];
 			if (url.pathname === '/api/v1/stories/RV-5') return current;
 			return answer(url, method);
@@ -1013,6 +1022,101 @@ describe('StoryDrawer urgent mark', () => {
 			expect(d.querySelector('[data-testid="urgent-line"]')?.textContent).toContain('marked by dana, 16 d ago');
 		});
 		expect(d.querySelector('[data-testid="urgent-line"]')!.textContent).toContain("'customer waiting' · stale");
+	});
+
+	const staleStory = () => storyDto({ ...story, urgent_mark: mark({ stale: true, age_days: 16 }), urgent_sources: [{ key: 'RV-5', item: 'story' }] });
+	async function staleLine(d: HTMLElement) {
+		return vi.waitFor(() => {
+			flushSync();
+			const l = d.querySelector<HTMLElement>('[data-testid="urgent-line"]');
+			expect(l?.textContent).toContain('Still urgent?');
+			return l!;
+		});
+	}
+
+	it('renews a stale own mark through the war room, without a dialog', async () => {
+		serve(staleStory());
+		const d = await open();
+		await staleLine(d);
+		d.querySelector<HTMLButtonElement>('button[aria-label="Renew urgent mark on RV-5"]')!.click();
+		await vi.waitFor(() =>
+			expect(net.bodies.at(-1)).toEqual({ path: '/api/v1/war-room/renew', body: { items: [{ key: 'RV-5', item: 'story' }] } })
+		);
+		expect(net.bodies.some((b) => b.path === '/api/v1/stories/RV-5/urgent')).toBe(false);
+		expect(document.body.querySelector('dialog')).toBeNull();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(d.querySelector('[data-testid="urgent-line"]')?.textContent).not.toContain('Still urgent?');
+		});
+	});
+
+	it('after a renew the focus returns to the drawer actions button, not another with the same label', async () => {
+		serve(staleStory());
+		const d = await open();
+		await staleLine(d);
+		const other = document.createElement('button');
+		other.setAttribute('aria-label', 'More actions for RV-5');
+		document.body.prepend(other);
+		const renew = d.querySelector<HTMLButtonElement>('button[aria-label="Renew urgent mark on RV-5"]')!;
+		renew.focus();
+		renew.click();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(d.querySelector('button[aria-label="Renew urgent mark on RV-5"]')).toBeNull();
+			expect(document.activeElement).toBe(d.querySelector('[data-control="story-actions"]'));
+		});
+		expect(document.activeElement).not.toBe(other);
+	});
+
+	it('turns a stale mark into a promise through the war room', async () => {
+		serve(staleStory());
+		const d = await open();
+		await staleLine(d);
+		d.querySelector<HTMLButtonElement>('button[aria-label="Turn the urgent mark on RV-5 into a promise"]')!.click();
+		const dialog = await vi.waitFor(() => {
+			flushSync();
+			const x = document.body.querySelector<HTMLElement>('dialog');
+			expect(x?.querySelector('h2')?.textContent).toBe('Turn the urgent mark on RV-5 into a promise');
+			return x!;
+		});
+		const date = dialog.querySelector<HTMLInputElement>('input[type="date"]')!;
+		date.value = '2026-12-24';
+		date.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+		[...dialog.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Promise and clear mark')!.click();
+		await vi.waitFor(() =>
+			expect(net.bodies.at(-1)).toEqual({ path: '/api/v1/war-room/promise', body: { item: { key: 'RV-5', item: 'story' }, on: '2026-12-24' } })
+		);
+		expect(net.bodies.some((b) => b.path === '/api/v1/stories/RV-5/promise')).toBe(false);
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.querySelector('dialog')).toBeNull();
+			expect(d.querySelector('[data-testid="urgent-line"]')).toBeNull();
+		});
+	});
+
+	it('the menu\'s Promise by… after a conversion was cancelled sets a plain promise', async () => {
+		serve(staleStory());
+		const d = await open();
+		await staleLine(d);
+		d.querySelector<HTMLButtonElement>('button[aria-label="Turn the urgent mark on RV-5 into a promise"]')!.click();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.querySelector('dialog')).not.toBeNull();
+		});
+		[...document.body.querySelectorAll<HTMLButtonElement>('dialog button')].find((b) => b.textContent === 'Cancel')!.click();
+		flushSync();
+		await openMenu(d);
+		items()
+			.find((b) => b.textContent === 'Promise by…')!
+			.click();
+		const dialog = await vi.waitFor(() => {
+			flushSync();
+			const x = document.body.querySelector<HTMLElement>('dialog');
+			expect(x?.querySelector('h2')?.textContent).toBe('Promise RV-5 by…');
+			return x!;
+		});
+		expect(dialog.textContent).not.toContain('The urgent mark is cleared.');
 	});
 
 	it('hides Mark urgent… on a done story', async () => {

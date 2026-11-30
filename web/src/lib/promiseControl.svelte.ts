@@ -1,6 +1,7 @@
 // web/src/lib/promiseControl.svelte.ts: the promise items of an item's actions menu and the state behind them (the
 // dialog, the clear confirmation of a done story or an epic, the sprints the epic page fetches for the shortcuts),
-// shared by the story drawer and the epic page (kb/ADR-0025). The host owns the write (its busy flag, notice and
+// shared by the story drawer and the epic page (kb/ADR-0025). The same dialog turns a stale urgent mark into a promise
+// (`startConvert`, `POST /war-room/promise`, kb/ADR-0024 R4). The host owns the write (its busy flag, notice and
 // reload); this only says what is written where.
 import { api, unwrap } from '#lib/api/client.ts';
 import type { SetPromise, Sprints } from '#lib/api/types.ts';
@@ -35,6 +36,8 @@ export class PromiseControl {
 	 *  failed (the dialog then says shortcuts are unavailable instead of waiting). */
 	sprints = $state<Sprints | null>(null);
 	sprintsFailed = $state(false);
+	/** The open dialog turns the item's urgent mark into a promise (`startConvert`) instead of setting one. */
+	converting = $state(false);
 
 	#host: PromiseHost;
 	/** Bumped whenever a sprints read in flight goes stale (closed, saved, another item). */
@@ -51,8 +54,20 @@ export class PromiseControl {
 		return promiseActions(hasOwn, done).map((a) => ({
 			label: a.label,
 			disabled: busy,
-			onselect: a.kind === 'set' ? () => this.start() : ask ? () => this.askClear() : () => void this.clear()
+			onselect:
+				a.kind === 'set'
+					? () => {
+							this.converting = false;
+							this.start();
+						}
+					: ask ? () => this.askClear() : () => void this.clear()
 		}));
+	}
+
+	/** Opens the dialog to turn the item's urgent mark into a promise (`POST /war-room/promise`). */
+	startConvert() {
+		this.converting = true;
+		this.start();
 	}
 
 	start() {
@@ -76,12 +91,14 @@ export class PromiseControl {
 	close(busy: boolean) {
 		if (busy) return;
 		this.open = false;
+		this.converting = false;
 		this.#sprintsSeq++;
 	}
 
 	/** Everything closed, as when the host shows another item. */
 	reset() {
 		this.open = false;
+		this.converting = false;
 		this.confirming = false;
 		this.#sprintsSeq++;
 	}
@@ -90,13 +107,17 @@ export class PromiseControl {
 		const key = this.#host.key();
 		if (!key) return;
 		const params = { path: { key } };
+		const item = this.#host.path === 'stories' ? 'story' : 'epic';
 		const ok = await this.#host.write(() =>
-			this.#host.path === 'stories'
-				? unwrap(api.POST('/api/v1/stories/{key}/promise', { params, body }))
-				: unwrap(api.POST('/api/v1/epics/{key}/promise', { params, body }))
+			this.converting
+				? unwrap(api.POST('/api/v1/war-room/promise', { body: { item: { key, item }, ...body } }))
+				: this.#host.path === 'stories'
+					? unwrap(api.POST('/api/v1/stories/{key}/promise', { params, body }))
+					: unwrap(api.POST('/api/v1/epics/{key}/promise', { params, body }))
 		);
 		if (ok) {
 			this.open = false;
+			this.converting = false;
 			this.#sprintsSeq++;
 			await this.#host.refocus();
 		} else this.error = this.#host.takeNotice();

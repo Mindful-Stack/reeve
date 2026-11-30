@@ -76,6 +76,13 @@ vi.mock('#lib/api/client.ts', async (orig) => {
 			s.ini = { ...s.ini, urgent_mark: mark, urgent_sources: mark ? [{ key: 'ABC-1', item: 'initiative' }] : [] };
 			return s.ini;
 		}
+		// The war room's renewal makes the initiative's mark fresh.
+		if (method === 'POST' && path === '/api/v1/war-room/renew') {
+			s.urgentWrites.push({ method, path, body });
+			if (s.urgentFail) return failure('boom');
+			s.ini = { ...s.ini, urgent_mark: s.ini.urgent_mark && { ...s.ini.urgent_mark, stale: false, age_days: 0 } };
+			return [];
+		}
 		if (method === 'GET' && path === '/api/v1/initiatives/ABC-1') return s.ini;
 		// An external reference: the server resolves it and answers with the canonical key.
 		if (method === 'GET' && path === '/api/v1/initiatives/JIRA-7') return s.ini;
@@ -1214,6 +1221,69 @@ describe('initiative page: urgent mark', () => {
 		expect(document.body.querySelector('[data-testid="urgent-line"] .urgent-chip')!.getAttribute('title')).not.toContain('stale');
 		expect(document.body.textContent).not.toContain('expired');
 		expect(item(await menu(), 'Clear urgent mark'), 'Clear stays in the Actions menu').toBeDefined();
+	});
+
+	const lineButton = (label: string) => document.body.querySelector<HTMLButtonElement>(`[data-testid="urgent-line"] button[aria-label="${label}"]`);
+	const actions = () => document.body.querySelector('button[aria-label="Actions for ABC-1"]');
+	async function stale() {
+		net.ini = { ...net.ini, urgent_mark: mark({ stale: true, age_days: 16 }), urgent_sources: [{ key: 'ABC-1', item: 'initiative' }] };
+		await open();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.querySelector('[data-testid="urgent-line"]')!.textContent).toContain('Still urgent?');
+		});
+	}
+
+	it('renews a stale own mark through the war room and offers no promise', async () => {
+		await stale();
+		expect(lineButton('Turn the urgent mark on ABC-1 into a promise')).toBeNull();
+		expect(document.body.querySelector('[data-testid="urgent-line"]')!.textContent).not.toContain('Promise…');
+		const renew = lineButton('Renew urgent mark on ABC-1')!;
+		renew.focus();
+		renew.click();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.querySelector('[data-testid="urgent-line"]')!.textContent).not.toContain('Still urgent?');
+			expect(document.activeElement).toBe(actions());
+		});
+		expect(net.urgentWrites).toEqual([{ method: 'POST', path: '/api/v1/war-room/renew', body: { items: [{ key: 'ABC-1', item: 'initiative' }] } }]);
+		expect(document.body.querySelector('dialog')).toBeNull();
+	});
+
+	it('clears a stale mark with its Clear button', async () => {
+		await stale();
+		lineButton('Clear urgent mark on ABC-1')!.click();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.querySelector('[data-testid="urgent-line"]')).toBeNull();
+		});
+		expect(net.urgentWrites).toEqual([{ method: 'DELETE', path: '/api/v1/initiatives/ABC-1/urgent', body: null }]);
+	});
+
+	it('moves focus to the Actions menu after the stale line is cleared', async () => {
+		await stale();
+		const clear = lineButton('Clear urgent mark on ABC-1')!;
+		clear.focus();
+		clear.click();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.querySelector('[data-testid="urgent-line"]')).toBeNull();
+			expect(document.activeElement).toBe(actions());
+		});
+	});
+
+	it("keeps the focus on the stale line's Clear button after a failed clear", async () => {
+		await stale();
+		net.urgentFail = true;
+		const clear = lineButton('Clear urgent mark on ABC-1')!;
+		clear.focus();
+		clear.click();
+		clear.blur();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.textContent).toContain('boom');
+			expect(document.activeElement).toBe(lineButton('Clear urgent mark on ABC-1'));
+		});
 	});
 
 	it('keeps the dialog open and shows a failed write inside it', async () => {

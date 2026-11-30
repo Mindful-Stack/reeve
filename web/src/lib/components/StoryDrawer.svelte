@@ -428,7 +428,16 @@
 		}
 	}
 
-	/** The control that opened a write (a dialog, the expired or done line's buttons) is gone: focus goes to the drawer's actions menu, unless the user moved it. */
+	/** Renews the story's own stale mark through the war room, which logs it as a renewal (kb/ADR-0024 R4). */
+	async function renewUrgent() {
+		const k = story?.key;
+		if (!k) return;
+		if (await write(() => unwrap(api.POST('/api/v1/war-room/renew', { body: { items: [{ key: k, item: 'story' }] } })))) {
+			await refocusActions();
+		}
+	}
+
+	/** The control that opened a write (a dialog, the stale or done line's buttons) is gone: focus goes to the drawer's actions menu, unless the user moved it. */
 	async function refocusActions() {
 		await tick();
 		if (focusIsFree(null)) (panel?.querySelector<HTMLElement>('[data-control="story-actions"]') ?? heading)?.focus();
@@ -660,7 +669,9 @@
 			sources={s.urgent_sources}
 			{titleOf}
 			{busy}
+			onrenew={() => void renewUrgent()}
 			onclear={() => void clearUrgent()}
+			onpromise={() => promise.startConvert()}
 		/>
 		{#if s.urgent_mark?.done}
 			<p class="urgent-done muted" data-testid="urgent-done">
@@ -1006,6 +1017,7 @@
 		sprintsFailed={sprints == null}
 		current={story.promise?.own ?? null}
 		epic={inheritedEpic(story.promise)}
+		convert={promise.converting}
 		{busy}
 		error={promise.error}
 		onsave={(body) => void promise.save(body)}

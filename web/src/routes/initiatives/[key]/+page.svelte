@@ -170,7 +170,16 @@
 		}
 	}
 
-	/** The control that opened a write (the expired line's buttons, a dialog) is gone: focus goes to the Actions menu, unless the user moved it. */
+	/** Renews the initiative's own stale mark through the war room, which logs it as a renewal (kb/ADR-0024 R4). */
+	async function renewUrgent() {
+		const k = initiative?.key;
+		if (!k) return;
+		if (await write(() => unwrap(api.POST('/api/v1/war-room/renew', { body: { items: [{ key: k, item: 'initiative' }] } })))) {
+			await refocusActions();
+		}
+	}
+
+	/** The control that opened a write (the stale line's buttons, a dialog) is gone: focus goes to the Actions menu, unless the user moved it. */
 	async function refocusActions() {
 		await tick();
 		if (focusIsFree(null)) document.body.querySelector<HTMLElement>(`button[aria-label="Actions for ${initiative?.key}"]`)?.focus();
@@ -513,6 +522,7 @@
 				sources={i.urgent_sources}
 				{titleOf}
 				{busy}
+				onrenew={() => void renewUrgent()}
 				onclear={() => void clearUrgent()}
 			/>
 			{#if editingDetails}

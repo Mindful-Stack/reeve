@@ -92,6 +92,20 @@ vi.mock('#lib/api/client.ts', async (orig) => {
 			s.epic = { ...s.epic, urgent_mark: mark, urgent_sources: mark ? [{ key: 'ABC-5', item: 'epic' }] : [] };
 			return s.epic;
 		}
+		// The war room: a renewal makes the epic's mark fresh, a conversion sets the promise and clears the mark.
+		if (method === 'POST' && (path === '/api/v1/war-room/renew' || path === '/api/v1/war-room/promise')) {
+			s.urgentWrites.push({ method, path, body });
+			if (path === '/api/v1/war-room/renew') {
+				if (s.urgentFail) return failure('boom');
+				s.epic = { ...s.epic, urgent_mark: s.epic.urgent_mark && { ...s.epic.urgent_mark, stale: false, age_days: 0 } };
+			} else {
+				if (s.promiseFail) return failure('the date 2026-11-01 is past: promise today or later', 400, 'validation');
+				const on = (body as { on?: string }).on ?? '2026-11-24';
+				const fact = { on, to: null, by: 'dan@example.com', at: '2026-11-12T08:00:00Z' };
+				s.epic = { ...s.epic, urgent_mark: null, urgent_sources: [], promise: { fact, due: 'this_sprint', past: false } };
+			}
+			return [];
+		}
 		if ((method === 'POST' || method === 'DELETE') && path === '/api/v1/epics/ABC-5/promise') {
 			s.promiseWrites.push({ method, body });
 			if (s.promiseFail) return failure('boom');
@@ -927,6 +941,111 @@ describe('epic page: urgent mark', () => {
 		expect(document.body.querySelector('[data-testid="urgent-line"] .urgent-chip')!.getAttribute('title')).not.toContain('stale');
 		expect(document.body.textContent).not.toContain('expired');
 		expect(item(await menu(), 'Clear urgent mark'), 'Clear stays in the Actions menu').toBeDefined();
+	});
+
+	const staleEpic = () => {
+		net.epic = { ...net.epic, urgent_mark: mark({ stale: true, age_days: 16 }), urgent_sources: [{ key: 'ABC-5', item: 'epic' }] };
+	};
+	const lineButton = (label: string) => document.body.querySelector<HTMLButtonElement>(`[data-testid="urgent-line"] button[aria-label="${label}"]`);
+	const actions = () => document.body.querySelector('button[aria-label="Actions for ABC-5"]');
+	async function stale() {
+		staleEpic();
+		await open();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.querySelector('[data-testid="urgent-line"]')!.textContent).toContain('Still urgent?');
+		});
+	}
+
+	it('renews a stale own mark through the war room', async () => {
+		await stale();
+		const renew = lineButton('Renew urgent mark on ABC-5')!;
+		renew.focus();
+		renew.click();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.querySelector('[data-testid="urgent-line"]')!.textContent).not.toContain('Still urgent?');
+			expect(document.activeElement).toBe(actions());
+		});
+		expect(net.urgentWrites).toEqual([{ method: 'POST', path: '/api/v1/war-room/renew', body: { items: [{ key: 'ABC-5', item: 'epic' }] } }]);
+		expect(document.body.querySelector('dialog')).toBeNull();
+	});
+
+	it('clears a stale mark with its Clear button', async () => {
+		await stale();
+		lineButton('Clear urgent mark on ABC-5')!.click();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.querySelector('[data-testid="urgent-line"]')).toBeNull();
+		});
+		expect(net.urgentWrites).toEqual([{ method: 'DELETE', path: '/api/v1/epics/ABC-5/urgent', body: null }]);
+	});
+
+	it('moves focus to the Actions menu after the stale line is cleared', async () => {
+		await stale();
+		const clear = lineButton('Clear urgent mark on ABC-5')!;
+		clear.focus();
+		clear.click();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.querySelector('[data-testid="urgent-line"]')).toBeNull();
+			expect(document.activeElement).toBe(actions());
+		});
+	});
+
+	it("keeps the focus on the stale line's Clear button after a failed clear", async () => {
+		await stale();
+		net.urgentFail = true;
+		const clear = lineButton('Clear urgent mark on ABC-5')!;
+		clear.focus();
+		clear.click();
+		clear.blur();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.textContent).toContain('boom');
+			expect(document.activeElement).toBe(lineButton('Clear urgent mark on ABC-5'));
+		});
+	});
+
+	it('turns a stale mark into a promise', async () => {
+		await stale();
+		lineButton('Turn the urgent mark on ABC-5 into a promise')!.click();
+		flushSync();
+		expect(document.body.querySelector('dialog h2')!.textContent).toBe('Turn the urgent mark on ABC-5 into a promise');
+		await vi.waitFor(() => expect(net.sprintsAnswered).toBe(1));
+		const date = document.body.querySelector('dialog input[type="date"]') as HTMLInputElement;
+		date.value = '2026-12-24';
+		date.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+		(document.body.querySelector('dialog form') as HTMLFormElement).requestSubmit();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.querySelector('dialog')).toBeNull();
+			expect(document.body.querySelector('[data-testid="urgent-line"]')).toBeNull();
+			expect(document.body.querySelector('[data-testid="promise-line"]')).not.toBeNull();
+		});
+		expect(net.urgentWrites).toEqual([
+			{ method: 'POST', path: '/api/v1/war-room/promise', body: { item: { key: 'ABC-5', item: 'epic' }, on: '2026-12-24' } }
+		]);
+		expect(net.promiseWrites).toEqual([]);
+	});
+
+	it('keeps the conversion dialog open with a failed write', async () => {
+		await stale();
+		net.promiseFail = true;
+		lineButton('Turn the urgent mark on ABC-5 into a promise')!.click();
+		flushSync();
+		const date = document.body.querySelector('dialog input[type="date"]') as HTMLInputElement;
+		date.value = '2026-12-24';
+		date.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+		(document.body.querySelector('dialog form') as HTMLFormElement).requestSubmit();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.querySelector('dialog [role="alert"]')?.textContent).toContain('the date 2026-11-01 is past');
+		});
+		expect(document.body.querySelector('dialog h2')!.textContent).toBe('Turn the urgent mark on ABC-5 into a promise');
+		expect(document.body.querySelector('[data-testid="urgent-line"]')!.textContent).toContain('Still urgent?');
 	});
 
 	it('keeps the dialog open and shows a failed write inside it', async () => {

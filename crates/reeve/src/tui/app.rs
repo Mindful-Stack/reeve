@@ -144,10 +144,12 @@ pub enum Msg {
         stamp: Stamp,
         result: Completion,
     },
-    ClearUrgentDone {
+    /// A one-shot urgency write (clear, renew) answered; `done` words its success.
+    UrgentDone {
         key: Key,
         stamp: Stamp,
         result: Completion,
+        done: &'static str,
     },
     /// From the runtime: an open or copy failed.
     Status(String),
@@ -172,8 +174,8 @@ impl fmt::Debug for Msg {
             Msg::MeLoaded(c) => write!(f, "MeLoaded({c:?})"),
             Msg::RetryMe(g) => write!(f, "RetryMe({g})"),
             Msg::TakeDone { key, result, .. } => write!(f, "TakeDone({key}, {result:?})"),
-            Msg::ClearUrgentDone { key, result, .. } => {
-                write!(f, "ClearUrgentDone({key}, {result:?})")
+            Msg::UrgentDone { key, result, .. } => {
+                write!(f, "UrgentDone({key}, {result:?})")
             }
             Msg::Status(s) => write!(f, "Status({s})"),
             Msg::Tick => write!(f, "Tick"),
@@ -554,11 +556,16 @@ impl State {
                     now,
                 )
             }
-            Msg::ClearUrgentDone { key, stamp, result } => {
+            Msg::UrgentDone {
+                key,
+                stamp,
+                result,
+                done,
+            } => {
                 let outcome = WriteOutcome::of(&result);
                 // Failures were worded by `classify`; it does not word a refusal, so this does.
                 match &result {
-                    Completion::Ok(_) => self.set_status(format!("{key} urgent mark cleared"), now),
+                    Completion::Ok(_) => self.set_status(format!("{key} {done}"), now),
                     Completion::Refused { reasons, .. } => {
                         self.set_status(format!("{key}: {}", words::shorts(reasons)), now);
                     }
@@ -665,6 +672,7 @@ impl State {
             Action::Take => self.take(now),
             Action::ClearUrgent => self.clear_urgent(now),
             Action::MarkUrgent => self.mark_urgent(now),
+            Action::PromiseUrgent => self.promise_urgent(now),
             Action::Yank => match self.selected_key() {
                 Some(k) => {
                     self.set_status(format!("copied {k}"), now);
@@ -754,6 +762,7 @@ impl State {
                     | Action::SetEpic
                     | Action::MarkUrgent
                     | Action::ClearUrgent
+                    | Action::PromiseUrgent
                         if writable.is_some() =>
                     {
                         writable.clone()
@@ -765,7 +774,9 @@ impl State {
                         Some(format!("nothing after {}", words::state(at)))
                     }
                     Action::Take if mine => Some("already yours".into()),
-                    Action::MarkUrgent | Action::ClearUrgent => urgent::blocked(story, action),
+                    Action::MarkUrgent | Action::ClearUrgent | Action::PromiseUrgent => {
+                        urgent::blocked(story, action)
+                    }
                     Action::OpenPr if story.prs.is_empty() => Some("no pull request".into()),
                     _ => None,
                 };
@@ -875,34 +886,65 @@ impl State {
         }
     }
 
-    /// Opens the reason prompt, prefilled with the story's current reason; the `urgent` slice sends the mark.
+    /// `u`: renews the story's own stale mark at once (kb/ADR-0024 R4), or opens the reason prompt, prefilled with the
+    /// current reason, for a story without a mark, with a fresh one or with only an inherited one. Staleness is the
+    /// server's field; the TUI reads it only to choose the request (kb/ADR-0011 R9).
     fn mark_urgent(&mut self, now: Instant) -> Vec<Effect<Msg>> {
         let Some(key) = self.urgent_target(Action::MarkUrgent, now) else {
             return Vec::new();
         };
-        let reason = self
+        let mark = self
             .board
             .get(&key)
-            .and_then(|e| e.item.story.urgent_mark.as_ref())
-            .and_then(|m| m.reason.clone());
+            .and_then(|e| e.item.story.urgent_mark.clone());
+        if mark.as_ref().is_some_and(|m| m.stale && !m.done) {
+            return self.one_shot_urgent(
+                key.clone(),
+                Request::RenewUrgent { key },
+                "urgent mark renewed",
+                now,
+            );
+        }
+        let reason = mark.and_then(|m| m.reason);
         self.urgent_msg(urgent::Msg::Open { key, reason }, now)
     }
 
-    /// Clears the selected story's own mark. No version: marks do not take one (kb/ADR-0017 R5).
+    /// `p`: opens the date prompt for the selected story's own stale mark; the `urgent` slice sends the conversion.
+    fn promise_urgent(&mut self, now: Instant) -> Vec<Effect<Msg>> {
+        let Some(key) = self.urgent_target(Action::PromiseUrgent, now) else {
+            return Vec::new();
+        };
+        self.urgent_msg(urgent::Msg::OpenPromise { key }, now)
+    }
+
+    /// Clears the selected story's own mark. No version: marks do not take one (kb/ADR-0024 R7).
     fn clear_urgent(&mut self, now: Instant) -> Vec<Effect<Msg>> {
         let Some(key) = self.urgent_target(Action::ClearUrgent, now) else {
             return Vec::new();
         };
-        let mut fx = self.notes(vec![Note::WriteStarted(key.clone())], now);
-        let k = key.clone();
-        fx.push(Effect::http(
+        self.one_shot_urgent(
+            key.clone(),
             Request::ClearUrgent { key },
-            move |stamp, result| Msg::ClearUrgentDone {
-                key: k,
-                stamp,
-                result,
-            },
-        ));
+            "urgent mark cleared",
+            now,
+        )
+    }
+
+    /// A one-shot urgency write on the selected story: lock it, send, and word the completion with `done`.
+    fn one_shot_urgent(
+        &mut self,
+        key: Key,
+        req: Request,
+        done: &'static str,
+        now: Instant,
+    ) -> Vec<Effect<Msg>> {
+        let mut fx = self.notes(vec![Note::WriteStarted(key.clone())], now);
+        fx.push(Effect::http(req, move |stamp, result| Msg::UrgentDone {
+            key,
+            stamp,
+            result,
+            done,
+        }));
         fx
     }
 }

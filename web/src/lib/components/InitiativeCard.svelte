@@ -17,7 +17,8 @@
 		busy = false,
 		onmove,
 		onmark,
-		onclear
+		onclear,
+		onrenew
 	}: {
 		initiative: Initiative;
 		/** The initiative's blocking decisions (`blockingByItem`), or undefined when none blocks it. */
@@ -31,6 +32,8 @@
 		onmark?: (key: string) => void;
 		/** Clears this initiative's own urgent mark. */
 		onclear?: (key: string) => void;
+		/** Renews this initiative's own stale mark (`POST /war-room/renew`, kb/ADR-0024 R4). */
+		onrenew?: (key: string) => void;
 	} = $props();
 
 	const id = $props.id();
@@ -47,6 +50,15 @@
 		...(onmark ? [{ label: 'Mark urgent…', onselect: () => onmark(initiative.key), disabled: busy }] : []),
 		...(onclear && initiative.urgent_mark
 			? [{ label: 'Clear urgent mark', onselect: () => onclear(initiative.key), disabled: busy }]
+			: []),
+		...(onrenew && initiative.urgent_mark?.stale && !initiative.urgent_mark.done
+			? [
+					{
+						label: `Renew urgent mark (stale, ${initiative.urgent_mark.age_days} d)`,
+						onselect: () => onrenew(initiative.key),
+						disabled: busy
+					}
+				]
 			: [])
 	]);
 

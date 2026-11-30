@@ -4,7 +4,7 @@
 // a failed reload that keeps the page, and the live refetch.
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DecisionQueueEntry, Sprints, StoryWithReadiness } from '#lib/api/types.ts';
+import type { DecisionQueueEntry, Sprints, StoryWithReadiness, WarRoomEntry } from '#lib/api/types.ts';
 import { goto } from '$app/navigation';
 import { today } from '#lib/decisions.ts';
 import { sprintLine } from '#lib/home.ts';
@@ -40,12 +40,36 @@ type Net = {
 	sprints: Sprints;
 	failQueue: boolean;
 	move: 'ok' | 'override';
+	/** The war room `GET /war-room` answers; Home's strip filters it to the viewer's stale marks. */
+	warRoom: WarRoomEntry[];
+	failWarRoom: boolean;
 };
 const net = vi.hoisted(() => ({ state: null as unknown as Net }));
 vi.mock('#lib/api/client.ts', async (orig) => {
 	const { installFetch, failure, json } = await import('#lib/test/net.ts');
 	installFetch(({ method, path, url, body }) => {
 		const n = net.state;
+		if (method === 'GET' && path === '/api/v1/war-room') {
+			n.gets.push(path);
+			return n.failWarRoom ? failure('the war room is down') : n.warRoom;
+		}
+		// One story's read (the conversion reads the item's current promise): a fifth path segment.
+		if (method === 'GET' && path.startsWith('/api/v1/stories/') && path.split('/').length === 5) {
+			n.gets.push(path);
+			const key = path.split('/')[4];
+			return { ...withReadiness({ key }).story, promise: null };
+		}
+		if (method === 'POST' && path.startsWith('/api/v1/war-room/')) {
+			n.posts.push({ path, body });
+			const sent = body as { items?: { key: string }[]; item?: { key: string } };
+			const keys = sent.items?.map((r) => r.key) ?? (sent.item ? [sent.item.key] : []);
+			if (path === '/api/v1/war-room/renew') {
+				n.warRoom = n.warRoom.map((e) => (keys.includes(e.item.key) ? { ...e, mark: { ...e.mark, stale: false, age_days: 0 } } : e));
+			} else {
+				n.warRoom = n.warRoom.filter((e) => !keys.includes(e.item.key));
+			}
+			return n.warRoom;
+		}
 		if (method === 'POST') {
 			n.posts.push({ path, body });
 			if (n.move === 'override') return json({ outcome: 'refused', reasons: [{ reason: 'no_criteria' }], overridable: true }, 422);
@@ -82,7 +106,8 @@ beforeEach(() => {
 	live.fns.length = 0;
 	net.state = {
 		gets: [], posts: [], entries: [], blocked: 0, ready: [], mine: [],
-		sprints: { active: null, closed: [], draft: null, today: '2026-11-12' }, failQueue: false, move: 'ok'
+		sprints: { active: null, closed: [], draft: null, today: '2026-11-12' }, failQueue: false, move: 'ok',
+		warRoom: [], failWarRoom: false
 	};
 	vi.mocked(goto).mockClear();
 });
@@ -241,10 +266,171 @@ describe('home', () => {
 		expect(text()).toContain('plain work');
 	});
 
-	it('refetches all four reads on a live entry', async () => {
+	it('refetches all four reads on a live entry, and the war room for its strip', async () => {
 		await open();
 		net.state.gets = [];
-		await live.fns[0]!();
-		expect([...net.state.gets].sort()).toEqual(['/api/v1/decisions/queue', '/api/v1/sprints', '/api/v1/stories', '/api/v1/stories']);
+		// Home and its strip each subscribe: a live entry reaches both.
+		await Promise.all(live.fns.map((f) => f()));
+		expect([...net.state.gets].sort()).toEqual([
+			'/api/v1/decisions/queue',
+			'/api/v1/sprints',
+			'/api/v1/stories',
+			'/api/v1/stories',
+			'/api/v1/war-room'
+		]);
+	});
+});
+
+describe('home: your stale marks', () => {
+	/** A war-room row for the story `key`, marked by `by`. */
+	const row = (key: string, by: string, over: { stale?: boolean; done?: boolean } = {}): WarRoomEntry => {
+		const stale = over.stale ?? true;
+		return {
+			item: { key, item: 'story' },
+			title: `Work ${key}`,
+			initiative: null,
+			mark: { at: '2026-11-01T12:00:00Z', by, reason: null, stale_since: '2026-11-15T12:00:00Z', stale, age_days: stale ? 16 : 2, done: over.done ?? false }
+		};
+	};
+	const strip = () => document.body.querySelector<HTMLElement>('section[aria-label="Your stale marks"]');
+	const keys = () => [...(strip()?.querySelectorAll('li .key') ?? [])].map((k) => k.textContent);
+	const dispatch = () => Promise.all(live.fns.map((f) => f()));
+	const settle = async () => {
+		await new Promise((r) => setTimeout(r, 20));
+		flushSync();
+	};
+
+	it("shows the viewer's stale marks and nothing else", async () => {
+		net.state.warRoom = [
+			row('S-1', 'Me@Example.com'),
+			row('S-2', 'other@example.com'),
+			row('S-3', 'me@example.com', { stale: false }),
+			row('S-4', 'me@example.com', { done: true })
+		];
+		await open();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(keys()).toEqual(['story S-1']);
+		});
+		expect(strip()!.querySelector('h2')!.textContent).toBe('Your stale marks');
+		const labels = [...document.body.querySelectorAll('button')].map((b) => b.textContent?.trim());
+		expect(labels).not.toContain('Renew all stale');
+		expect(labels).not.toContain('End war room');
+	});
+
+	it('hides the section when the viewer has no stale mark', async () => {
+		net.state.warRoom = [row('S-2', 'other@example.com'), row('S-3', 'me@example.com', { stale: false })];
+		await open();
+		await settle();
+		expect(net.state.gets).toContain('/api/v1/war-room');
+		expect(strip()).toBeNull();
+	});
+
+	it('a failed war-room read hides the section and nothing else', async () => {
+		net.state.warRoom = [row('S-1', 'me@example.com')];
+		net.state.failWarRoom = true;
+		await open();
+		await settle();
+		expect(strip()).toBeNull();
+		expect(heading('Under way')).toBeDefined();
+		expect(text()).not.toContain('Could not load Home');
+	});
+
+	it('a failed refresh after a good read hides the section', async () => {
+		net.state.warRoom = [row('S-1', 'me@example.com')];
+		net.state.ready = [withReadiness({ key: 'P-1', title: 'plain work' })];
+		await open();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(strip()).not.toBeNull();
+		});
+		net.state.failWarRoom = true;
+		await dispatch();
+		flushSync();
+		expect(strip()).toBeNull();
+		expect(text()).toContain('plain work');
+		expect(heading('Under way')).toBeDefined();
+	});
+
+	it("the conversion uses Home's sprints", async () => {
+		net.state.sprints = {
+			active: sprintView(sprint({ ends_on: '2026-11-24' })),
+			draft: sprint({ id: 2, state: 'draft', ends_on: '2026-12-08' }),
+			closed: [],
+			today: '2026-11-12'
+		};
+		net.state.warRoom = [row('S-1', 'me@example.com')];
+		await open();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(strip()).not.toBeNull();
+		});
+		const sprintReads = net.state.gets.filter((g) => g === '/api/v1/sprints').length;
+		strip()!.querySelector<HTMLButtonElement>('button[aria-label="Promise S-1 Work S-1…"]')!.click();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.querySelector('dialog h2')?.textContent).toBe('Turn the urgent mark on S-1 into a promise');
+		});
+		const shortcuts = [...document.body.querySelectorAll('dialog button')].map((b) => b.textContent);
+		expect(shortcuts).toContain('End of this sprint (24 Nov)');
+		expect(shortcuts).toContain('End of next sprint (8 Dec)');
+		expect(net.state.gets.filter((g) => g === '/api/v1/sprints').length).toBe(sprintReads);
+	});
+
+	it("after a renewal it reloads its list and the page's lists", async () => {
+		net.state.warRoom = [row('S-1', 'me@example.com'), row('S-2', 'me@example.com')];
+		await open();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(keys()).toEqual(['story S-1', 'story S-2']);
+		});
+		const storyReads = net.state.gets.filter((g) => g === '/api/v1/stories').length;
+		strip()!.querySelector<HTMLButtonElement>('button[aria-label="Renew urgent mark on S-1 Work S-1"]')!.click();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(keys()).toEqual(['story S-2']);
+		});
+		expect(net.state.posts).toEqual([{ path: '/api/v1/war-room/renew', body: { items: [{ key: 'S-1', item: 'story' }] } }]);
+		expect(net.state.posts.some((p) => p.path.endsWith('/move'))).toBe(false);
+		await vi.waitFor(() => expect(net.state.gets.filter((g) => g === '/api/v1/stories').length).toBeGreaterThan(storyReads));
+	});
+
+	it('a live entry refreshes the strip and the page\'s lists, each on its own', async () => {
+		net.state.warRoom = [row('S-1', 'me@example.com')];
+		net.state.ready = [withReadiness({ key: 'P-1', title: 'plain work' })];
+		await open();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(keys()).toEqual(['story S-1']);
+		});
+		net.state.warRoom = [row('S-1', 'me@example.com'), row('S-2', 'me@example.com')];
+		net.state.ready = [withReadiness({ key: 'P-2', title: 'other work' })];
+		await dispatch();
+		flushSync();
+		expect(keys()).toEqual(['story S-1', 'story S-2']);
+		expect(text()).toContain('other work');
+		net.state.failWarRoom = true;
+		await dispatch();
+		flushSync();
+		expect(strip()).toBeNull();
+		expect(text()).toContain('other work');
+		expect(text()).not.toContain('Could not load Home');
+	});
+
+	it('focus moves to Under way when a write empties the strip', async () => {
+		net.state.warRoom = [row('S-1', 'me@example.com')];
+		await open();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(strip()).not.toBeNull();
+		});
+		const renew = strip()!.querySelector<HTMLButtonElement>('button[aria-label="Renew urgent mark on S-1 Work S-1"]')!;
+		renew.focus();
+		renew.click();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(strip()).toBeNull();
+			expect(document.activeElement).toBe(document.getElementById('home-under-way'));
+		});
 	});
 });

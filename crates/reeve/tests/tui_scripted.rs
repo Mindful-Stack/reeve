@@ -300,10 +300,14 @@ fn dan_story() -> reeve_protocol::StoryWithReadiness {
 /// The rest of a held urgency write on ABC-1, from the request reaching the server:
 /// - while held, and still after a pause: the card shows the pending `…`, the mark is as it was (`marked_before`, nothing
 ///   optimistic), there is no completion status and no refetch;
-/// - then the server's rows become `now` and the reply is released with `now`'s story;
+/// - then the server's rows become `now` and the reply is released with `reply`;
 /// - the reply causes exactly one refetch. The reply is applied at once (same version), so the `!` alone does not show the
 ///   refetch landed; readiness stays pending (`…`) until it has. After it, the wait outlasts live's 500 ms debounce, so a
 ///   second load scheduled through it would be counted.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one scenario's facts, named at each call; a struct would only rename them"
+)]
 async fn held_write_then_one_refetch(
     t: &mut Tui,
     s: &Script,
@@ -311,6 +315,7 @@ async fn held_write_then_one_refetch(
     before: usize,
     marked_before: bool,
     now: reeve_protocol::StoryWithReadiness,
+    reply: serde_json::Value,
     status: &str,
 ) {
     t.until("the pending mark", WAIT, |d| card(d).contains('…'))
@@ -328,7 +333,7 @@ async fn held_write_then_one_refetch(
 
     let marked_after = !now.story.urgent_sources.is_empty();
     s.set_stories(vec![now.clone()]);
-    held.release(200, ok(now.story));
+    held.release(200, reply);
 
     t.until("the refetch the reply causes", WAIT, |_| {
         s.seen(|x| x.stories_calls) > before
@@ -386,7 +391,18 @@ async fn marking_waits_for_the_reply_then_refetches_once() {
     );
 
     let now = marked_urgent(dan_story(), None);
-    held_write_then_one_refetch(&mut t, &s, held, before, false, now, "ABC-1 marked urgent").await;
+    let reply = ok(now.story.clone());
+    held_write_then_one_refetch(
+        &mut t,
+        &s,
+        held,
+        before,
+        false,
+        now,
+        reply,
+        "ABC-1 marked urgent",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -420,7 +436,57 @@ async fn clearing_sends_delete_and_refetches() {
         before,
         true,
         dan_story(),
+        ok(dan_story().story),
         "ABC-1 urgent mark cleared",
+    )
+    .await;
+}
+
+/// ABC-1, dan's, with its own mark sixteen days old: the server's stale answer.
+fn stale_dan_story() -> reeve_protocol::StoryWithReadiness {
+    let mut x = marked_urgent(dan_story(), None);
+    let m = x.story.urgent_mark.as_mut().unwrap();
+    m.stale = true;
+    m.age_days = 16;
+    x
+}
+
+#[tokio::test]
+async fn u_on_a_stale_mark_renews_without_a_prompt_and_refetches() {
+    let s = Script::new();
+    s.set_stories(vec![stale_dan_story()]);
+    let held = s.hold_urgent();
+    let mut t = started_patient(s.clone()).await;
+    t.until("the marked board", WAIT, marked).await;
+    t.settled(&s).await;
+    let before = s.seen(|x| x.stories_calls);
+
+    t.press(KeyCode::Char('u'));
+    t.until("the renewal at the server", WAIT, |_| {
+        s.seen(|x| !x.urgent.is_empty())
+    })
+    .await;
+    let sent = s.seen(|x| x.urgent.clone());
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].method, "POST");
+    assert_eq!(sent[0].path, "/api/v1/war-room/renew");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&sent[0].body).unwrap(),
+        json!({"items": [{"key": "ABC-1", "item": "story"}]})
+    );
+    assert!(!t.d.screen().contains("reason (optional):"), "no prompt");
+
+    // The war room's answer holds no story, so only the refetch tells the board what is now true.
+    let now = marked_urgent(dan_story(), None);
+    held_write_then_one_refetch(
+        &mut t,
+        &s,
+        held,
+        before,
+        true,
+        now,
+        ok(json!([])),
+        "ABC-1 urgent mark renewed",
     )
     .await;
 }
@@ -570,4 +636,49 @@ async fn no_control_character_or_bidirectional_control_reaches_the_screen() {
             assert!(drawer.contains("GammaDelta"), "{c:?}:\n{drawer:?}");
         }
     }
+}
+
+#[tokio::test]
+async fn p_turns_a_stale_mark_into_a_promise_and_refetches() {
+    let s = Script::new();
+    s.set_stories(vec![stale_dan_story()]);
+    let held = s.hold_urgent();
+    let mut t = started_patient(s.clone()).await;
+    t.until("the marked board", WAIT, marked).await;
+    t.settled(&s).await;
+    let before = s.seen(|x| x.stories_calls);
+
+    t.press(KeyCode::Char('p'));
+    t.until("the promise prompt", WAIT, |d| {
+        d.screen().contains("promise by")
+    })
+    .await;
+    assert!(s.seen(|x| x.urgent.is_empty()), "opening sends nothing");
+    t.type_text("2026-12-24");
+    t.press(KeyCode::Enter);
+    t.until("the conversion at the server", WAIT, |_| {
+        s.seen(|x| !x.urgent.is_empty())
+    })
+    .await;
+    let sent = s.seen(|x| x.urgent.clone());
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].method, "POST");
+    assert_eq!(sent[0].path, "/api/v1/war-room/promise");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&sent[0].body).unwrap(),
+        json!({"item": {"key": "ABC-1", "item": "story"}, "on": "2026-12-24", "shortcut": null, "to": null})
+    );
+
+    // The card keeps its `!` until the refetch shows the mark gone (no optimistic write, kb/ADR-0011 R5).
+    held_write_then_one_refetch(
+        &mut t,
+        &s,
+        held,
+        before,
+        true,
+        dan_story(),
+        ok(json!([])),
+        "ABC-1: urgent mark turned into a promise",
+    )
+    .await;
 }
