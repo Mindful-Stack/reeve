@@ -1482,14 +1482,26 @@ fn planned_goal(
         };
         let _ = write!(
             out,
-            "\n      {} {}: {item} in discovery",
+            "\n      {} {}: {item} in discovery · {}",
             d.key,
-            line(&d.title)
+            line(&d.title),
+            goal_holds(d.holds)
         );
     }
     for d in &gg.decisions {
-        let _ = write!(out, "\n      {} (on {})", reason(&d.reason), d.on);
+        let _ = write!(
+            out,
+            "\n      {} (on {}) · {}",
+            reason(&d.reason),
+            d.on,
+            goal_holds(d.holds)
+        );
     }
+}
+
+/// A gate's count on a goal (GRA-647), worded by its scope: never the queue's bare "holds N stories".
+fn goal_holds(n: u32) -> String {
+    format!("holds {n} of this goal's stories")
 }
 
 /// The first bucket's initiatives with the goals that reach them, each goal's outcome and sprint from the planning
@@ -1530,8 +1542,9 @@ fn bucket_section(bucket: &str, p: &SprintPlanningDto) -> String {
 
 /// `reeve sprint planning`: the active sprint ("This sprint") and the draft ("Next sprint"), each goal with the
 /// initiatives its links reach, its owner, its counts when its sprint is active (under the membership rule,
-/// kb/ADR-0014 R2) and what its work waits on; then the first horizon bucket's initiatives with their goals. The mark
-/// `!` is for display: a goal may link to any initiative or none (kb/ADR-0014 R3).
+/// kb/ADR-0014 R2) and what its work waits on, each gate with how many of the goal's todo stories it holds; then the
+/// first horizon bucket's initiatives with their goals. The mark `!` is for display: a goal may link to any initiative
+/// or none (kb/ADR-0014 R3).
 pub fn sprint_planning(x: &SprintsDto, p: &SprintPlanningDto) -> String {
     let marked = p.first_bucket.is_some();
     let gates = |id: i64| p.goals.iter().find(|g| g.goal_id == id);
@@ -3921,7 +3934,7 @@ mod tests {
                 key: "ABC-1".parse().unwrap(),
                 item: ItemType::Initiative,
                 title: "I ABC-1".into(),
-                holds: 0,
+                holds: 1,
             },
             DiscoveryGateDto {
                 key: "ABC-3".parse().unwrap(),
@@ -3936,7 +3949,7 @@ mod tests {
                 decision_id: 7,
                 title: "Region".into(),
             },
-            holds: 0,
+            holds: 2,
         }];
         let p = SprintPlanningDto {
             goals: vec![
@@ -3981,7 +3994,7 @@ mod tests {
         assert!(out.contains("completed: 1  in flight: 2"), "{out}");
         assert!(
             out.contains(
-                "waits on 3:\n      ABC-1 I ABC-1: initiative in discovery\n      ABC-3 E ABC-3: epic in discovery\n      decision #7 \"Region\" has not been checked (on ABC-1)\nNext sprint #3"
+                "waits on 3:\n      ABC-1 I ABC-1: initiative in discovery · holds 1 of this goal's stories\n      ABC-3 E ABC-3: epic in discovery · holds 0 of this goal's stories\n      decision #7 \"Region\" has not been checked (on ABC-1) · holds 2 of this goal's stories\nNext sprint #3"
             ),
             "{out}"
         );
