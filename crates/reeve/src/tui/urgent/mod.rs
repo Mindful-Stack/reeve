@@ -22,6 +22,9 @@ const NO_MARK: &str = "no urgent mark";
 const NOT_STALE: &str = "the urgent mark is not stale";
 /// Why `p` does nothing for a done story (kb/ADR-0025 R2).
 const PROMISE_NOT_WHEN_DONE: &str = "done stories cannot be promised";
+/// Why `u`, `U` or `p` does nothing right after a write on the story whose outcome the board learns only from its
+/// next read (a renewal or a conversion): the mark on the board may be the one that write replaced.
+pub const REFRESHING: &str = "the urgent mark is still refreshing";
 /// The server's cap on a reason, in characters; the prompt keeps a longer one, as the web's `maxlength` does.
 const REASON_MAX: usize = 200;
 

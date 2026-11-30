@@ -1400,6 +1400,27 @@ fn u_on_a_stale_own_mark_renews_at_once_without_a_prompt() {
 }
 
 #[test]
+fn after_a_renewal_the_mark_actions_wait_for_the_fresh_read() {
+    let mut sim = Sim::loaded(TokenKind::Interactive, vec![my_stale_story(3)]);
+    sim.char('u');
+    sim.reply(is_renew, Completion::Ok(Reply::WarRoom(vec![])));
+    // The board still holds the stale mark the renewal replaced: neither the promise nor a second renewal may act on it.
+    sim.char('p');
+    assert_eq!(sim.s.overlay(), None, "no promise prompt");
+    assert_eq!(sim.status(), "ABC-1: the urgent mark is still refreshing");
+    sim.char('u');
+    assert!(!sim.has_pending(is_renew), "no second renewal");
+    assert_eq!(sim.status(), "ABC-1: the urgent mark is still refreshing");
+    // The fresh read lands with the renewed mark: `p` is refused for what the server says now.
+    let mut renewed = my_stale_story(3);
+    renewed.story.urgent_mark = Some(own_mark());
+    sim.reply(is_stories, stories(vec![renewed]));
+    sim.char('p');
+    assert_eq!(sim.s.overlay(), None);
+    assert_eq!(sim.status(), "ABC-1: the urgent mark is not stale");
+}
+
+#[test]
 fn a_refused_renewal_changes_nothing_and_says_why() {
     let mut sim = Sim::loaded(TokenKind::Interactive, vec![my_stale_story(3)]);
     sim.char('u');

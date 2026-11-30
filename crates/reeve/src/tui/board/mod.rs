@@ -18,6 +18,9 @@ pub struct Entry {
     seq: Seq,
     /// A write reply replaced the fields; readiness waits for the next load.
     pub readiness_pending: bool,
+    /// A write on this story ended with an unknown outcome (a war room answer holds no story): its urgent mark, too,
+    /// waits for the next load, and the actions that depend on it wait with it (kb/ADR-0011 R8).
+    pub mark_pending: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -238,6 +241,7 @@ impl State {
                         item,
                         seq: sent,
                         readiness_pending: false,
+                        mark_pending: false,
                     },
                 );
             }
@@ -252,6 +256,7 @@ impl State {
             e.item.story = story.clone();
             e.seq = sent;
             e.readiness_pending = true;
+            e.mark_pending = false;
         }
     }
 
@@ -280,6 +285,7 @@ impl State {
                         let before = self.place(cx);
                         if let Some(e) = self.entries.get_mut(key) {
                             e.readiness_pending = true;
+                            e.mark_pending = true;
                         }
                         self.written = self.written.max(stamp.at_done);
                         o.extend(self.reselect(before, cx));
