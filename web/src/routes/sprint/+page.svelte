@@ -19,7 +19,7 @@
 	import SprintHistoryEntry from '#lib/components/SprintHistoryEntry.svelte';
 	import { onLive } from '#lib/events.svelte.ts';
 	import { errorMessage, month, plural } from '#lib/format.ts';
-	import { ACTIVITY_CAP, confidenceLabel, leftOutCounts, leftOutSince, promisesHeading, RULE, skipOnSprint, upkeepText, warningText } from '#lib/sprint.ts';
+	import { ACTIVITY_CAP, confidenceLabel, leftOutCounts, leftOutSince, promisesHeading, PROMISE_RULE, RULE, skipOnSprint, upkeepText, warningText } from '#lib/sprint.ts';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import Notice from '#lib/ui/Notice.svelte';
 	import PageHeader from '#lib/ui/PageHeader.svelte';
@@ -358,7 +358,7 @@
 							<h3>Earlier, unfinished</h3>
 							<PromiseRows promises={active.earlier_unfinished} />
 						{/if}
-						<p class="rule">A promise is to a date: work done after it counts as late, even inside the sprint.</p>
+						<p class="rule">{PROMISE_RULE}</p>
 					</section>
 				{/if}
 				<div bind:this={rows.active}>

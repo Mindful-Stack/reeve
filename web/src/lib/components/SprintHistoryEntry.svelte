@@ -7,7 +7,7 @@
 	import type { ActivityEntry, GoalProgress, Sprint, SprintCounts, SprintView } from '#lib/api/types.ts';
 	import { errorMessage } from '#lib/format.ts';
 	import PromiseRows from '#lib/components/PromiseRows.svelte';
-	import { blockedText, confidenceLabel, countsDiffer, nowThen, promisesHeading, RULE, upkeepTextAt, verdictLabel } from '#lib/sprint.ts';
+	import { blockedText, confidenceLabel, countsDiffer, nowThen, promisesHeading, PROMISE_RULE, RULE, upkeepTextAt, verdictLabel } from '#lib/sprint.ts';
 	import Notice from '#lib/ui/Notice.svelte';
 
 	let {
@@ -130,7 +130,7 @@
 				<section class="promises" data-testid="promises">
 					<h4>{promisesHeading(d.view.promises_after ?? null, d.view.sprint.ends_on)}</h4>
 					<PromiseRows promises={d.view.promises} />
-					<p class="rule">A promise is to a date: work done after it counts as late, even inside the sprint.</p>
+					<p class="rule">{PROMISE_RULE}</p>
 				</section>
 			{:else}
 				<p class="muted" data-testid="no-promises">No promises due in this sprint.</p>
