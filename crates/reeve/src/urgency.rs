@@ -67,7 +67,7 @@ pub fn stale_hint(item: ItemType, own: Option<&UrgentMarkDto>, key: &Key) -> Opt
     );
     if item != ItemType::Initiative {
         h.push_str(&format!(
-            " · promise: reeve war-room promise {key} --on this-sprint|next-sprint|YYYY-MM-DD"
+            " · promise: reeve war-room promise {key} --on DATE (DATE: this-sprint, next-sprint or YYYY-MM-DD)"
         ));
     }
     Some(h)
@@ -137,14 +137,14 @@ mod tests {
             stale_hint(ItemType::Story, Some(&mark(16, true, false, None)), &key).as_deref(),
             Some(
                 "still urgent? renew: reeve war-room renew ABC-1 --yes · clear: reeve story urgent ABC-1 --clear \
-                 · promise: reeve war-room promise ABC-1 --on this-sprint|next-sprint|YYYY-MM-DD"
+                 · promise: reeve war-room promise ABC-1 --on DATE (DATE: this-sprint, next-sprint or YYYY-MM-DD)"
             )
         );
         assert_eq!(
             stale_hint(ItemType::Epic, Some(&mark(16, true, false, None)), &key).as_deref(),
             Some(
                 "still urgent? renew: reeve war-room renew ABC-1 --yes · clear: reeve epic urgent ABC-1 --clear \
-                 · promise: reeve war-room promise ABC-1 --on this-sprint|next-sprint|YYYY-MM-DD"
+                 · promise: reeve war-room promise ABC-1 --on DATE (DATE: this-sprint, next-sprint or YYYY-MM-DD)"
             )
         );
         assert_eq!(

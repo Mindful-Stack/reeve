@@ -3767,7 +3767,7 @@ mod tests {
             );
             if promise {
                 h.push_str(&format!(
-                    " · promise: reeve war-room promise {key} --on this-sprint|next-sprint|YYYY-MM-DD"
+                    " · promise: reeve war-room promise {key} --on DATE (DATE: this-sprint, next-sprint or YYYY-MM-DD)"
                 ));
             }
             h
