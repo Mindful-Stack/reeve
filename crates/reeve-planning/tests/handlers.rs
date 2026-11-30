@@ -8898,10 +8898,96 @@ async fn promise_mark_with_the_shown_mark_converts_only_that_mark() {
     }
 }
 
-/// The promise step writes and logs before the clear finds no mark: the refusal rolls both back. The sink proves the
-/// write and its `test_activity` row happened inside the transaction of this one call (a handler that checked for a
-/// mark first and returned early would leave the same final state, so the final state alone cannot tell), and the
-/// reads after the call prove that same row and write were rolled back.
+/// The `mark_at` comparison happens under the row lock: a replacement written but not yet committed on another
+/// connection when the conversion starts makes the conversion wait, and once it commits the conversion sees it and
+/// refuses. A check moved before the lock would read the old mark, match, wait, and then clear the replacement.
+#[tokio::test]
+async fn promise_mark_compares_the_shown_mark_under_the_row_lock() {
+    let (_c, pool) = common::pg().await;
+    let h = mk_db(pool.clone()).await;
+    let c = promise_ctx();
+    let s = plain_story(&h, &c, "s", "S", None).await;
+    let shown = c.now - chrono::Duration::days(20);
+    h.mark_urgent(
+        &Ctx {
+            now: shown,
+            ..c.clone()
+        },
+        ItemType::Story,
+        &s,
+        Some("old".into()),
+    )
+    .await
+    .unwrap();
+    let before = (
+        stored(&pool, ItemType::Story, &s).await,
+        promise_entries(&pool, &s).await,
+        urgent_entries(&pool, &s).await,
+    );
+    // Another connection replaces the mark and holds its transaction open.
+    let replaced = c.now - chrono::Duration::hours(1);
+    let mut other = pool.begin().await.unwrap();
+    sqlx::query("UPDATE stories SET urgent_at = $2, urgent_reason = 'new' WHERE key = $1")
+        .bind(s.to_string())
+        .bind(replaced)
+        .execute(&mut *other)
+        .await
+        .unwrap();
+    let conv = {
+        let (h, c, s) = (h.clone(), c.clone(), s.clone());
+        tokio::spawn(async move {
+            let body = reeve_protocol::PromiseMark {
+                mark_at: Some(shown),
+                ..mark_body(ItemType::Story, &s, Some(nov(20)), None)
+            };
+            h.promise_mark(&c, body).await
+        })
+    };
+    // Wait until the conversion is blocked on the row the other transaction holds.
+    let mut waiting = false;
+    for _ in 0..200 {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        if n > 0 {
+            waiting = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(waiting, "the conversion waits on the row lock");
+    other.commit().await.unwrap();
+    assert_eq!(
+        validation_text(conv.await.unwrap()),
+        format!("the urgent mark on {s} changed; nothing was saved")
+    );
+    let (at, reason): (Option<chrono::DateTime<Utc>>, Option<String>) =
+        sqlx::query_as("SELECT urgent_at, urgent_reason FROM stories WHERE key = $1")
+            .bind(s.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        (at, reason.as_deref()),
+        (Some(replaced), Some("new")),
+        "the replacement survives"
+    );
+    assert_eq!(
+        (
+            stored(&pool, ItemType::Story, &s).await,
+            promise_entries(&pool, &s).await,
+            urgent_entries(&pool, &s).await,
+        ),
+        before,
+        "no promise and no entry changed"
+    );
+}
+
+/// An item without a mark is refused after the promise was written but before any entry: the refusal rolls the
+/// write back and the sink saw nothing (the activity lock is never taken for a refused conversion).
 #[tokio::test]
 async fn promise_mark_on_an_unmarked_item_rolls_back_the_promise_it_wrote() {
     let (_c, pool) = common::pg().await;
@@ -8926,13 +9012,11 @@ async fn promise_mark_on_an_unmarked_item_rolls_back_the_promise_it_wrote() {
         .promise_mark(&c, mark_body(ItemType::Story, &s, Some(nov(25)), None))
         .await;
     assert_eq!(validation_text(r), format!("{s} has no urgent mark"));
-    // Inside the transaction: `promised` was recorded (and inserted) with the new date already written.
-    assert_eq!(
-        *sink.0.lock().unwrap(),
-        [("promised", Some(nov(25)))],
-        "step 2 wrote and logged before the refusal; no `urgent_cleared` was recorded"
+    assert!(
+        sink.0.lock().unwrap().is_empty(),
+        "no entry is recorded before the refusal"
     );
-    // After the refusal: the write and the row the same call inserted are both gone.
+    // After the refusal: the promise written inside the transaction is gone.
     assert_eq!(
         stored(&pool, ItemType::Story, &s).await,
         before,
@@ -8941,9 +9025,80 @@ async fn promise_mark_on_an_unmarked_item_rolls_back_the_promise_it_wrote() {
     assert_eq!(
         promise_entries(&pool, &s).await.len(),
         1,
-        "only the first set; the `promised` row of 25 Nov rolled back"
+        "only the first set; no `promised` row for 25 Nov"
     );
     assert!(urgent_entries(&pool, &s).await.is_empty());
+}
+
+/// Records each entry's action with the story's promised date and whether its urgent mark is still stored, both read
+/// inside the writing transaction.
+struct MarkSink(Mutex<Vec<(&'static str, Option<chrono::NaiveDate>, bool)>>);
+#[async_trait]
+impl ActivitySink for MarkSink {
+    async fn record(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        rec: ActivityRecord,
+    ) -> Result<(), RepoError> {
+        let (on, marked): (Option<chrono::NaiveDate>, bool) =
+            sqlx::query_as("SELECT promised_on, urgent_at IS NOT NULL FROM stories WHERE key = $1")
+                .bind(&rec.entity_key)
+                .fetch_one(&mut **tx)
+                .await?;
+        self.0.lock().unwrap().push((rec.action, on, marked));
+        insert_test_activity(tx, &rec).await
+    }
+}
+
+/// architecture.md: the entry is recorded last. A conversion makes both writes (the promise, then the clear) before
+/// it appends `promised` and then `urgent_cleared`, so the activity lock is taken last; a refused conversion (a mark
+/// that changed, or none) appends nothing at all.
+#[tokio::test]
+async fn promise_mark_records_its_entries_after_both_writes_and_none_when_refused() {
+    let (_c, pool) = common::pg().await;
+    let h = mk_db(pool.clone()).await;
+    let sink = Arc::new(MarkSink(Mutex::new(vec![])));
+    let check = Handlers {
+        activity: sink.clone(),
+        ..h.clone()
+    };
+    let c = promise_ctx();
+    let s = plain_story(&h, &c, "s", "S", None).await;
+    let unmarked = plain_story(&h, &c, "u", "U", None).await;
+    h.mark_urgent(&c, ItemType::Story, &s, Some("hot".into()))
+        .await
+        .unwrap();
+    // A changed mark: refused before any entry.
+    let stale = reeve_protocol::PromiseMark {
+        mark_at: Some(c.now - chrono::Duration::days(1)),
+        ..mark_body(ItemType::Story, &s, Some(nov(20)), None)
+    };
+    validation_text(check.promise_mark(&c, stale).await);
+    // No mark: refused before any entry.
+    validation_text(
+        check
+            .promise_mark(
+                &c,
+                mark_body(ItemType::Story, &unmarked, Some(nov(20)), None),
+            )
+            .await,
+    );
+    assert!(
+        sink.0.lock().unwrap().is_empty(),
+        "a refused conversion appends nothing"
+    );
+    check
+        .promise_mark(&c, mark_body(ItemType::Story, &s, Some(nov(20)), None))
+        .await
+        .unwrap();
+    assert_eq!(
+        *sink.0.lock().unwrap(),
+        [
+            ("promised", Some(nov(20)), false),
+            ("urgent_cleared", Some(nov(20)), false)
+        ],
+        "both writes land before the first entry"
+    );
 }
 
 /// Already promised on that date: only the mark goes, logged with `from`; no `promised` entry.

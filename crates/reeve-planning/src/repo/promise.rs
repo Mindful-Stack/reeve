@@ -49,7 +49,7 @@ async fn lock_for_promise(
         PromiseItem::Epic => "NULL::text AS delivery",
     };
     let row = sqlx::query(&format!(
-        "SELECT {delivery}, promised_on, promised_by, promised_at, promised_to FROM {} WHERE key = $1 FOR NO KEY UPDATE",
+        "SELECT {delivery}, promised_on, promised_by, promised_at, promised_to, urgent_at FROM {} WHERE key = $1 FOR NO KEY UPDATE",
         table(item)
     ))
     .bind(k.to_string())
@@ -61,7 +61,12 @@ async fn lock_for_promise(
         PromiseItem::Epic => Promisable::Epic,
     };
     let promise = promise_cols(&r, "promised_")?;
-    Ok(Some(PromiseTarget { item, promise }))
+    let urgent_at = r.try_get::<Option<DateTime<Utc>>, _>("urgent_at")?;
+    Ok(Some(PromiseTarget {
+        item,
+        promise,
+        urgent_at,
+    }))
 }
 
 async fn set_promise(

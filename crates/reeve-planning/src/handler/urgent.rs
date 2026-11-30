@@ -152,30 +152,30 @@ impl Handlers {
             return Err(HandlerError::NotFound);
         }
         let mut tx = self.pool.begin().await?;
-        self.clear_in(&mut tx, c, item, key, None).await?;
+        self.clear_in(&mut tx, c, item, key).await?;
         tx.commit().await?;
         Ok(())
     }
 
     /// Clears one item's mark inside the caller's transaction and answers whether it cleared one; no entry when it
-    /// carried none. `from` names the action that cleared it (`urgent_mark` when a promise replaced it) and is added to
-    /// the `urgent_cleared` payload.
-    pub(super) async fn clear_in(
+    /// carried none.
+    async fn clear_in(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         c: &Ctx,
         item: ItemType,
         key: &Key,
-        from: Option<&str>,
     ) -> Result<bool, HandlerError> {
         if !self.ports.urgency.clear_urgent_mark(tx, item, key).await? {
             return Ok(false);
         }
-        self.record_cleared(tx, c, item, key, from).await?;
+        self.record_cleared(tx, c, item, key, None).await?;
         Ok(true)
     }
 
-    async fn record_cleared(
+    /// Records `urgent_cleared` for a mark already cleared. `from` names the action that cleared it (`urgent_mark`
+    /// when a promise replaced it) and is added to the payload.
+    pub(super) async fn record_cleared(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         c: &Ctx,
