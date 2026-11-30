@@ -47,6 +47,8 @@
 	let writeError = $state<string | null>(null);
 	let busy = $state(false);
 	let latest = 0;
+	/** War room reads sent and not yet answered. */
+	let reading = 0;
 	let section: HTMLElement | undefined = $state();
 	let headingEl: HTMLElement | undefined = $state();
 
@@ -80,12 +82,15 @@
 	 *  failures; with `keepOnFailure` false (Home) it empties the strip, so the section hides. */
 	export async function reload() {
 		const seq = ++latest;
+		reading++;
 		try {
 			const list = await unwrap(api.GET('/api/v1/war-room'));
 			if (seq === latest) apply(list);
 		} catch {
 			// The planning page keeps what is shown; Home hides its section.
 			if (seq === latest && !keepOnFailure) apply([]);
+		} finally {
+			reading--;
 		}
 	}
 	void reload();
@@ -101,12 +106,14 @@
 		if (busy) return { ran: false, error: null };
 		busy = true;
 		writeError = null;
-		// A read started while the write was out may have answered after the server took the write's answer, so the
-		// answer is applied only when no read started meanwhile; otherwise a fresh read settles it.
+		// A read out while the write was, whether sent before it or during it, may have answered with a snapshot taken
+		// after the server took the write's answer, so the answer is applied only when no read was out at the start and
+		// none started meanwhile; otherwise a fresh read settles it.
 		const before = latest;
+		const quiet = reading === 0;
 		try {
 			const answer = await write();
-			if (Array.isArray(answer) && latest === before) {
+			if (Array.isArray(answer) && quiet && latest === before) {
 				latest++;
 				apply(answer as WarRoomEntry[]);
 			} else await reload();

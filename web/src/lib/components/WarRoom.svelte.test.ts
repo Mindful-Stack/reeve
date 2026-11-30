@@ -85,18 +85,27 @@ const net = vi.hoisted(() => ({
 	sprintsGets: 0,
 	sprintsFail: false,
 	/** While set, a write answers (with the list as it stood when it wrote) only when the gate resolves. */
-	writeGate: null as Promise<void> | null
+	writeGate: null as Promise<void> | null,
+	/** While set, a war room read waits for the gate, then answers with the list as it stands then. */
+	readGate: null as Promise<void> | null,
+	/** While set, a sprints read answers (with the sprints as they stood when it was sent) only when the gate resolves. */
+	sprintsGate: null as Promise<void> | null
 }));
 vi.mock('#lib/api/client.ts', async (orig) => {
 	const { installFetch, failure } = await import('#lib/test/net.ts');
 	installFetch(async ({ method, path, body }) => {
 		if (method === 'GET' && path === '/api/v1/war-room') {
 			net.gets++;
+			const gate = net.readGate;
+			if (gate) await gate;
 			return net.failWarRoom ? failure('the war room is down') : net.entries;
 		}
 		if (method === 'GET' && path === '/api/v1/sprints') {
 			net.sprintsGets++;
-			return net.sprintsFail ? failure('no sprints today') : net.sprints;
+			const answer = net.sprintsFail ? failure('no sprints today') : net.sprints;
+			const gate = net.sprintsGate;
+			if (gate) await gate;
+			return answer;
 		}
 		if (method === 'GET' && /^\/api\/v1\/(stories|epics)\/[^/]+$/.test(path)) {
 			net.itemReads.push(path);
@@ -142,6 +151,8 @@ afterEach(() => {
 	net.sprintsGets = 0;
 	net.sprintsFail = false;
 	net.writeGate = null;
+	net.readGate = null;
+	net.sprintsGate = null;
 	live.fns.length = 0;
 });
 
@@ -382,6 +393,43 @@ describe('WarRoom', () => {
 		flushSync();
 		expect([...document.body.querySelectorAll('li')].map((l) => l.querySelector('.key')?.textContent)).toEqual(['story ABC-311']);
 		expect(button('Renew urgent mark on ABC-311 Payments outage')).toBeUndefined();
+	});
+
+	it('a write never brings back what a read already in flight when it started removed', async () => {
+		await open([stale, staleEpic]);
+		// A live refresh is out before the renewal and takes its snapshot late.
+		const r = held();
+		net.readGate = r.gate;
+		const before = net.gets;
+		const refresh = reload();
+		await vi.waitFor(() => expect(net.gets).toBe(before + 1));
+		net.readGate = null;
+		const w = held();
+		net.writeGate = w.gate;
+		click('Renew urgent mark on ABC-311 Payments outage');
+		await vi.waitFor(() => expect(net.writes).toHaveLength(1));
+		// The renewal took its answer with both rows; then ABC-40 is cleared in another tab, and the refresh sees that.
+		net.entries = net.entries.filter((e) => e.item.key !== 'ABC-40');
+		r.release();
+		await refresh;
+		flushSync();
+		const keys = () => [...document.body.querySelectorAll('li')].map((l) => l.querySelector('.key')?.textContent);
+		expect(keys()).toEqual(['story ABC-311']);
+		// The renewal answers, and the read that settles it is held: ABC-40 stays gone meanwhile.
+		const g = held();
+		net.readGate = g.gate;
+		const gets = net.gets;
+		w.release();
+		await vi.waitFor(() => expect(net.gets).toBe(gets + 1));
+		await new Promise((res) => setTimeout(res, 20));
+		flushSync();
+		expect(keys()).toEqual(['story ABC-311']);
+		g.release();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(button('Renew urgent mark on ABC-311 Payments outage')).toBeUndefined();
+		});
+		expect(keys()).toEqual(['story ABC-311']);
 	});
 
 	it('turns a stale row into a promise after reading the item and the sprints', async () => {
