@@ -9,6 +9,7 @@ import {
 	confidenceTone,
 	countsDiffer,
 	goalFilter,
+	goalHolds,
 	goalOptionLabel,
 	initiativeTag,
 	nowThen,
@@ -278,5 +279,13 @@ describe('skipOnSprint', () => {
 	it('never skips an action that can change the page, nor one it does not know', () => {
 		for (const action of ['created', 'edited', 'goal_linked', 'goal_unlinked', 'moved', 'required', 'discovery_marked', 'promised', 'promise_cleared', 'opened', 'closed', 'pr_linked', 'frobnicated'])
 			expect(skipOnSprint({ action }), action).toBe(false);
+	});
+});
+
+describe('goalHolds', () => {
+	it("words the count by its scope, the goal's, never the queue's bare count", () => {
+		expect(goalHolds(1)).toBe("holds 1 of this goal's stories");
+		expect(goalHolds(3)).toBe("holds 3 of this goal's stories");
+		expect(goalHolds(0)).toBe("holds 0 of this goal's stories");
 	});
 });

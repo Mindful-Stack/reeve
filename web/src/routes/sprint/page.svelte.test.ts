@@ -761,7 +761,7 @@ describe('gates, the first bucket and its "+ goal"', () => {
 				goalGates({
 					goal_id: 1,
 					initiatives: [goalInitiative('ABC-1')],
-					discoveries: [{ key: 'ABC-1', item: 'initiative', title: 'Bookings', holds: 1 }],
+					discoveries: [{ key: 'ABC-1', item: 'initiative', title: 'Bookings', holds: 2 }],
 					decisions: [{ on: 'ABC-2', reason: { reason: 'decision_no_record', decision_id: 7, title: 'Which calendar' }, holds: 1 }],
 					discovery_total: 2,
 					decisions_total: 3
@@ -772,13 +772,13 @@ describe('gates, the first bucket and its "+ goal"', () => {
 		const block = q('[data-testid="goal-1"] [data-testid="gates"]')!;
 		expect(text(q('h3', block))).toBe('Waits on');
 		expect(q<HTMLAnchorElement>('[data-testid="discovery-ABC-1"] a', block)!.getAttribute('href')).toBe('/initiatives/ABC-1');
-		expect(text(q('[data-testid="discovery-ABC-1"]', block))).toBe('ABC-1 Bookings initiative in discovery');
+		expect(text(q('[data-testid="discovery-ABC-1"]', block))).toBe("ABC-1 Bookings initiative in discovery · holds 2 of this goal's stories");
 		const row = q('[data-testid="decision-7"]', block)!;
 		const link = q<HTMLAnchorElement>('a', row)!;
 		expect(link.getAttribute('href')).toBe('/sprint?decision=7');
 		expect(link.getAttribute('data-sveltekit-reset')).toBe('false');
 		expect(text(link)).toBe('#7 Which calendar');
-		expect(text(row)).toBe('#7 Which calendar · no record · on ABC-2');
+		expect(text(row)).toBe("#7 Which calendar · no record · on ABC-2 · holds 1 of this goal's stories");
 		expect(text(q('[data-testid="gate-counts"]', block))).toBe('Discovery 1 of 2 marked · decisions 2 of 3 decided');
 		expect(text(q('[data-testid="goal-1"]'))).not.toContain('blocked by');
 		// A goal with no discovery items words the line with decisions only.
