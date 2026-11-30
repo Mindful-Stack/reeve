@@ -3178,6 +3178,8 @@ fn queue_body_with_lanes() -> serde_json::Value {
     b["discoveries"] = serde_json::json!([{"key":"TST-5","level":"epic","title":"Five","also":"TST-4","lane":"beyond",
         "needed_in_reason":{"kind":"held"},"blocks":[],"under_way":[{"key":"TST-6","title":"Six","kind":"story",
         "delivery":"in_progress","owner":null,"urgent":false,"needed_in":"beyond"}],"at":0}]);
+    // a server with lanes sends the closed decision in the closed lane
+    b["entries"][1]["lane"] = serde_json::json!("closed");
     b["summary"]["review"] = serde_json::json!(1);
     b["summary"]["this_sprint"] = serde_json::json!(2);
     b["summary"]["next_sprint"] = serde_json::json!(3);
@@ -3222,7 +3224,7 @@ fn decision_ls_queue_reads_a_queue_with_lanes() {
         "{text}"
     );
     assert!(lines[4].ends_with(" blocks: 2"), "{text}");
-    assert_eq!(&lines[5..7], &["", "Open, not blocking yet"], "{text}");
+    assert_eq!(&lines[5..7], &["", "Closed"], "{text}");
     assert!(
         lines[7].starts_with("  #8 on ● TST-1 ") && lines[7].ends_with(" blocks: 0"),
         "{text}"
@@ -3263,13 +3265,15 @@ fn decision_ls_queue_reads_a_queue_with_lanes() {
         .as_object_mut()
         .unwrap()
         .remove("added_later");
-    // the closed entry carries no new field in the body, so it comes back at the defaults
+    // the closed entry carries no field but its lane in the body, so it comes back at the other defaults
     want["value"]["entries"][1] = queue_body_defaulted()["entries"][1].clone();
+    want["value"]["entries"][1]["lane"] = serde_json::json!("closed");
     assert_eq!(got, want);
 }
 
 /// `ls --queue` reads `/decisions/queue` with the same scope query and, with `--json`, prints the envelope as served;
-/// as text an older server's answer (no lanes) prints every entry under "Open, not blocking yet", as the web reads it.
+/// as text an older server's answer (no lanes) files each entry by its group: the blocking one under "Open, not
+/// blocking yet", the closed one under "Closed".
 /// `--mine` conflicts.
 #[test]
 fn decision_ls_queue_reads_the_queue() {
@@ -3310,11 +3314,12 @@ fn decision_ls_queue_reads_the_queue() {
         lines[3].starts_with("  #7 ") && lines[3].ends_with(" blocks: 2"),
         "{text}"
     );
+    assert_eq!(&lines[4..6], &["", "Closed"], "{text}");
     assert!(
-        lines[4].starts_with("  #8 ") && lines[4].ends_with(" blocks: 0"),
+        lines[6].starts_with("  #8 ") && lines[6].ends_with(" blocks: 0"),
         "{text}"
     );
-    assert_eq!(lines.len(), 5, "{text}");
+    assert_eq!(lines.len(), 7, "{text}");
 
     let (url, server) = serve(vec![("GET /api/v1/decisions/queue", 200, ok(queue_body()))]);
     reeve_at(&url, &["decision", "ls", "--queue"]);

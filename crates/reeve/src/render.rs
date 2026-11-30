@@ -582,6 +582,18 @@ impl PageLane {
             QueueLane::Closed => PageLane::Closed,
         }
     }
+
+    /// An entry's lane. A server without lanes sends none, which reads as `open`; it still sends the group, so a closed
+    /// or satisfied decision files by that (a server with lanes never pairs those groups with another lane).
+    fn of_entry(e: &DecisionQueueEntryDto) -> Self {
+        match e.group {
+            QueueGroup::Closed => PageLane::Closed,
+            QueueGroup::Satisfied => PageLane::Accepted,
+            QueueGroup::Blocking | QueueGroup::Open => {
+                PageLane::of(e.lane, e.needed_in_reason.as_ref())
+            }
+        }
+    }
 }
 
 /// One top-level row of the queue: a standalone decision, or a discovery row with the decisions nested under it.
@@ -619,10 +631,7 @@ fn queue_rows(q: &DecisionQueueDto) -> Vec<(PageLane, QueueRow<'_>)> {
         {
             nested.push(e);
         } else {
-            rows.push((
-                PageLane::of(e.lane, e.needed_in_reason.as_ref()),
-                QueueRow::Decision(e),
-            ));
+            rows.push((PageLane::of_entry(e), QueueRow::Decision(e)));
         }
     }
     rows
@@ -3121,6 +3130,65 @@ mod tests {
         assert_eq!(queue(&q), want.join("\n"));
     }
 
+    /// A discovery row's `decision_due` names the nested decision it reads the date from, whatever order they sit in:
+    /// both children print in the server's order, and the reason uses #27's date, not #28's.
+    #[test]
+    fn a_discovery_rows_decision_due_reads_the_named_nested_decisions_date() {
+        let q = DecisionQueueDto {
+            entries: vec![
+                qe(
+                    qd(28, "ABC-6", ItemType::Initiative, Some("2026-12-09")),
+                    QueueLane::Beyond,
+                    None,
+                    Some("ABC-6"),
+                    1,
+                ),
+                qe(
+                    qd(27, "ABC-6", ItemType::Initiative, Some("2026-12-01")),
+                    QueueLane::Beyond,
+                    None,
+                    Some("ABC-6"),
+                    1,
+                ),
+            ],
+            discoveries: vec![qrow(
+                "ABC-6",
+                ItemType::Initiative,
+                QueueLane::Beyond,
+                Some(NeededInReason::DecisionDue { id: 27 }),
+                (0, 2),
+                0,
+            )],
+            summary: DecisionQueueSummaryDto::default(),
+        };
+        let d = |n: usize| decision(&q.entries[n].decision);
+        let want = [
+            "open: 0 · blocking: 0 (0 stories) · overdue: 0".to_string(),
+            String::new(),
+            "Now, no goal yet".into(),
+            "  ◆ ABC-6 \"Discovery\" in discovery · 2 under way · Now · decision #27 due 2026-12-01".into(),
+            format!("    {} blocks: 1", d(0)),
+            format!("    {} blocks: 1", d(1)),
+        ];
+        assert_eq!(queue(&q), want.join("\n"));
+    }
+
+    /// An older server sends no lane, which reads as `open`: a closed or satisfied decision files by its group, a
+    /// blocking one stays where its lane puts it.
+    #[test]
+    fn a_pre_lane_entry_files_by_its_group() {
+        let mut q = lanes_queue();
+        for n in [14, 15] {
+            q.entries[n].lane = QueueLane::Open; // what a missing `lane` deserialises as
+        }
+        q.entries[2].lane = QueueLane::Open;
+        let shape = shape(&q);
+        let lane = |t: &str| shape.iter().find(|(_, s)| s == t).unwrap().0;
+        assert_eq!(lane("#34"), PageLane::Accepted);
+        assert_eq!(lane("#35"), PageLane::Closed);
+        assert_eq!(lane("#22"), PageLane::Open);
+    }
+
     /// A Now row's nested decision is `beyond` without a reason; it prints under its row, so with no standalone Later
     /// decision there is no Later heading at all.
     #[test]
@@ -3187,8 +3255,15 @@ mod tests {
             under: None,
             ..full.clone()
         };
+        let month = DecisionQueueEntryDto {
+            lane: QueueLane::Beyond,
+            needed_in_reason: Some(NeededInReason::TargetMonth {
+                month: "2026-12\nLater".into(),
+            }),
+            ..standalone.clone()
+        };
         let q = DecisionQueueDto {
-            entries: vec![older, full, standalone],
+            entries: vec![older, full, standalone, month],
             discoveries: vec![DiscoveryEntryDto {
                 key: "ABC-3".parse().unwrap(),
                 level: ItemType::Initiative,
@@ -3224,6 +3299,10 @@ mod tests {
             .absent(
                 "/entries/2/under",
                 "a standalone decision sits under no row",
+            )
+            .absent(
+                "/entries/3/under",
+                "a standalone decision sits under no row",
             );
         let shown = assert_one_line(&q, &paths, queue);
         assert_shown(
@@ -3238,6 +3317,9 @@ mod tests {
                 "/entries/1/decision/closed/reason",
                 "/entries/2/decision/title",
                 "/entries/2/needed_in_reason/outcome",
+                "/entries/3/decision/title",
+                "/entries/3/decision/closed/reason",
+                "/entries/3/needed_in_reason/month",
                 "/discoveries/0/title",
                 "/discoveries/0/needed_in_reason/outcome",
             ],
