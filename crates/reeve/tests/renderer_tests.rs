@@ -27,6 +27,10 @@ const EXEMPT: &[(&str, &str)] = &[
     ("promises_heading", "formats dates only"),
     ("marks", "formats a number only"),
     ("age", "formats the server's day count only"),
+    (
+        "stale_hint",
+        "formats a key (parsed, letters, a dash and digits) and fixed words only",
+    ),
     ("warnings", "formats enums only"),
     (
         "not_a_blocker",
