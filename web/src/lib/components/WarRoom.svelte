@@ -244,7 +244,7 @@
 		const p = promising;
 		if (!p) return;
 		if (!stillPromisable(p.entry.item)) {
-			// Renewed, done or cleared since the dialog opened: the server would still convert (and clear) a fresh mark.
+			// Renewed, done or cleared since the dialog opened, as a refresh showed: say so without a request.
 			promising = null;
 			promiseSeq++;
 			writeError = `The urgent mark on ${p.entry.item.key} is no longer stale; nothing was saved.`;
@@ -252,7 +252,10 @@
 			return;
 		}
 		dialogError = null;
-		const { ran, error } = await run(() => unwrap(api.POST('/api/v1/war-room/promise', { body: { item: p.entry.item, ...body } })));
+		// The mark the row showed when the dialog opened: one renewed elsewhere meanwhile is refused, not converted.
+		const { ran, error } = await run(() =>
+			unwrap(api.POST('/api/v1/war-room/promise', { body: { item: p.entry.item, ...body, mark_at: p.entry.mark.at } }))
+		);
 		if (!ran) return;
 		if (error) dialogError = error;
 		else {

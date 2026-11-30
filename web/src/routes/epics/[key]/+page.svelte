@@ -580,7 +580,7 @@
 				{busy}
 				onrenew={() => void renewUrgent()}
 				onclear={() => void clearUrgent()}
-				onpromise={() => promise.startConvert()}
+				onpromise={() => ep.urgent_mark && promise.startConvert(ep.urgent_mark.at)}
 			/>
 			{#if ep.promise}<PromiseLine promise={ep.promise} />{/if}
 			{#if editingDetails}

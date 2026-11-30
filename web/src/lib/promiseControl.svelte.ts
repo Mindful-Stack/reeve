@@ -20,8 +20,8 @@ export type PromiseHost = {
 	takeNotice: () => string | null;
 	/** Focus back to the actions menu: the control that opened the write is gone. */
 	refocus: () => Promise<void>;
-	/** Whether the item's own urgent mark is still stale and not a done story's: a conversion is posted only then. The
-	 *  server converts any mark, so a mark renewed (or a story finished) while the dialog was open would be cleared. */
+	/** Whether the item's own urgent mark is still stale and not a done story's: a conversion is posted only then. A
+	 *  mark renewed elsewhere before the live reload lands is refused by the server (`mark_at`). */
 	convertible: () => boolean;
 	/** Shows `text` in the host's notice. */
 	notify: (text: string) => void;
@@ -43,6 +43,9 @@ export class PromiseControl {
 	sprintsFailed = $state(false);
 	/** The open dialog turns the item's urgent mark into a promise (`startConvert`) instead of setting one. */
 	converting = $state(false);
+	/** The `at` of the mark the conversion was opened on, sent as `mark_at`: the server refuses, and saves nothing, when
+	 *  the item's mark is no longer that one (renewed in another tab before this page's live reload landed). */
+	#markAt: string | null = null;
 
 	#host: PromiseHost;
 	/** Bumped whenever a sprints read in flight goes stale (closed, saved, another item). */
@@ -69,8 +72,10 @@ export class PromiseControl {
 		}));
 	}
 
-	/** Opens the dialog to turn the item's urgent mark into a promise (`POST /war-room/promise`). */
-	startConvert() {
+	/** Opens the dialog to turn the item's urgent mark, the one with `markAt` as shown, into a promise
+	 *  (`POST /war-room/promise`). */
+	startConvert(markAt: string) {
+		this.#markAt = markAt;
 		this.converting = true;
 		this.start();
 	}
@@ -124,7 +129,7 @@ export class PromiseControl {
 		}
 		const ok = await this.#host.write(() =>
 			this.converting
-				? unwrap(api.POST('/api/v1/war-room/promise', { body: { item: { key, item }, ...body } }))
+				? unwrap(api.POST('/api/v1/war-room/promise', { body: { item: { key, item }, ...body, mark_at: this.#markAt } }))
 				: this.#host.path === 'stories'
 					? unwrap(api.POST('/api/v1/stories/{key}/promise', { params, body }))
 					: unwrap(api.POST('/api/v1/epics/{key}/promise', { params, body }))

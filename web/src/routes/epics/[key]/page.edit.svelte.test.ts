@@ -1025,7 +1025,7 @@ describe('epic page: urgent mark', () => {
 			expect(document.body.querySelector('[data-testid="promise-line"]')).not.toBeNull();
 		});
 		expect(net.urgentWrites).toEqual([
-			{ method: 'POST', path: '/api/v1/war-room/promise', body: { item: { key: 'ABC-5', item: 'epic' }, on: '2026-12-24' } }
+			{ method: 'POST', path: '/api/v1/war-room/promise', body: { item: { key: 'ABC-5', item: 'epic' }, on: '2026-12-24', mark_at: mark().at } }
 		]);
 		expect(net.promiseWrites).toEqual([]);
 	});

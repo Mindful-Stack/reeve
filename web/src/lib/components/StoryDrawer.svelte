@@ -673,7 +673,7 @@
 			{busy}
 			onrenew={() => void renewUrgent()}
 			onclear={() => void clearUrgent()}
-			onpromise={() => promise.startConvert()}
+			onpromise={() => s.urgent_mark && promise.startConvert(s.urgent_mark.at)}
 		/>
 		{#if s.urgent_mark?.done}
 			<p class="urgent-done muted" data-testid="urgent-done">

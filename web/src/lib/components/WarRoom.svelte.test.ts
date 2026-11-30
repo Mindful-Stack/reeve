@@ -405,7 +405,7 @@ describe('WarRoom', () => {
 		expect(net.writes[0]).toEqual({
 			method: 'POST',
 			path: '/api/v1/war-room/promise',
-			body: { item: { key: 'ABC-311', item: 'story' }, on: '2026-12-01' }
+			body: { item: { key: 'ABC-311', item: 'story' }, on: '2026-12-01', mark_at: stale.mark.at }
 		});
 		await vi.waitFor(() => {
 			flushSync();
@@ -451,7 +451,7 @@ describe('WarRoom', () => {
 		expect(dialog()!.querySelector<HTMLInputElement>('input[type="date"]')!.value).toBe('2026-12-05');
 		dialog()!.querySelector('form')!.requestSubmit();
 		await vi.waitFor(() => expect(net.writes).toHaveLength(1));
-		expect(net.writes[0].body).toEqual({ item: { key: 'ABC-40', item: 'epic' }, on: '2026-12-05' });
+		expect(net.writes[0].body).toEqual({ item: { key: 'ABC-40', item: 'epic' }, on: '2026-12-05', mark_at: staleEpic.mark.at });
 	});
 
 	it('a failure answering for a superseded Promise… click sets no error', async () => {
@@ -551,7 +551,7 @@ describe('WarRoom', () => {
 		expect(shortcut('End of next sprint (18 Dec)')).toBeDefined();
 		dialog()!.querySelector('form')!.requestSubmit();
 		await vi.waitFor(() => expect(net.writes).toHaveLength(1));
-		expect(net.writes[0].body).toEqual({ item: { key: 'ABC-311', item: 'story' }, on: '2026-12-15' });
+		expect(net.writes[0].body).toEqual({ item: { key: 'ABC-311', item: 'story' }, on: '2026-12-15', mark_at: stale.mark.at });
 	});
 
 	it('rereads its own sprints on a live change while the dialog is open', async () => {

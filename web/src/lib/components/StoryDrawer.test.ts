@@ -1086,7 +1086,11 @@ describe('StoryDrawer urgent mark', () => {
 		flushSync();
 		[...dialog.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Promise and clear mark')!.click();
 		await vi.waitFor(() =>
-			expect(net.bodies.at(-1)).toEqual({ path: '/api/v1/war-room/promise', body: { item: { key: 'RV-5', item: 'story' }, on: '2026-12-24' } })
+			// The mark the drawer showed: a mark renewed meanwhile is refused by the server, not converted.
+			expect(net.bodies.at(-1)).toEqual({
+				path: '/api/v1/war-room/promise',
+				body: { item: { key: 'RV-5', item: 'story' }, on: '2026-12-24', mark_at: mark().at }
+			})
 		);
 		expect(net.bodies.some((b) => b.path === '/api/v1/stories/RV-5/promise')).toBe(false);
 		await vi.waitFor(() => {
