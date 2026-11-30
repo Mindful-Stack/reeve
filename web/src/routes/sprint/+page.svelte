@@ -16,7 +16,7 @@
 	import SprintHistoryEntry from '#lib/components/SprintHistoryEntry.svelte';
 	import { onLive } from '#lib/events.svelte.ts';
 	import { errorMessage, month, plural } from '#lib/format.ts';
-	import { confidenceLabel, RULE, upkeepText, warningText } from '#lib/sprint.ts';
+	import { confidenceLabel, RULE, skipOnSprint, upkeepText, warningText } from '#lib/sprint.ts';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import Notice from '#lib/ui/Notice.svelte';
 	import PageHeader from '#lib/ui/PageHeader.svelte';
@@ -80,8 +80,9 @@
 	$effect(() => {
 		reload();
 	});
-	// Any activity entry, and every (re)connect, refetches (#lib/events.svelte.ts).
-	onLive(reload);
+	// Every activity entry that can change the page, and every (re)connect, refetches; comments, attachments, urgent
+	// marks and pull-request status do not (`skipOnSprint`, GRA-649; #lib/events.svelte.ts).
+	onLive(reload, 500, 5000, { skip: skipOnSprint });
 
 	/** One write: the page reloads after it, and a refusal or failure shows as the notice. */
 	async function act(write: () => Promise<unknown>): Promise<boolean> {

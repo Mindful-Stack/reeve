@@ -117,13 +117,20 @@ export function connect(onclosed?: () => void): () => void {
 	};
 }
 
-/** Calls `refetch` after a change to `live.version` seen since the component mounted: 500 ms after the last change,
- *  and at most `maxWait` after the first change of a burst, so a steady stream refetches every few seconds rather than
- *  never. A hidden tab refetches nothing: a change (or a refetch already scheduled when the tab is hidden) marks the
- *  view stale, and the tab refetches once when it is shown again. No filtering by entity: a story change moves
- *  initiative progress and a discovery mark changes every descendant's readiness, so the dependency graph is the whole
- *  tree and a full refetch is the honest answer. Call during component initialisation. */
-export function onLive(refetch: () => unknown, delay = 500, maxWait = 5000): void {
+/** `onLive`'s options. `skip`: an entry for which it returns true schedules no refetch; every (re)connect still does.
+ *  Without it, every entry and every (re)connect refetch (the policy kb/ADR-0011 F7 states). */
+export type LiveOptions = { skip?: (e: ActivityEntry) => boolean };
+
+/** Calls `refetch` after a change seen since the component mounted: 500 ms after the last change, and at most
+ *  `maxWait` after the first change of a burst, so a steady stream refetches every few seconds rather than never. A
+ *  hidden tab refetches nothing: a change (or a refetch already scheduled when the tab is hidden) marks the view stale,
+ *  and the tab refetches once when it is shown again. A change is any activity entry and every (re)connect (an outage
+ *  may have hidden entries). No filtering by entity by default: a story change moves initiative progress and a
+ *  discovery mark changes every descendant's readiness, so the dependency graph is the whole tree. A page that shows a
+ *  known part of it passes `skip` (/sprint, GRA-649): entries then arrive one by one through `onStream`, since
+ *  `live.version` keeps only the latest; the stream's first open is seen as `live.connected` turning true, because
+ *  `reopened` fires only from the second open on. Call during component initialisation. */
+export function onLive(refetch: () => unknown, delay = 500, maxWait = 5000, opts: LiveOptions = {}): void {
 	let seen = live.version;
 	let stale = false;
 	let trailing: ReturnType<typeof setTimeout> | undefined;
@@ -139,6 +146,15 @@ export function onLive(refetch: () => unknown, delay = 500, maxWait = 5000): voi
 		refetch();
 	};
 	const hidden = () => document.visibilityState === 'hidden';
+	const poke = () => {
+		if (hidden()) {
+			stale = true;
+			return;
+		}
+		clearTimeout(trailing);
+		trailing = setTimeout(fire, delay);
+		capped ??= setTimeout(fire, maxWait);
+	};
 	const onVisibility = () => {
 		if (hidden()) {
 			if (trailing !== undefined) {
@@ -149,18 +165,28 @@ export function onLive(refetch: () => unknown, delay = 500, maxWait = 5000): voi
 			fire();
 		}
 	};
-	$effect(() => {
-		const v = live.version;
-		if (v === seen) return;
-		seen = v;
-		if (hidden()) {
-			stale = true;
-			return;
-		}
-		clearTimeout(trailing);
-		trailing = setTimeout(fire, delay);
-		capped ??= setTimeout(fire, maxWait);
-	});
+	const skip = opts.skip;
+	if (skip) {
+		let connected = live.connected;
+		$effect(() => {
+			const now = live.connected;
+			if (now && !connected) poke();
+			connected = now;
+		});
+		$effect(() => {
+			const off = onStream({ entry: (e) => (skip(e) ? undefined : poke()), reopened: poke });
+			return () => {
+				off();
+			};
+		});
+	} else {
+		$effect(() => {
+			const v = live.version;
+			if (v === seen) return;
+			seen = v;
+			poke();
+		});
+	}
 	$effect(() => {
 		document.addEventListener('visibilitychange', onVisibility);
 		return () => {

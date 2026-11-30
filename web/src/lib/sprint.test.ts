@@ -15,6 +15,8 @@ import {
 	nudgeStillDue,
 	RULE,
 	shouldNudge,
+	SPRINT_SKIP,
+	skipOnSprint,
 	sprintEnds,
 	truncate,
 	upkeepText,
@@ -264,5 +266,17 @@ describe('initiativeTag', () => {
 	it('never warns without a configured bucket', () => {
 		const any = goalInitiative('ABC-5', { horizon: 'Later', in_first_bucket: false });
 		expect(initiativeTag([any], null).warn).toBe(false);
+	});
+});
+
+describe('skipOnSprint', () => {
+	// What would go red: a list that drops one of the page-neutral actions, or that grows a page-changing one.
+	it('skips exactly the comment, attachment, urgent-mark and pull-request status actions', () => {
+		expect([...SPRINT_SKIP]).toEqual(['commented', 'attachment_added', 'attachment_removed', 'urgent_marked', 'urgent_renewed', 'urgent_cleared', 'pr_updated']);
+		for (const action of SPRINT_SKIP) expect(skipOnSprint({ action }), action).toBe(true);
+	});
+	it('never skips an action that can change the page, nor one it does not know', () => {
+		for (const action of ['created', 'edited', 'goal_linked', 'goal_unlinked', 'moved', 'required', 'discovery_marked', 'promised', 'promise_cleared', 'opened', 'closed', 'pr_linked', 'frobnicated'])
+			expect(skipOnSprint({ action }), action).toBe(false);
 	});
 });

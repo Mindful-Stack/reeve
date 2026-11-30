@@ -3,6 +3,7 @@
 import { flushSync } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { connect, everyVisible, freshNote, live, onLive, onStream, resetStreamForTests, RECENT_MAX, RECENT_MS } from './events.svelte.ts';
+import { skipOnSprint } from './sprint.ts';
 
 /** Just enough of EventSource: listeners by name, the three handlers and the ready state. */
 class FakeEventSource {
@@ -302,6 +303,140 @@ describe('onLive', () => {
 			show('visible');
 			vi.advanceTimersByTime(10_000);
 			expect(refetch).not.toHaveBeenCalled();
+		});
+	});
+});
+
+describe('onLive with skip (the sprint page, GRA-649)', () => {
+	type Es = InstanceType<typeof FakeEventSource>;
+	let disposers: (() => void)[] = [];
+	const at = (action: string, entity_type = 'story', id = 8) => ({ ...entry, id, action, entity_type });
+	const send = (es: Es, action: string, entity_type?: string) => {
+		es.emit('activity', JSON.stringify(at(action, entity_type)), '8');
+		flushSync();
+	};
+	/** An open stream, then the page mounted on it: the open the page saw happen before it is not a reason to read. */
+	function mounted() {
+		live.connected = false;
+		disposers.push(connect());
+		const es = FakeEventSource.last;
+		es.onopen?.();
+		flushSync();
+		const refetch = vi.fn();
+		disposers.push($effect.root(() => onLive(refetch, 500, 5000, { skip: skipOnSprint })));
+		flushSync();
+		return { es, refetch };
+	}
+	afterEach(() => {
+		for (const d of disposers.reverse()) d();
+		disposers = [];
+	});
+
+	it('reads nothing for a comment entry, and nothing for the open it mounted on', () => {
+		const { es, refetch } = mounted();
+		send(es, 'commented');
+		vi.advanceTimersByTime(10_000);
+		expect(refetch).not.toHaveBeenCalled();
+	});
+
+	// Catches a skipped entry that pokes the debounce: the trailing timer would move to 800 ms.
+	it('reads once, 500 ms after a goal entry, when a comment follows within 500 ms', () => {
+		const { es, refetch } = mounted();
+		send(es, 'created', 'goal');
+		vi.advanceTimersByTime(300);
+		send(es, 'commented');
+		vi.advanceTimersByTime(199);
+		expect(refetch).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(1);
+		expect(refetch).toHaveBeenCalledOnce();
+		vi.advanceTimersByTime(10_000);
+		expect(refetch).toHaveBeenCalledOnce();
+	});
+
+	it('reads once on a reconnect after a skipped entry, whether or not the drop was seen', () => {
+		const { es, refetch } = mounted();
+		send(es, 'commented');
+		es.onerror?.();
+		es.onopen?.(); // one tick: only `reopened` sees it
+		flushSync();
+		vi.advanceTimersByTime(500);
+		expect(refetch).toHaveBeenCalledOnce();
+		es.onerror?.();
+		flushSync(); // the effect sees `connected` false, then true: both paths poke, one read
+		es.onopen?.();
+		flushSync();
+		vi.advanceTimersByTime(10_000);
+		expect(refetch).toHaveBeenCalledTimes(2);
+	});
+
+	// Catches a `skip` path that relies on `reopened` alone: the first open would read nothing.
+	it("reads once on the stream's first open when the page mounted before it", () => {
+		live.connected = false;
+		const refetch = vi.fn();
+		disposers.push($effect.root(() => onLive(refetch, 500, 5000, { skip: skipOnSprint })));
+		flushSync();
+		disposers.push(connect());
+		FakeEventSource.last.onopen?.();
+		flushSync();
+		vi.advanceTimersByTime(500);
+		expect(refetch).toHaveBeenCalledOnce();
+	});
+
+	it('reads nothing after unmount, and a second mount does not stack on the first', () => {
+		const { es, refetch } = mounted();
+		disposers.pop()!(); // unmount the page
+		send(es, 'created', 'goal');
+		es.onerror?.();
+		es.onopen?.();
+		flushSync();
+		vi.advanceTimersByTime(10_000);
+		expect(refetch).not.toHaveBeenCalled();
+		const again = vi.fn();
+		disposers.push($effect.root(() => onLive(again, 500, 5000, { skip: skipOnSprint })));
+		flushSync();
+		send(es, 'created', 'goal');
+		vi.advanceTimersByTime(500);
+		expect([refetch.mock.calls.length, again.mock.calls.length]).toEqual([0, 1]);
+	});
+
+	it('reads once when shown again after a page-changing entry while hidden, and not after a skipped one', () => {
+		let state: 'visible' | 'hidden' = 'visible';
+		Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+		const show = (next: 'visible' | 'hidden') => {
+			state = next;
+			document.dispatchEvent(new Event('visibilitychange'));
+		};
+		const { es, refetch } = mounted();
+		show('hidden');
+		send(es, 'commented');
+		show('visible');
+		vi.advanceTimersByTime(10_000);
+		expect(refetch).not.toHaveBeenCalled();
+		show('hidden');
+		send(es, 'moved');
+		vi.advanceTimersByTime(10_000);
+		expect(refetch).not.toHaveBeenCalled();
+		show('visible');
+		vi.advanceTimersByTime(0);
+		expect(refetch).toHaveBeenCalledOnce();
+	});
+
+	it('reads once for each entry that can change the page, an unknown action included', () => {
+		const { es, refetch } = mounted();
+		const changing: [string, string][] = [
+			['created', 'goal'],
+			['goal_linked', 'epic'],
+			['moved', 'story'],
+			['required', 'decision'],
+			['discovery_marked', 'initiative'],
+			['edited', 'initiative'],
+			['promised', 'story'],
+			['frobnicated', 'story']
+		];
+		changing.forEach(([action, type], i) => {
+			send(es, action, type);
+			vi.advanceTimersByTime(500);
+			expect(refetch, action).toHaveBeenCalledTimes(i + 1);
 		});
 	});
 });
