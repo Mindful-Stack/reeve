@@ -6,7 +6,7 @@
 //! chip tooltip's `markedText`.
 use crate::glyphs::Level;
 use crate::terminal::line;
-use reeve_protocol::{ItemRefDto, Key, UrgentMarkDto};
+use reeve_protocol::{ItemRefDto, ItemType, Key, UrgentMarkDto};
 
 /// An item is urgent exactly when the server names a source for it (kb/ADR-0024 R5); never decided from the mark.
 pub fn is_urgent(sources: &[ItemRefDto]) -> bool {
@@ -53,6 +53,26 @@ pub fn own_mark_text(m: &UrgentMarkDto) -> String {
     parts.join(" · ")
 }
 
+/// For an item's own stale mark (not a done story's): the line naming the commands that answer it, renew, clear and,
+/// for a story or an epic, the promise (kb/ADR-0024 R4). `show` and `context` print it under the urgent line; the TUI
+/// offers the same actions on its own keys, so its drawer does not.
+pub fn stale_hint(item: ItemType, own: Option<&UrgentMarkDto>, key: &Key) -> Option<String> {
+    let m = own?;
+    if !m.stale || m.done {
+        return None;
+    }
+    let mut h = format!(
+        "still urgent? renew: reeve war-room renew {key} --yes · clear: reeve {} urgent {key} --clear",
+        Level::of_item(item).name()
+    );
+    if item != ItemType::Initiative {
+        h.push_str(&format!(
+            " · promise: reeve war-room promise {key} --on this-sprint|next-sprint|YYYY-MM-DD"
+        ));
+    }
+    Some(h)
+}
+
 /// The item's urgency lines: the urgent line when sources exist, then one line for a done story's own mark, which the
 /// sources leave out; empty when there is nothing to say.
 pub fn urgent_lines(own: Option<&UrgentMarkDto>, sources: &[ItemRefDto], key: &Key) -> Vec<String> {
@@ -91,7 +111,6 @@ pub fn urgent_lines(own: Option<&UrgentMarkDto>, sources: &[ItemRefDto], key: &K
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reeve_protocol::ItemType;
 
     fn k(s: &str) -> Key {
         s.parse().unwrap()
@@ -108,6 +127,48 @@ mod tests {
             stale,
             age_days,
             done,
+        }
+    }
+
+    #[test]
+    fn a_stale_own_mark_names_the_commands_that_answer_it() {
+        let key = k("ABC-1");
+        assert_eq!(
+            stale_hint(ItemType::Story, Some(&mark(16, true, false, None)), &key).as_deref(),
+            Some(
+                "still urgent? renew: reeve war-room renew ABC-1 --yes · clear: reeve story urgent ABC-1 --clear \
+                 · promise: reeve war-room promise ABC-1 --on this-sprint|next-sprint|YYYY-MM-DD"
+            )
+        );
+        assert_eq!(
+            stale_hint(ItemType::Epic, Some(&mark(16, true, false, None)), &key).as_deref(),
+            Some(
+                "still urgent? renew: reeve war-room renew ABC-1 --yes · clear: reeve epic urgent ABC-1 --clear \
+                 · promise: reeve war-room promise ABC-1 --on this-sprint|next-sprint|YYYY-MM-DD"
+            )
+        );
+        assert_eq!(
+            stale_hint(
+                ItemType::Initiative,
+                Some(&mark(16, true, false, None)),
+                &key
+            )
+            .as_deref(),
+            Some(
+                "still urgent? renew: reeve war-room renew ABC-1 --yes · clear: reeve initiative urgent ABC-1 --clear"
+            ),
+            "an initiative is never promised (kb/ADR-0025 R1)"
+        );
+        for (own, why) in [
+            (None, "no mark"),
+            (Some(mark(2, false, false, None)), "a fresh mark"),
+            (Some(mark(16, true, true, None)), "a done story's mark"),
+        ] {
+            assert_eq!(
+                stale_hint(ItemType::Story, own.as_ref(), &key),
+                None,
+                "{why}"
+            );
         }
     }
 

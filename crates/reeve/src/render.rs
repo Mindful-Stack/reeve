@@ -5,7 +5,7 @@ use crate::glyphs::{Level, mark};
 use crate::promise;
 use crate::relations::{BlockerLine, relations, web_links};
 use crate::terminal::{block, line};
-use crate::urgency::{own_mark_text, urgent_lines, urgent_marker};
+use crate::urgency::{own_mark_text, stale_hint, urgent_lines, urgent_marker};
 use reeve_protocol::*;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
@@ -160,6 +160,7 @@ pub fn story_show(s: &StoryDto) -> String {
 /// its title, state and owner.
 pub fn story_with_relations(s: &StoryDto, blockers: &[StoryDto]) -> String {
     let mut lines = urgent_lines(s.urgent_mark.as_ref(), &s.urgent_sources, &s.key);
+    lines.extend(stale_hint(ItemType::Story, s.urgent_mark.as_ref(), &s.key));
     lines.extend(s.promise.as_ref().map(promise::line_text));
     let blocked_by: Vec<BlockerLine<'_>> = s
         .blocked_by
@@ -261,7 +262,14 @@ pub fn initiative_show(i: &InitiativeDto) -> String {
         with_block(
             with_urgency(
                 initiative(i),
-                urgent_lines(i.urgent_mark.as_ref(), &i.urgent_sources, &i.key),
+                urgent_lines(i.urgent_mark.as_ref(), &i.urgent_sources, &i.key)
+                    .into_iter()
+                    .chain(stale_hint(
+                        ItemType::Initiative,
+                        i.urgent_mark.as_ref(),
+                        &i.key,
+                    ))
+                    .collect(),
             ),
             relations(&[], i.links.as_deref().unwrap_or(&[])),
         ),
@@ -273,6 +281,7 @@ pub fn initiative_show(i: &InitiativeDto) -> String {
 /// block and the web links block last.
 pub fn epic_show(e: &EpicDto) -> String {
     let mut lines = urgent_lines(e.urgent_mark.as_ref(), &e.urgent_sources, &e.key);
+    lines.extend(stale_hint(ItemType::Epic, e.urgent_mark.as_ref(), &e.key));
     lines.extend(e.promise.as_ref().map(promise::epic_line_text));
     with_block(
         with_block(
@@ -3748,6 +3757,71 @@ mod tests {
             epic_show(&e),
             format!("{}\n  urgent · via story ABC-9", epic(&e))
         );
+    }
+
+    #[test]
+    fn show_and_context_name_the_commands_for_a_stale_own_mark() {
+        let hint = |level: &str, key: &str, promise: bool| {
+            let mut h = format!(
+                "  still urgent? renew: reeve war-room renew {key} --yes · clear: reeve {level} urgent {key} --clear"
+            );
+            if promise {
+                h.push_str(&format!(
+                    " · promise: reeve war-room promise {key} --on this-sprint|next-sprint|YYYY-MM-DD"
+                ));
+            }
+            h
+        };
+        let s = StoryDto {
+            urgent_mark: Some(own_mark(true, false)),
+            urgent_sources: vec![ref_("ABC-1", ItemType::Story)],
+            ..dto(vec![])
+        };
+        let mut want: Vec<String> = story(&s).lines().map(String::from).collect();
+        want.insert(1, "  urgent · marked by dana, 16 d ago · stale".into());
+        want.insert(2, hint("story", "ABC-1", true));
+        assert_eq!(story_show(&s), want.join("\n"));
+        let c = StoryContextDto {
+            story: s.clone(),
+            epic: None,
+            initiative: None,
+            required_decisions: vec![],
+            blockers: vec![],
+            comments: vec![],
+            readiness: ready(),
+            goals: vec![],
+            attachments: vec![],
+        };
+        assert!(context_markdown(&c).contains(&hint("story", "ABC-1", true)));
+        let e = EpicDto {
+            urgent_mark: Some(own_mark(true, false)),
+            urgent_sources: vec![ref_("ABC-2", ItemType::Epic)],
+            ..epic_dto()
+        };
+        assert!(
+            epic_show(&e).contains(&hint("epic", &e.key.to_string(), true)),
+            "{}",
+            epic_show(&e)
+        );
+        let i = InitiativeDto {
+            urgent_mark: Some(own_mark(true, false)),
+            urgent_sources: vec![ref_("ABC-3", ItemType::Initiative)],
+            ..initiative_dto()
+        };
+        assert!(
+            initiative_show(&i).contains(&hint("initiative", &i.key.to_string(), false)),
+            "{}",
+            initiative_show(&i)
+        );
+        // A fresh mark and a done story's mark name no commands.
+        for m in [own_mark(false, false), own_mark(true, true)] {
+            let s = StoryDto {
+                urgent_mark: Some(m),
+                urgent_sources: vec![ref_("ABC-1", ItemType::Story)],
+                ..dto(vec![])
+            };
+            assert!(!story_show(&s).contains("still urgent?"));
+        }
     }
 
     #[test]
