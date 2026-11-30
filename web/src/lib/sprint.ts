@@ -1,4 +1,4 @@
-import type { Confidence, Goal, GoalInitiative, GoalProgress, PromiseShortcut, SprintCounts, SprintWarning, Sprints, Story, Verdict } from '#lib/api/types.ts';
+import type { ActivityEntry, Confidence, Goal, GoalInitiative, GoalProgress, PromiseShortcut, SprintCounts, SprintWarning, Sprints, Story, Verdict } from '#lib/api/types.ts';
 import { dayLabel } from '#lib/format.ts';
 
 /** kb/ADR-0014 R2, shown wherever counts are (the CLI's `MEMBERSHIP_RULE`). */
@@ -159,3 +159,13 @@ export function initiativeTag(initiatives: GoalInitiative[], firstBucket: string
 	}
 	return { text: `${first.key} ${first.horizon}${more}`, warn, label };
 }
+
+/** The live entries the sprint page ignores (GRA-649): nothing it shows can change on them. A comment, an attachment,
+ *  an urgent-mark action (the page shows no urgency, kb/ADR-0024 R7) and a pull-request status entry. A deny-list, so
+ *  an action this build does not know still refetches; every (re)connect refetches too (`onLive`). */
+export const SPRINT_SKIP = ['commented', 'attachment_added', 'attachment_removed', 'urgent_marked', 'urgent_renewed', 'urgent_cleared', 'pr_updated'] as const;
+
+const SKIPPED: ReadonlySet<string> = new Set(SPRINT_SKIP);
+
+/** `onLive`'s `skip` for /sprint. */
+export const skipOnSprint = (e: Pick<ActivityEntry, 'action'>): boolean => SKIPPED.has(e.action);
