@@ -6718,6 +6718,63 @@ async fn an_urgent_entry_sees_the_mark_inside_and_not_outside() {
     );
 }
 
+/// A bulk clear or renew writes every listed row before it records its first entry (architecture.md: the activity
+/// entry is recorded last). Its rows are locked before the activity lock is taken, so a bulk write cannot hold the
+/// activity lock while it waits on a row that a promise conversion holds while it waits on the activity lock.
+#[tokio::test]
+async fn a_bulk_write_writes_every_row_before_its_first_entry() {
+    let (_c, pool) = common::pg().await;
+    let dan = ctx("dan@example.com", false);
+    let eve = Ctx {
+        actor: "eve@example.com".into(),
+        now: dan.now + chrono::Duration::days(20),
+        ..dan.clone()
+    };
+    // Each probe answers, on the bulk write's own transaction, the listed items it has not written yet.
+    let (clear, cleared) = mk_probe(
+        pool.clone(),
+        "SELECT string_agg(key, ',' ORDER BY key) FROM initiatives WHERE urgent_at IS NOT NULL AND key <> $1",
+    );
+    let (renew, renewed) = mk_probe(
+        pool,
+        "SELECT string_agg(key, ',' ORDER BY key) FROM initiatives WHERE urgent_by = 'dan@example.com' AND key <> $1",
+    );
+    let mut items = vec![];
+    for n in 0..3 {
+        let i = clear
+            .create_initiative(&dan, &format!("i{n}"), "Init", "", "Now", None, None, None)
+            .await
+            .unwrap();
+        clear
+            .mark_urgent(&dan, ItemType::Initiative, i.key(), None)
+            .await
+            .unwrap();
+        items.push((ItemType::Initiative, i.key().clone()));
+    }
+    renew.war_room_renew(&eve, &items).await.unwrap();
+    let seen = renewed.entries("urgent_renewed");
+    assert_eq!(seen.len(), 3);
+    for (rec, inside, _) in &seen {
+        assert_eq!(
+            inside.as_deref(),
+            None,
+            "{} was recorded before every listed mark was renewed",
+            rec.entity_key
+        );
+    }
+    clear.war_room_clear(&dan, &items).await.unwrap();
+    let seen = cleared.entries("urgent_cleared");
+    assert_eq!(seen.len(), 3);
+    for (rec, inside, _) in &seen {
+        assert_eq!(
+            inside.as_deref(),
+            None,
+            "{} was recorded before every listed mark was cleared",
+            rec.entity_key
+        );
+    }
+}
+
 /// A repeated item in a bulk request writes one entry; the renewing write skips a row that is no longer marked.
 #[tokio::test]
 async fn renew_dedupes_and_never_revives_a_cleared_mark() {

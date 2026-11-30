@@ -171,6 +171,18 @@ impl Handlers {
         if !self.ports.urgency.clear_urgent_mark(tx, item, key).await? {
             return Ok(false);
         }
+        self.record_cleared(tx, c, item, key, from).await?;
+        Ok(true)
+    }
+
+    async fn record_cleared(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        c: &Ctx,
+        item: ItemType,
+        key: &Key,
+        from: Option<&str>,
+    ) -> Result<(), HandlerError> {
         let name = item_name(item);
         let mut payload = serde_json::json!({"item_type": name});
         if let Some(f) = from {
@@ -182,7 +194,7 @@ impl Handlers {
                 self.rec(c, name, &key.to_string(), "urgent_cleared", payload),
             )
             .await?;
-        Ok(true)
+        Ok(())
     }
 
     /// Every stored mark: fresh marks, then stale ones, then marks on done stories, each group oldest first, from one
@@ -297,7 +309,8 @@ impl Handlers {
     }
 
     /// Clears exactly the listed marks in one transaction (the rows the caller saw). An item of the wrong type or an
-    /// unknown key fails the whole request.
+    /// unknown key fails the whole request. Every row is written before the first entry is recorded, so the activity
+    /// lock is never held while a row lock is awaited (`bulk_begin` orders the rows).
     pub async fn war_room_clear(
         &self,
         c: &Ctx,
@@ -305,8 +318,14 @@ impl Handlers {
     ) -> Result<(), HandlerError> {
         interactive(c)?;
         let (mut tx, items) = self.bulk_begin(items).await?;
+        let mut cleared = Vec::new();
         for (t, k) in &items {
-            self.clear_in(&mut tx, c, *t, k, None).await?;
+            if self.ports.urgency.clear_urgent_mark(&mut tx, *t, k).await? {
+                cleared.push((*t, k));
+            }
+        }
+        for (t, k) in cleared {
+            self.record_cleared(&mut tx, c, t, k, None).await?;
         }
         tx.commit().await?;
         Ok(())
@@ -314,6 +333,7 @@ impl Handlers {
 
     /// Renews exactly the listed items (logged `urgent_renewed`), each keeping the reason its row holds when the
     /// renewal writes (never one read earlier, so a reason set meanwhile survives); an item without a mark is skipped.
+    /// Every row is written before the first entry is recorded, as `war_room_clear` does.
     pub async fn war_room_renew(
         &self,
         c: &Ctx,
@@ -321,6 +341,7 @@ impl Handlers {
     ) -> Result<(), HandlerError> {
         interactive(c)?;
         let (mut tx, items) = self.bulk_begin(items).await?;
+        let mut renewed = Vec::new();
         for (t, k) in &items {
             // Only a row still marked: a clear that committed meanwhile is not undone.
             if let Some(reason) = self
@@ -329,9 +350,12 @@ impl Handlers {
                 .renew_urgent_mark(&mut tx, *t, k, c.now, &c.actor)
                 .await?
             {
-                self.record_marked(&mut tx, c, *t, k, "urgent_renewed", &reason)
-                    .await?;
+                renewed.push((*t, k, reason));
             }
+        }
+        for (t, k, reason) in renewed {
+            self.record_marked(&mut tx, c, t, k, "urgent_renewed", &reason)
+                .await?;
         }
         tx.commit().await?;
         Ok(())
@@ -348,11 +372,13 @@ impl Handlers {
         }
         // A repeated item is one item: it writes one entry.
         let mut seen = std::collections::HashSet::new();
-        let items: Vec<(ItemType, Key)> = items
+        let mut items: Vec<(ItemType, Key)> = items
             .iter()
             .filter(|(t, k)| seen.insert((item_name(*t), k.clone())))
             .cloned()
             .collect();
+        // One order for every bulk write's row locks, so two of them over the same rows cannot deadlock.
+        items.sort_by_cached_key(|(t, k)| (item_name(*t), k.to_string()));
         let mut tx = self.pool.begin().await?;
         let keys: Vec<Key> = items.iter().map(|(_, k)| k.clone()).collect();
         let types = self.ports.keys.item_types_in(&mut tx, &keys).await?;
