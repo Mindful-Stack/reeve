@@ -507,8 +507,8 @@ pub fn epic_due(p: &Promise, clock: &Clock) -> Option<Due> {
     (clock.today <= p.on).then(|| due(p.on, clock))
 }
 
-/// One row of a sprint's promise list (R8). The fields are private: `SprintPromise::listed` is the only constructor, so
-/// a row always has a state and always falls in its sprint.
+/// One row of a sprint's promise list (R8). The fields are private: `SprintPromise::listed` and `SprintPromise::earlier`
+/// are the only constructors, so a row always has a state and is either in its sprint or earlier and unfinished.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SprintPromise {
     key: Key,
@@ -534,6 +534,30 @@ impl SprintPromise {
     ) -> Option<SprintPromise> {
         let state = sp.state?;
         if !in_sprint(sp.on(), previous_ends, ends) {
+            return None;
+        }
+        Some(SprintPromise {
+            key,
+            title,
+            on: sp.on(),
+            held_by: sp.held_by(),
+            to: sp.holding().to.clone(),
+            state,
+            done_on: sp.done_on,
+            days: sp.days,
+        })
+    }
+    /// The active sprint's earlier, unfinished row (GRA-648): an open or overdue promise whose effective date is on or
+    /// before `after`, the previous sprint's planned end. None for a later date (the sprint's own, `listed`) and for a
+    /// promise that is kept, late, dropped or has no state. Kept beside R8's list, never in it.
+    pub fn earlier(
+        key: Key,
+        title: String,
+        sp: StoryPromise,
+        after: NaiveDate,
+    ) -> Option<SprintPromise> {
+        let state = sp.state?;
+        if sp.on() > after || !matches!(state, State::Open | State::Overdue) {
             return None;
         }
         Some(SprintPromise {
@@ -2032,6 +2056,99 @@ mod tests {
             let got = SprintPromise::listed(key("ABC-9"), "T".into(), sp, previous, ends)
                 .map(|r| (r.on, r.held_by, r.to, r.state));
             let want = want.map(|(on, h, to, st)| (on, h, to.map(str::to_string), st));
+            assert_eq!(got, want, "{label}");
+        }
+    }
+    /// The active sprint's earlier, unfinished rows (GRA-648): an open or overdue promise dated on or before `after`
+    /// (the previous sprint's planned end), with its state. A date after `after` is the sprint's own (`listed`); kept,
+    /// late, dropped and stateless promises are finished. `after` itself is inclusive.
+    #[test]
+    fn earlier_keeps_an_unfinished_promise_on_or_before_the_previous_end() {
+        let after = d(2026, 11, 10);
+        let on = |day| promise(d(2026, 11, day), "2026-11-01T09:00:00Z", Some("Acme"));
+        let (on_after, before, next_day) = (on(10), on(3), on(11));
+        let facts = |delivery, resolution, done_at: Option<&str>, own| StoryFacts {
+            delivery,
+            resolution,
+            done_at: done_at.map(t),
+            own: Some(own),
+            epic: None,
+        };
+        let at = |today: NaiveDate, f: StoryFacts<'_>| {
+            story_promise(&f, &clock(today, None, None)).unwrap()
+        };
+        let (late, early) = (d(2026, 11, 13), d(2026, 11, 8));
+        let rows: Vec<(&str, StoryPromise, Option<State>)> = vec![
+            (
+                "overdue on `after`: inclusive",
+                at(late, facts(Todo, None, None, &on_after)),
+                Some(State::Overdue),
+            ),
+            (
+                "overdue before it",
+                at(late, facts(InProgress, None, None, &before)),
+                Some(State::Overdue),
+            ),
+            (
+                "open on `after` (the previous sprint closed early)",
+                at(early, facts(Todo, None, None, &on_after)),
+                Some(State::Open),
+            ),
+            (
+                "the day after `after`: the sprint's own, not earlier",
+                at(late, facts(Todo, None, None, &next_day)),
+                None,
+            ),
+            (
+                "kept",
+                at(
+                    late,
+                    facts(
+                        Done,
+                        Some(Resolution::Completed),
+                        Some("2026-11-09T10:00:00Z"),
+                        &on_after,
+                    ),
+                ),
+                None,
+            ),
+            (
+                "late",
+                at(
+                    late,
+                    facts(
+                        Done,
+                        Some(Resolution::Completed),
+                        Some("2026-11-12T10:00:00Z"),
+                        &before,
+                    ),
+                ),
+                None,
+            ),
+            (
+                "dropped",
+                at(
+                    late,
+                    facts(
+                        Done,
+                        Some(Resolution::Dropped),
+                        Some("2026-11-09T10:00:00Z"),
+                        &before,
+                    ),
+                ),
+                None,
+            ),
+            (
+                "done without done_at: no state",
+                at(
+                    late,
+                    facts(Done, Some(Resolution::Completed), None, &before),
+                ),
+                None,
+            ),
+        ];
+        for (label, sp, want) in rows {
+            let got = SprintPromise::earlier(key("ABC-9"), "T".into(), sp, after).map(|r| r.state);
             assert_eq!(got, want, "{label}");
         }
     }
