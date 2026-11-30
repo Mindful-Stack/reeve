@@ -15,10 +15,11 @@
 	import CloseSprint from '#lib/components/CloseSprint.svelte';
 	import GoalForm from '#lib/components/GoalForm.svelte';
 	import GoalRow from '#lib/components/GoalRow.svelte';
+	import PromiseRows from '#lib/components/PromiseRows.svelte';
 	import SprintHistoryEntry from '#lib/components/SprintHistoryEntry.svelte';
 	import { onLive } from '#lib/events.svelte.ts';
 	import { errorMessage, month, plural } from '#lib/format.ts';
-	import { ACTIVITY_CAP, confidenceLabel, leftOutCounts, leftOutSince, RULE, skipOnSprint, upkeepText, warningText } from '#lib/sprint.ts';
+	import { ACTIVITY_CAP, confidenceLabel, leftOutCounts, leftOutSince, promisesHeading, RULE, skipOnSprint, upkeepText, warningText } from '#lib/sprint.ts';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import Notice from '#lib/ui/Notice.svelte';
 	import PageHeader from '#lib/ui/PageHeader.svelte';
@@ -345,6 +346,21 @@
 				{:else}
 					<p class="muted">The active sprint has no goals.</p>
 				{/each}
+				{#if active.promises.length || active.earlier_unfinished.length}
+					<!-- kb/ADR-0025 R8's range, then the earlier ones still unfinished (GRA-648); dates are promised dates, so
+					     the rule that a promise is to a date stands under them once. No urgency beside them (kb/ADR-0024 R7). -->
+					<section class="promises" data-testid="active-promises" aria-label="Promises">
+						{#if active.promises.length}
+							<h3>{promisesHeading(active.promises_after ?? null, active.sprint.ends_on)}</h3>
+							<PromiseRows promises={active.promises} />
+						{/if}
+						{#if active.earlier_unfinished.length}
+							<h3>Earlier, unfinished</h3>
+							<PromiseRows promises={active.earlier_unfinished} />
+						{/if}
+						<p class="rule">A promise is to a date: work done after it counts as late, even inside the sprint.</p>
+					</section>
+				{/if}
 				<div bind:this={rows.active}>
 					{#if goalFor === 'active'}
 						<GoalForm
@@ -510,6 +526,14 @@
 	h2,
 	p {
 		margin: 0;
+	}
+	.promises {
+		display: grid;
+		gap: 4px;
+	}
+	h3 {
+		margin: 0;
+		font-size: 13px;
 	}
 	.dates {
 		color: var(--muted);
