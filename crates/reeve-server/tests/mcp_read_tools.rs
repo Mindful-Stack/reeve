@@ -17,6 +17,13 @@ async fn mcp_token(h: &Harness, email: &str) -> String {
     issue_mcp_token(h, email).await.secret
 }
 
+/// What `get_sprint` adds to the API's sprint view when no promise was left out (GRA-648).
+fn no_promise_omitted(mut view: Value) -> Value {
+    view["promises_omitted"] = json!(0);
+    view["earlier_unfinished_omitted"] = json!(0);
+    view
+}
+
 /// What a read tool adds to the API's item when nothing was left out (the plan's Tasks 9 and 18).
 fn none_omitted(mut item: Value) -> Value {
     item["links_omitted"] = json!(0);
@@ -892,7 +899,10 @@ async fn get_sprint_reads_the_current_sprint_as_the_cli_picks_it() {
         "the control: the API route answers the notes whole"
     );
     want["sprint"]["goals"][0]["notes"] = cut_notes.clone();
-    assert_eq!(answer(&h, &dan, "get_sprint", json!({})).await, want);
+    assert_eq!(
+        answer(&h, &dan, "get_sprint", json!({})).await,
+        no_promise_omitted(want)
+    );
 
     // An active sprint beside the next draft: the active one is read, and read by id, so its promises are there.
     let promised = new_story(
@@ -935,18 +945,74 @@ async fn get_sprint_reads_the_current_sprint_as_the_cli_picks_it() {
         "the control: the sprint read by id does"
     );
     want["sprint"]["goals"][0]["notes"] = cut_notes;
-    assert_eq!(answer(&h, &dan, "get_sprint", json!({})).await, want);
+    assert_eq!(
+        answer(&h, &dan, "get_sprint", json!({})).await,
+        no_promise_omitted(want)
+    );
 
     // With an id: that sprint, here the next draft; and an id that names none.
     let next = listed["draft"]["id"].as_i64().unwrap();
     assert_ne!(next, draft_id);
     assert_eq!(
         answer(&h, &dan, "get_sprint", json!({"id": next})).await,
-        api(&h, &h.admin_token, &format!("/api/v1/sprints/{next}")).await
+        no_promise_omitted(api(&h, &h.admin_token, &format!("/api/v1/sprints/{next}")).await)
     );
     assert_eq!(
         refusal(&h, &dan, "get_sprint", json!({"id": 999_999})).await,
         "No sprint with id 999999."
+    );
+
+    // The second sprint, after an early close (GRA-648): a story promised for the first sprint's planned end is
+    // unfinished and on or before the cutoff, so the tool lists it as earlier and unfinished, with the cutoff, as the
+    // API does; and the story promised in three days, now also on or before it, beside it by date.
+    let first = &listed["active"]["sprint"];
+    let planned_end = first["ends_on"].as_str().unwrap().to_string();
+    let on_the_end = new_story(
+        &h,
+        json!({"idempotency_key": "sp-s2", "title": "Promised for the planned end", "kind": "story", "criteria": [], "labels": []}),
+    )
+    .await;
+    post(
+        &h,
+        &format!("/api/v1/stories/{on_the_end}/promise"),
+        json!({"on": planned_end}),
+    )
+    .await;
+    let goal = first["goals"][0]["id"].as_i64().unwrap();
+    post(
+        &h,
+        &format!("/api/v1/sprints/{draft_id}/close"),
+        json!({"version": first["version"], "verdicts": [{"goal_id": goal, "verdict": "met"}]}),
+    )
+    .await;
+    let next_version = api(&h, &h.admin_token, "/api/v1/sprints").await["draft"]["version"].clone();
+    post(
+        &h,
+        &format!("/api/v1/sprints/{next}/open"),
+        json!({"version": next_version}),
+    )
+    .await;
+    let want = api(&h, &h.admin_token, &format!("/api/v1/sprints/{next}")).await;
+    assert_eq!(want["sprint"]["state"], "active", "the control: {want}");
+    let sent = answer(&h, &dan, "get_sprint", json!({})).await;
+    assert_eq!(sent["promises_after"], json!(planned_end), "{sent}");
+    let earlier: Vec<(&str, &str)> = sent["earlier_unfinished"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (p["key"].as_str().unwrap(), p["state"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        earlier,
+        vec![(promised.as_str(), "open"), (on_the_end.as_str(), "open")],
+        "{sent}"
+    );
+    assert_eq!(sent["earlier_unfinished"][1]["on"], json!(planned_end));
+    assert_eq!(sent["earlier_unfinished_omitted"], json!(0));
+    assert_eq!(
+        sent,
+        no_promise_omitted(want),
+        "the rest as the API answers it"
     );
 }
 

@@ -136,6 +136,16 @@ pub(super) fn bound_web_links(
     fit_within(links, omitted, room(baseline))
 }
 
+/// Bounds a list of rows that are sent whole (a sprint's promise rows, each a key, a title of at most 200 characters
+/// by validation and a few dates) in place: by count (the first `MAX_LIST`), then by serialized bytes (rows dropped
+/// from the end until the list fits `room(baseline)`). `baseline` is `sent_bytes` of the tool's whole answer with
+/// this list empty and its count at the number of rows, as for `bound_links`. Returns how many rows the cap or the
+/// fit left out.
+pub(super) fn bound_rows<T: serde::Serialize>(rows: &mut Vec<T>, baseline: usize) -> usize {
+    let omitted = capped(rows, MAX_LIST);
+    fit_within(rows, omitted, room(baseline))
+}
+
 /// A list of summaries that is not paged: the first `MAX_LIST` rows, each as its summary, fitted to the answer
 /// budget; and how many rows the cap or the budget left out.
 pub(super) fn summaries<D, S: From<D> + serde::Serialize>(mut rows: Vec<D>) -> (Vec<S>, usize) {

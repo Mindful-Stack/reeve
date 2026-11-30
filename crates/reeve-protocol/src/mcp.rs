@@ -9,6 +9,7 @@ use crate::items::{EpicDto, InitiativeDto, RequiredDecisionDto, SearchHit, Story
 use crate::links::ItemLinkType;
 use crate::promise::PromisedFilter;
 use crate::readiness::Reason;
+use crate::sprints::SprintViewDto;
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -61,6 +62,20 @@ pub struct GetInitiativeResult {
     /// How many of the item's web links were left out (at most the first 10 are sent, fewer when the answer has no
     /// room for them); 0 when all are.
     pub web_links_omitted: usize,
+}
+
+/// What `get_sprint` answers: the API's sprint view with its goals' texts cut and its two promise lists bounded. The
+/// API and the CLI send both lists whole.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GetSprintResult {
+    #[serde(flatten)]
+    pub view: SprintViewDto,
+    /// How many of the sprint's promises were left out (at most the first 200 are sent, fewer when the answer has no
+    /// room for them); 0 when all are.
+    pub promises_omitted: usize,
+    /// How many of the active sprint's earlier, unfinished promises were left out (at most the first 200 are sent,
+    /// fewer when the answer has no room for them, after `promises`); 0 when all are.
+    pub earlier_unfinished_omitted: usize,
 }
 
 /// `search_items`: find items by text (`reeve search <text>`).
