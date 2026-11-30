@@ -1145,11 +1145,19 @@ describe('left out (GRA-645)', () => {
 		]);
 	});
 
-	/** The third read is not awaited by `reload`: wait until it was asked and its answer had time to land. */
-	async function openingsRead() {
-		await settle(() => expect(net.reads.some((r) => r.startsWith('/api/v1/activity?'))).toBe(true));
-		await new Promise((r) => setTimeout(r, 20));
-		flushSync();
+	/** The third read is not awaited by `reload`, and an answer that hides the counts changes nothing visible on a first
+	 *  load. So the page first loads with goal 5 counted once; then a refetch's third read gets `answer`, and the count
+	 *  going away is the sign that read was handled (the counts stay as they were until it is). */
+	async function refetchCounts(answer: () => void) {
+		net.openings = [opened(30, [5])];
+		await open({ closed: true });
+		await settle(() => expect(lineOf(5)).toContain('left out ×1'));
+		answer();
+		onLiveHandler!();
+		await settle(() => {
+			expect(net.reads.filter((r) => r.startsWith('/api/v1/activity?'))).toHaveLength(2);
+			expect(lineOf(5)).not.toContain('left out');
+		});
 	}
 
 	it('reads the openings since the oldest draft goal, and counts 3, 1 and none', async () => {
@@ -1164,20 +1172,13 @@ describe('left out (GRA-645)', () => {
 	});
 
 	it('keeps the page and hides only the counts when the read fails', async () => {
-		net.openings = [opened(30, [5])];
-		net.fail = (path) => path === '/api/v1/activity';
-		await open({ closed: true });
-		await openingsRead();
+		await refetchCounts(() => (net.fail = (path) => path === '/api/v1/activity'));
 		expect(q('[data-testid="goal-5"]')).not.toBeNull();
 		expect(text(document.body)).not.toContain('Could not');
-		expect(lineOf(5)).not.toContain('left out');
 	});
 
 	it('hides the counts for a saturated (500-entry) answer', async () => {
-		net.openings = Array.from({ length: 500 }, (_, i) => opened(i + 1, [5]));
-		await open({ closed: true });
-		await openingsRead();
-		expect(lineOf(5)).not.toContain('left out');
+		await refetchCounts(() => (net.openings = Array.from({ length: 500 }, (_, i) => opened(i + 1, [5]))));
 	});
 
 	it('shows the page before the third read answers, and the counts once it does', async () => {
