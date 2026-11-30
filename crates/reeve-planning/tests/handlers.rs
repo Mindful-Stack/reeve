@@ -8185,6 +8185,7 @@ fn mark_body(
         on,
         shortcut,
         to: None,
+        mark_at: None,
     }
 }
 
@@ -8832,6 +8833,69 @@ async fn promise_mark_sets_the_promise_and_clears_the_mark_in_one_action() {
         v,
         "no version taken or changed (R7)"
     );
+}
+
+/// A conversion that names the mark it showed (`mark_at`) converts only that mark: one renewed meanwhile (another
+/// `at`) or cleared is refused and nothing changes; the matching `at` converts.
+#[tokio::test]
+async fn promise_mark_with_the_shown_mark_converts_only_that_mark() {
+    let (_c, pool) = common::pg().await;
+    let h = mk_db(pool.clone()).await;
+    let c = promise_ctx();
+    for item in [ItemType::Story, ItemType::Epic] {
+        let k = match item {
+            ItemType::Story => plain_story(&h, &c, "s", "S", None).await,
+            _ => h
+                .create_epic(&c, "e", "E", None, "", None)
+                .await
+                .unwrap()
+                .key()
+                .clone(),
+        };
+        let shown = c.now - chrono::Duration::days(20);
+        let old = Ctx {
+            now: shown,
+            ..c.clone()
+        };
+        h.mark_urgent(&old, item, &k, Some("hot".into()))
+            .await
+            .unwrap();
+        // Renewed in another tab after this one showed the mark.
+        h.war_room_renew(&c, &[(item, k.clone())]).await.unwrap();
+        let before = (
+            stored(&pool, item, &k).await,
+            urgent_entries(&pool, &k).await,
+        );
+        let with_at = |at| reeve_protocol::PromiseMark {
+            mark_at: Some(at),
+            ..mark_body(item, &k, Some(nov(20)), None)
+        };
+        assert_eq!(
+            validation_text(h.promise_mark(&c, with_at(shown)).await),
+            format!("the urgent mark on {k} changed; nothing was saved"),
+            "{item:?}"
+        );
+        assert_eq!(
+            (
+                stored(&pool, item, &k).await,
+                urgent_entries(&pool, &k).await
+            ),
+            before,
+            "{item:?}: nothing changed"
+        );
+        assert_eq!(h.war_room(c.now).await.unwrap().len(), 1, "{item:?}");
+        // The mark it shows now converts.
+        let now_at = h.war_room(c.now).await.unwrap()[0].state.mark.at;
+        h.promise_mark(&c, with_at(now_at)).await.unwrap();
+        assert!(h.war_room(c.now).await.unwrap().is_empty(), "{item:?}");
+        assert_eq!(stored(&pool, item, &k).await.unwrap().0, nov(20));
+        // With no mark left, a named one is refused the same way.
+        assert_eq!(
+            validation_text(h.promise_mark(&c, with_at(now_at)).await),
+            format!("the urgent mark on {k} changed; nothing was saved"),
+            "{item:?}"
+        );
+    }
 }
 
 /// The promise step writes and logs before the clear finds no mark: the refusal rolls both back. The sink proves the

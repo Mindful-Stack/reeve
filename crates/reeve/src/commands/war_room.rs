@@ -208,6 +208,8 @@ pub async fn run(c: &Client, cmd: WarRoom, json: bool) -> anyhow::Result<i32> {
                 on,
                 shortcut,
                 to,
+                // An explicit conversion: whatever mark the item carries now.
+                mark_at: None,
             };
             let answer = c
                 .post::<Vec<WarRoomEntryDto>>("/war-room/promise", serde_json::to_value(body)?)

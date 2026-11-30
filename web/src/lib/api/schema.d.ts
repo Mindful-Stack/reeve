@@ -2745,6 +2745,14 @@ export interface components {
          */
         PromiseMark: {
             item: components["schemas"]["ItemRefDto"];
+            /**
+             * Format: date-time
+             * @description The `at` of the mark the caller showed (`UrgentMarkDto.at`, sent back as it was read). When sent, the
+             *     conversion is refused, and nothing is saved, unless the item's mark still has that `at` when its row is locked:
+             *     a mark renewed, replaced or cleared meanwhile is not converted. Left out, any mark is converted (the CLI's
+             *     explicit `war-room promise`).
+             */
+            mark_at?: string | null;
             /** Format: date */
             on?: string | null;
             shortcut?: null | components["schemas"]["PromiseShortcut"];

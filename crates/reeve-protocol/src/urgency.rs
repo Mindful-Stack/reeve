@@ -67,4 +67,10 @@ pub struct PromiseMark {
     pub shortcut: Option<crate::PromiseShortcut>,
     #[serde(default)]
     pub to: Option<String>,
+    /// The `at` of the mark the caller showed (`UrgentMarkDto.at`, sent back as it was read). When sent, the
+    /// conversion is refused, and nothing is saved, unless the item's mark still has that `at` when its row is locked:
+    /// a mark renewed, replaced or cleared meanwhile is not converted. Left out, any mark is converted (the CLI's
+    /// explicit `war-room promise`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark_at: Option<chrono::DateTime<chrono::Utc>>,
 }

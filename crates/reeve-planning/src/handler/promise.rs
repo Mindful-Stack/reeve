@@ -54,7 +54,8 @@ impl Handlers {
     /// set as `set_promise` sets it (logged `promised` only when it changes), then the mark is cleared (logged
     /// `urgent_cleared`), both entries with `"from": "urgent_mark"`. The row lock `set_promise_in` takes holds the
     /// item until commit, so a concurrent clear cannot slip between the two. An item without a mark is refused and the
-    /// promise written before is rolled back. Interactive only; takes and changes no version (kb/ADR-0024 R7).
+    /// promise written before is rolled back. With `mark_at`, only the mark with that `at` is converted: any other
+    /// mark, or none, is refused and nothing is saved. Interactive only; takes and changes no version (kb/ADR-0024 R7).
     pub async fn promise_mark(&self, c: &Ctx, body: PromiseMark) -> Result<(), HandlerError> {
         interactive(c)?;
         match (&body.on, &body.shortcut) {
@@ -66,7 +67,7 @@ impl Handlers {
             (Some(_), Some(_)) => return Err(refused(PromiseError::Both)),
             _ => {}
         }
-        let (item, key) = (body.item.item, body.item.key);
+        let (item, key, shown) = (body.item.item, body.item.key, body.mark_at);
         let set = SetPromise {
             on: body.on,
             shortcut: body.shortcut,
@@ -75,6 +76,24 @@ impl Handlers {
         let mut tx = self.pool.begin().await?;
         self.set_promise_in(&mut tx, c, item, &key, set, Some(URGENT_MARK))
             .await?;
+        // The row is locked now: the mark read here is the one the clear below removes. A caller that names the mark
+        // it showed converts only that one; a mark renewed, replaced or cleared meanwhile refuses the whole action.
+        if let Some(at) = shown {
+            let now_at = self
+                .ports
+                .urgency
+                .urgent_marks_in(&mut tx)
+                .await?
+                .into_iter()
+                .find(|f| f.item == item && f.key == key)
+                .map(|f| f.mark.at);
+            if now_at != Some(at) {
+                // Dropping `tx` rolls back the promise written above.
+                return Err(HandlerError::Validation(format!(
+                    "the urgent mark on {key} changed; nothing was saved"
+                )));
+            }
+        }
         if !self
             .clear_in(&mut tx, c, item, &key, Some(URGENT_MARK))
             .await?
