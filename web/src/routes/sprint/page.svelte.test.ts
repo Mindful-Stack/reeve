@@ -33,6 +33,8 @@ const net = vi.hoisted(() => ({
 	sprints: null as null | Sprints,
 	views: {} as Record<number, SprintView>,
 	closedEntries: {} as Record<number, ActivityEntry[]>,
+	/** The `opened` entries the left-out read answers (GRA-645). */
+	openings: [] as ActivityEntry[],
 	writes: [] as Write[],
 	reads: [] as string[],
 	planning: null as null | SprintPlanning,
@@ -54,7 +56,8 @@ vi.mock('#lib/api/client.ts', async (orig) => {
 			let value: unknown;
 			if (path === '/api/v1/sprints') value = structuredClone(net.sprints);
 			else if (one) value = net.views[Number(one[1])];
-			else if (path === '/api/v1/activity') value = net.closedEntries[Number(url.searchParams.get('entity_key'))] ?? [];
+			else if (path === '/api/v1/activity')
+				value = url.searchParams.get('action') === 'opened' ? net.openings : (net.closedEntries[Number(url.searchParams.get('entity_key'))] ?? []);
 			else if (path === '/api/v1/sprints/planning') value = structuredClone(net.planning ?? planning());
 			else throw new Error(`unexpected GET ${path}`);
 			const held = net.gate?.(path);
@@ -84,6 +87,7 @@ afterEach(() => {
 	document.body.innerHTML = '';
 	net.views = {};
 	net.closedEntries = {};
+	net.openings = [];
 	net.writes.length = 0;
 	net.reads.length = 0;
 	net.answer = null;
@@ -1127,5 +1131,72 @@ describe('goal rows and the two columns', () => {
 		const row = q('[data-testid="goal-1"]')!;
 		expect(row.classList.contains('draft')).toBe(false);
 		expect(q('[data-testid="confidence-mark"]', row)).not.toBeNull();
+	});
+});
+
+describe('left out (GRA-645)', () => {
+	const opened = (id: number, left_out: number[]) => activity({ id, entity_type: 'sprint', entity_key: String(id), action: 'opened', payload: { left_out } });
+	const lineOf = (id: number) => text(q(`[data-testid="goal-${id}"] .line`));
+	beforeEach(() => {
+		net.sprints!.draft = draft([
+			goal({ id: 5, sprint_id: 2, created_at: '2026-11-03T12:00:00Z' }),
+			goal({ id: 6, sprint_id: 2, created_at: '2026-11-04T12:00:00Z' }),
+			goal({ id: 7, sprint_id: 2, created_at: '2026-11-12T12:00:00Z' })
+		]);
+	});
+
+	/** The third read is not awaited by `reload`: wait until it was asked and its answer had time to land. */
+	async function openingsRead() {
+		await settle(() => expect(net.reads.some((r) => r.startsWith('/api/v1/activity?'))).toBe(true));
+		await new Promise((r) => setTimeout(r, 20));
+		flushSync();
+	}
+
+	it('reads the openings since the oldest draft goal, and counts 3, 1 and none', async () => {
+		net.openings = [opened(30, [5]), opened(31, [5, 6]), opened(32, [5, 8]), opened(33, [8])];
+		await open({ closed: true });
+		await settle(() => expect(lineOf(5)).toContain('left out ×3'));
+		const read = net.reads.find((r) => r.startsWith('/api/v1/activity?'))!;
+		expect(Object.fromEntries(new URLSearchParams(read.split('?')[1]))).toEqual({ entity_type: 'sprint', action: 'opened', since: '2026-11-03T12:00:00Z', limit: '500' });
+		expect(lineOf(6)).toContain('left out ×1');
+		// Goal 7 was created after the openings that left others out.
+		expect(lineOf(7)).not.toContain('left out');
+	});
+
+	it('keeps the page and hides only the counts when the read fails', async () => {
+		net.openings = [opened(30, [5])];
+		net.fail = (path) => path === '/api/v1/activity';
+		await open({ closed: true });
+		await openingsRead();
+		expect(q('[data-testid="goal-5"]')).not.toBeNull();
+		expect(text(document.body)).not.toContain('Could not');
+		expect(lineOf(5)).not.toContain('left out');
+	});
+
+	it('hides the counts for a saturated (500-entry) answer', async () => {
+		net.openings = Array.from({ length: 500 }, (_, i) => opened(i + 1, [5]));
+		await open({ closed: true });
+		await openingsRead();
+		expect(lineOf(5)).not.toContain('left out');
+	});
+
+	it('shows the page before the third read answers, and the counts once it does', async () => {
+		net.openings = [opened(30, [5])];
+		let release!: () => void;
+		const held = new Promise<void>((r) => (release = r));
+		net.gate = (path) => (path === '/api/v1/activity' ? held : undefined);
+		await open({ closed: true });
+		expect(q('[data-testid="goal-5"]')).not.toBeNull();
+		expect(lineOf(5)).not.toContain('left out');
+		release();
+		await settle(() => expect(lineOf(5)).toContain('left out ×1'));
+	});
+
+	it('shows no count on an active goal', async () => {
+		net.sprints!.active = activeWith([goal({ id: 1 })]);
+		net.openings = [opened(30, [1, 5])];
+		await open({ closed: true });
+		await settle(() => expect(lineOf(5)).toContain('left out ×1'));
+		expect(lineOf(1)).not.toContain('left out');
 	});
 });

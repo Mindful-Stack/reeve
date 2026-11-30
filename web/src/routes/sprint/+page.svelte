@@ -2,7 +2,8 @@
      active one) and the next (the draft) side by side, every goal one line that opens in place (`GoalRow`); "+ goal"
      under each; the first horizon bucket's initiatives with the goals that reach them (`GET /sprints/planning`, the
      server's comparison, display only: kb/ADR-0026); then the demo list and the history, folded. The kb/ADR-0014 R2
-     rule line stands above the counts. -->
+     rule line stands above the counts. A next-sprint goal says how many earlier openings left it out (the clients count
+     the `opened` entries, GRA-645). -->
 <script lang="ts">
 	import { tick } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
@@ -16,7 +17,7 @@
 	import SprintHistoryEntry from '#lib/components/SprintHistoryEntry.svelte';
 	import { onLive } from '#lib/events.svelte.ts';
 	import { errorMessage, month, plural } from '#lib/format.ts';
-	import { confidenceLabel, RULE, skipOnSprint, upkeepText, warningText } from '#lib/sprint.ts';
+	import { ACTIVITY_CAP, confidenceLabel, leftOutCounts, leftOutSince, RULE, skipOnSprint, upkeepText, warningText } from '#lib/sprint.ts';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import Notice from '#lib/ui/Notice.svelte';
 	import PageHeader from '#lib/ui/PageHeader.svelte';
@@ -44,6 +45,25 @@
 	const opened = new SvelteSet<number>();
 	const toggle = (id: number) => (opened.has(id) ? opened.delete(id) : opened.add(id));
 
+	/** How many earlier openings left each draft goal out (GRA-645), by goal id. Empty while unknown, after a failed
+	 *  read and after a saturated one: the counts hide and nothing else does. (`leftOut` is the tick state.) */
+	let timesLeftOut = $state.raw(new Map<number, number>());
+
+	/** The third read, after the two and not awaited by `reload`: the `opened` entries since the oldest draft goal was
+	 *  created. It never throws. */
+	async function readLeftOut(goals: Goal[]): Promise<Map<number, number>> {
+		const since = leftOutSince(goals);
+		if (since === null) return new Map();
+		try {
+			const entries = await unwrap(
+				api.GET('/api/v1/activity', { params: { query: { entity_type: 'sprint', action: 'opened', since, limit: ACTIVITY_CAP } } })
+			);
+			return leftOutCounts(goals, entries) ?? new Map();
+		} catch {
+			return new Map();
+		}
+	}
+
 	let latest = 0;
 	/** Bumped on every reload, for the history entries. */
 	let refresh = $state(0);
@@ -56,12 +76,17 @@
 			// A new draft (an opening happened): nothing is unticked in it.
 			if (s.draft?.id !== sprints?.draft?.id) {
 				leftOut.clear();
+				timesLeftOut = new Map();
 				// The "+ goal" form is for the draft it was opened on: a new draft never receives its half-typed goal.
 				// The next sprint's own form stays open: it is keyed on the draft below, so it starts empty for a new one.
 				if (goalFor !== 'next') goalFor = null;
 			}
 			sprints = s;
 			plan = p;
+			// It needs the draft's goals, so it starts after the two reads; it is not awaited and cannot fail them.
+			void readLeftOut(s.draft?.goals ?? []).then((counts) => {
+				if (seq === latest) timesLeftOut = counts;
+			});
 			// A goal that left both sprints is no longer open.
 			const here = new Set([...(s.active?.sprint.goals ?? []), ...(s.draft?.goals ?? [])].map((g) => g.id));
 			for (const id of opened) if (!here.has(id)) opened.delete(id);
@@ -354,7 +379,15 @@
 				<p class="warn">Warning: {draftWarning.map((w) => warningText(w)).join('; ')}</p>
 			{/if}
 			{#each draft?.goals ?? [] as g (g.id)}
-				<GoalRow goal={g} gates={gates.get(g.id)} active={false} {firstBucket} open={opened.has(g.id)} ontoggle={() => toggle(g.id)}>
+				<GoalRow
+					goal={g}
+					gates={gates.get(g.id)}
+					active={false}
+					{firstBucket}
+					open={opened.has(g.id)}
+					ontoggle={() => toggle(g.id)}
+					timesLeftOut={timesLeftOut.get(g.id)}
+				>
 					{#snippet lead()}
 						<input
 							type="checkbox"
