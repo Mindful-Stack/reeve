@@ -136,7 +136,7 @@ impl Http {
                     Reply::WarRoom,
                 )
             }
-            Request::PromiseUrgent { key, on } => {
+            Request::PromiseUrgent { key, on, mark_at } => {
                 let (on, shortcut) = match on {
                     PromiseOn::Date(d) => (Some(d), None),
                     PromiseOn::Shortcut(s) => (None, Some(s)),
@@ -149,7 +149,7 @@ impl Http {
                     on,
                     shortcut,
                     to: None,
-                    mark_at: None,
+                    mark_at,
                 })
                 .expect("request bodies serialise");
                 conv(

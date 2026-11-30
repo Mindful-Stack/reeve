@@ -666,7 +666,14 @@ async fn p_turns_a_stale_mark_into_a_promise_and_refetches() {
     assert_eq!(sent[0].path, "/api/v1/war-room/promise");
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&sent[0].body).unwrap(),
-        json!({"item": {"key": "ABC-1", "item": "story"}, "on": "2026-12-24", "shortcut": null, "to": null})
+        json!({
+            "item": {"key": "ABC-1", "item": "story"},
+            "on": "2026-12-24",
+            "shortcut": null,
+            "to": null,
+            // The mark the prompt was opened on: a mark renewed meanwhile is refused, not converted.
+            "mark_at": stale_dan_story().story.urgent_mark.unwrap().at,
+        })
     );
 
     // The card keeps its `!` until the refetch shows the mark gone (no optimistic write, kb/ADR-0011 R5).

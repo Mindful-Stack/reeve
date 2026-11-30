@@ -11,6 +11,7 @@ use crate::tui::keys::Action;
 use crate::tui::line::{LineEditor, LineEvent};
 use crate::tui::note::{Note, Out, WriteOutcome};
 use crate::tui::words;
+use chrono::{DateTime, Utc};
 use crossterm::event::KeyEvent;
 use reeve_protocol::{DeliveryState, Key, StoryDto};
 
@@ -74,6 +75,9 @@ struct Prompt {
     key: Key,
     line: LineEditor,
     kind: Kind,
+    /// A promise prompt's: the `at` of the mark it was opened on, which the conversion names so a mark renewed
+    /// meanwhile is refused rather than converted.
+    mark_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Default)]
@@ -161,7 +165,11 @@ impl State {
                     o.tell(Note::WriteStarted(p.key.clone()));
                     let key = p.key.clone();
                     o.push(Effect::http(
-                        Request::PromiseUrgent { key: p.key, on },
+                        Request::PromiseUrgent {
+                            key: p.key,
+                            on,
+                            mark_at: p.mark_at,
+                        },
                         move |stamp, result| Msg::Done {
                             key,
                             stamp,
@@ -205,13 +213,20 @@ impl State {
                     key,
                     line: LineEditor::with_text(reason.as_deref().unwrap_or_default()),
                     kind: Kind::Reason,
+                    mark_at: None,
                 });
             }
             Msg::OpenPromise { key } => {
+                let mark_at = cx
+                    .board
+                    .story(&key)
+                    .and_then(|s| s.urgent_mark.as_ref())
+                    .map(|m| m.at);
                 self.prompt = Some(Prompt {
                     key,
                     line: LineEditor::with_text(""),
                     kind: Kind::Promise,
+                    mark_at,
                 });
             }
             Msg::Key(k) => {
@@ -571,8 +586,9 @@ mod tests {
         assert!(
             matches!(
                 o.effects.as_slice(),
-                [Effect::Http { req: Request::PromiseUrgent { key: k, on }, .. }]
+                [Effect::Http { req: Request::PromiseUrgent { key: k, on, mark_at }, .. }]
                     if *k == key("ABC-1") && *on == PromiseOn::Shortcut(PromiseShortcut::NextSprint)
+                        && *mark_at == Some(stale_mark().at)
             ),
             "{:?}",
             o.effects

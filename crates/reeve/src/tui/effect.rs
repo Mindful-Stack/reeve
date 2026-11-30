@@ -55,6 +55,8 @@ pub enum Request {
     PromiseUrgent {
         key: Key,
         on: crate::commands::PromiseOn,
+        /// The `at` of the mark the prompt was opened on (`PromiseMark::mark_at`).
+        mark_at: Option<chrono::DateTime<chrono::Utc>>,
     },
 }
 
