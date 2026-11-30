@@ -8,6 +8,7 @@ use crate::terminal::{block, line};
 use crate::urgency::{own_mark_text, urgent_lines, urgent_marker};
 use chrono::{DateTime, Utc};
 use reeve_protocol::*;
+use std::collections::HashMap;
 use std::fmt::Write;
 
 pub fn state_word(s: DeliveryState) -> &'static str {
@@ -531,26 +532,220 @@ pub fn decision(d: &RequiredDecisionDto) -> String {
     out
 }
 
-/// The decision queue: the summary line, then one line per entry in the server's order.
+/// A lane of the readiness page, in its order: the web's `PageLane` and `LANE_ORDER` (`web/src/lib/decisions.ts`).
+/// The wire's `beyond` splits into Now (a row with a reason) and Later (none).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PageLane {
+    ThisSprint,
+    NextSprint,
+    Now,
+    Later,
+    Open,
+    Accepted,
+    Closed,
+}
+
+impl PageLane {
+    const ORDER: [PageLane; 7] = [
+        PageLane::ThisSprint,
+        PageLane::NextSprint,
+        PageLane::Now,
+        PageLane::Later,
+        PageLane::Open,
+        PageLane::Accepted,
+        PageLane::Closed,
+    ];
+
+    /// The web's `LANE_LABEL`, word for word.
+    fn label(self) -> &'static str {
+        match self {
+            PageLane::ThisSprint => "Needed this sprint",
+            PageLane::NextSprint => "Needed next sprint",
+            PageLane::Now => "Now, no goal yet",
+            PageLane::Later => "Later",
+            PageLane::Open => "Open, not blocking yet",
+            PageLane::Accepted => "Accepted",
+            PageLane::Closed => "Closed",
+        }
+    }
+
+    /// The web's `pageLane`: `beyond` is Now with a reason (any, `unknown` included) and Later without; an older
+    /// server's `review` reads as Open.
+    fn of(lane: QueueLane, reason: Option<&NeededInReason>) -> Self {
+        match lane {
+            QueueLane::ThisSprint => PageLane::ThisSprint,
+            QueueLane::NextSprint => PageLane::NextSprint,
+            QueueLane::Beyond if reason.is_some() => PageLane::Now,
+            QueueLane::Beyond => PageLane::Later,
+            QueueLane::Review | QueueLane::Open => PageLane::Open,
+            QueueLane::Satisfied => PageLane::Accepted,
+            QueueLane::Closed => PageLane::Closed,
+        }
+    }
+
+    /// An entry's lane. A server without lanes sends none, which reads as `open`; it still sends the group, so a closed
+    /// or satisfied decision files by that (a server with lanes never pairs those groups with another lane).
+    fn of_entry(e: &DecisionQueueEntryDto) -> Self {
+        match e.group {
+            QueueGroup::Closed => PageLane::Closed,
+            QueueGroup::Satisfied => PageLane::Accepted,
+            QueueGroup::Blocking | QueueGroup::Open => {
+                PageLane::of(e.lane, e.needed_in_reason.as_ref())
+            }
+        }
+    }
+}
+
+/// One top-level row of the queue: a standalone decision, or a discovery row with the decisions nested under it.
+enum QueueRow<'a> {
+    Decision(&'a DecisionQueueEntryDto),
+    Discovery {
+        row: &'a DiscoveryEntryDto,
+        nested: Vec<&'a DecisionQueueEntryDto>,
+    },
+}
+
+/// The top-level rows with their page lanes, in the server's order, as the web's `queueRows` builds them (without its
+/// Mine filter): each discovery row goes before `entries[at]` (`discoveries` arrive in ascending `at`; one at
+/// `entries.len()` or beyond goes after the last entry), a decision whose `under` names a row already placed goes
+/// inside it and takes its lane, and every other decision stands alone in its own lane. Nothing is re-sorted.
+fn queue_rows(q: &DecisionQueueDto) -> Vec<(PageLane, QueueRow<'_>)> {
+    let mut rows: Vec<(PageLane, QueueRow<'_>)> = Vec::new();
+    let mut by_key: HashMap<&Key, usize> = HashMap::new();
+    let mut discoveries = q.discoveries.iter().peekable();
+    for i in 0..=q.entries.len() {
+        let last = i == q.entries.len();
+        while let Some(d) = discoveries.next_if(|d| last || d.at as usize <= i) {
+            by_key.insert(&d.key, rows.len());
+            rows.push((
+                PageLane::of(d.lane, d.needed_in_reason.as_ref()),
+                QueueRow::Discovery {
+                    row: d,
+                    nested: Vec::new(),
+                },
+            ));
+        }
+        let Some(e) = q.entries.get(i) else { break };
+        if let Some(&at) = e.under.as_ref().and_then(|k| by_key.get(k))
+            && let (_, QueueRow::Discovery { nested, .. }) = &mut rows[at]
+        {
+            nested.push(e);
+        } else {
+            rows.push((PageLane::of_entry(e), QueueRow::Decision(e)));
+        }
+    }
+    rows
+}
+
+/// What a discovery row holds, as the web's `holdsLabel` in lower case: "holds N stories", then " · M under way" when
+/// some are, or "M under way" alone when it holds none.
+fn holds_label(held: usize, under_way: usize) -> String {
+    let away = format!("{under_way} under way");
+    if held == 0 {
+        return away;
+    }
+    let stories = if held == 1 { "story" } else { "stories" };
+    if under_way == 0 {
+        format!("holds {held} {stories}")
+    } else {
+        format!("holds {held} {stories} · {away}")
+    }
+}
+
+/// A queue row's reason, as the web's `reasonLine` with ISO dates (planning.md, "What a row says"). A Now
+/// `decision_due` gives the date of the decision it names: a standalone decision's own ("Now · due …", or "Now" when it
+/// has none), or for a discovery row one nested under it ("Now · decision #N due …"). `held` reads the row's own lists.
+fn queue_reason(r: &NeededInReason, row: &QueueRow) -> String {
+    let (held, under_way) = match row {
+        QueueRow::Decision(e) => (e.blocks.len(), e.under_way.len()),
+        QueueRow::Discovery { row, .. } => (row.blocks.len(), row.under_way.len()),
+    };
+    match r {
+        NeededInReason::Goal { outcome, .. } => format!("for goal: {}", line(outcome)),
+        NeededInReason::Discovery { key, .. } => format!("{key} is in discovery"),
+        NeededInReason::Promise {
+            key, on, overdue, ..
+        } => format!(
+            "promised by {on}{}: {key}",
+            if *overdue { ", overdue" } else { "" }
+        ),
+        NeededInReason::Urgent { key, .. } => format!("Now · urgent via {key}"),
+        NeededInReason::TargetMonth { month } => format!("Now · target {}", line(month)),
+        NeededInReason::DecisionDue { id } => match row {
+            QueueRow::Decision(e) => match e.decision.due {
+                Some(due) => format!("Now · due {due}"),
+                None => "Now".into(),
+            },
+            QueueRow::Discovery { nested, .. } => match nested
+                .iter()
+                .find(|e| e.decision.id == *id)
+                .and_then(|e| e.decision.due)
+            {
+                Some(due) => format!("Now · decision #{id} due {due}"),
+                None => format!("Now · decision #{id}"),
+            },
+        },
+        NeededInReason::Held if held > 0 => format!("Now · holds {held}"),
+        NeededInReason::Held => format!("Now · holds none, {under_way} under way"),
+        NeededInReason::Unknown => "needed (reason not shown)".into(),
+    }
+}
+
+/// A top-level row's line: a standalone decision's row, what it blocks and its reason; or a discovery row's item,
+/// "in discovery", its initiative when that is in discovery too, what it holds and its reason.
+fn queue_row_line(row: &QueueRow) -> String {
+    let (mut out, reason) = match row {
+        QueueRow::Decision(e) => (
+            format!("{} blocks: {}", decision(&e.decision), e.blocks.len()),
+            e.needed_in_reason.as_ref(),
+        ),
+        QueueRow::Discovery { row: d, .. } => {
+            let mut out = format!(
+                "{} \"{}\" in discovery",
+                mark(Level::of_item(d.level), &d.key),
+                line(&d.title)
+            );
+            if let Some(also) = &d.also {
+                let _ = write!(out, " (also {also})");
+            }
+            let _ = write!(out, " · {}", holds_label(d.blocks.len(), d.under_way.len()));
+            (out, d.needed_in_reason.as_ref())
+        }
+    };
+    if let Some(r) = reason {
+        let _ = write!(out, " · {}", queue_reason(r, row));
+    }
+    out
+}
+
+/// The readiness queue as the web's page lays it out: the summary line, then each lane that holds a row under the
+/// web's heading, in its order, rows in the server's order (`queue_rows`). A discovery row is followed by the decisions
+/// nested under it, indented, without a reason of their own: the row says why.
 pub fn queue(q: &DecisionQueueDto) -> String {
     let s = &q.summary;
     let mut out = format!(
         "open: {} · blocking: {} ({} stories) · overdue: {}",
         s.open, s.blocking, s.blocked_stories, s.overdue
     );
-    for e in &q.entries {
-        let _ = write!(
-            out,
-            "\n[{}] {} blocks: {}",
-            match e.group {
-                QueueGroup::Blocking => "blocking",
-                QueueGroup::Open => "open",
-                QueueGroup::Satisfied => "satisfied",
-                QueueGroup::Closed => "closed",
-            },
-            decision(&e.decision),
-            e.blocks.len()
-        );
+    let rows = queue_rows(q);
+    for lane in PageLane::ORDER {
+        let mut heading = Some(lane.label());
+        for (_, row) in rows.iter().filter(|(l, _)| *l == lane) {
+            if let Some(h) = heading.take() {
+                let _ = write!(out, "\n\n{h}");
+            }
+            let _ = write!(out, "\n  {}", queue_row_line(row));
+            if let QueueRow::Discovery { nested, .. } = row {
+                for e in nested {
+                    let _ = write!(
+                        out,
+                        "\n    {} blocks: {}",
+                        decision(&e.decision),
+                        e.blocks.len()
+                    );
+                }
+            }
+        }
     }
     out
 }
@@ -2515,7 +2710,516 @@ mod tests {
         }
     }
 
-    /// The decision queue: each entry is its decision's row, whose fields cannot break it.
+    /// A minimal decision on `on`: only its id, item and due date vary.
+    fn qd(id: i64, on: &str, on_type: ItemType, due: Option<&str>) -> RequiredDecisionDto {
+        RequiredDecisionDto {
+            id,
+            on: on.parse().unwrap(),
+            on_type,
+            title: format!("Decision {id}"),
+            decider: "dan@example.com".into(),
+            due: due.map(|d| d.parse().unwrap()),
+            reversibility: None,
+            record: None,
+            pr_url: None,
+            check: CheckResult::Unchecked,
+            checked_at: None,
+            closed: None,
+            created_at: now(),
+            version: 1,
+        }
+    }
+
+    /// The queue entry of `d` in `lane`, holding `blocks` todo stories, nested under `under` when given.
+    fn qe(
+        d: RequiredDecisionDto,
+        lane: QueueLane,
+        reason: Option<NeededInReason>,
+        under: Option<&str>,
+        blocks: usize,
+    ) -> DecisionQueueEntryDto {
+        let id = d.id;
+        DecisionQueueEntryDto {
+            decision: d,
+            group: match lane {
+                QueueLane::Satisfied => QueueGroup::Satisfied,
+                QueueLane::Closed => QueueGroup::Closed,
+                _ if blocks > 0 => QueueGroup::Blocking,
+                _ => QueueGroup::Open,
+            },
+            lane,
+            needed_in: NeededIn::None,
+            needed_in_reason: reason,
+            next_step: None,
+            blocks: (0..blocks)
+                .map(|i| affected(&format!("ABC-{}", id * 10 + i as i64), "Held"))
+                .collect(),
+            under_way: vec![],
+            under: under.map(|k| k.parse().unwrap()),
+        }
+    }
+
+    /// A discovery row before `entries[at]`, holding `held` todo and `under_way` started stories; titled "Discovery".
+    fn qrow(
+        key: &str,
+        level: ItemType,
+        lane: QueueLane,
+        reason: Option<NeededInReason>,
+        (held, under_way): (usize, usize),
+        at: u32,
+    ) -> DiscoveryEntryDto {
+        DiscoveryEntryDto {
+            key: key.parse().unwrap(),
+            level,
+            title: "Discovery".into(),
+            also: None,
+            lane,
+            needed_in_reason: reason,
+            blocks: (0..held)
+                .map(|i| affected(&format!("ABC-{}", 700 + i), "Held"))
+                .collect(),
+            under_way: (0..under_way)
+                .map(|i| affected(&format!("ABC-{}", 800 + i), "Started"))
+                .collect(),
+            at,
+        }
+    }
+
+    fn for_goal(goal_id: i64, outcome: &str) -> Option<NeededInReason> {
+        Some(NeededInReason::Goal {
+            goal_id,
+            outcome: outcome.into(),
+        })
+    }
+
+    /// Every lane, every reason and every placement rule of the readiness queue, in one answer (indices in comments).
+    fn lanes_queue() -> DecisionQueueDto {
+        let story = ItemType::Story;
+        let promise = |key: &str, level: ItemType, on: &str, overdue: bool| {
+            Some(NeededInReason::Promise {
+                key: key.parse().unwrap(),
+                level,
+                on: on.parse().unwrap(),
+                overdue,
+            })
+        };
+        DecisionQueueDto {
+            entries: vec![
+                // 0: nested under ABC-10; its own reason must not print
+                qe(
+                    qd(20, "ABC-10", ItemType::Epic, None),
+                    QueueLane::ThisSprint,
+                    for_goal(3, "Ship tiers"),
+                    Some("ABC-10"),
+                    2,
+                ),
+                // 1: an older server's review lane, before a sprint entry: prints under Open
+                qe(
+                    qd(21, "ABC-30", story, None),
+                    QueueLane::Review,
+                    None,
+                    None,
+                    0,
+                ),
+                // 2-5: standalone in this sprint, one reason each
+                qe(
+                    qd(22, "ABC-31", story, None),
+                    QueueLane::ThisSprint,
+                    promise("ABC-31", ItemType::Story, "2026-12-02", false),
+                    None,
+                    1,
+                ),
+                qe(
+                    qd(23, "ABC-32", story, None),
+                    QueueLane::ThisSprint,
+                    promise("ABC-5", ItemType::Epic, "2026-11-20", true),
+                    None,
+                    1,
+                ),
+                qe(
+                    qd(24, "ABC-33", story, None),
+                    QueueLane::ThisSprint,
+                    Some(NeededInReason::Discovery {
+                        key: "ABC-2".parse().unwrap(),
+                        level: ItemType::Initiative,
+                    }),
+                    None,
+                    1,
+                ),
+                qe(
+                    qd(25, "ABC-34", story, None),
+                    QueueLane::ThisSprint,
+                    Some(NeededInReason::Unknown),
+                    None,
+                    1,
+                ),
+                // 6: `under` names a row the answer lacks: standalone
+                qe(
+                    qd(26, "ABC-40", ItemType::Epic, None),
+                    QueueLane::Beyond,
+                    Some(NeededInReason::Unknown),
+                    Some("ABC-40"),
+                    1,
+                ),
+                // 7: nested under the Now row ABC-6, `beyond` with no reason of its own
+                qe(
+                    qd(27, "ABC-6", ItemType::Initiative, Some("2026-12-01")),
+                    QueueLane::Beyond,
+                    None,
+                    Some("ABC-6"),
+                    1,
+                ),
+                // 8-11: standalone Now reasons
+                qe(
+                    qd(28, "ABC-50", story, None),
+                    QueueLane::Beyond,
+                    Some(NeededInReason::Urgent {
+                        key: "ABC-50".parse().unwrap(),
+                        level: story,
+                    }),
+                    None,
+                    1,
+                ),
+                qe(
+                    qd(29, "ABC-51", story, Some("2026-12-03")),
+                    QueueLane::Beyond,
+                    Some(NeededInReason::DecisionDue { id: 29 }),
+                    None,
+                    1,
+                ),
+                qe(
+                    qd(30, "ABC-52", story, None),
+                    QueueLane::Beyond,
+                    Some(NeededInReason::DecisionDue { id: 30 }),
+                    None,
+                    1,
+                ),
+                qe(
+                    qd(31, "ABC-53", story, None),
+                    QueueLane::Beyond,
+                    Some(NeededInReason::TargetMonth {
+                        month: "2026-12".into(),
+                    }),
+                    None,
+                    1,
+                ),
+                // 12: standalone `beyond` without a reason: Later
+                qe(
+                    qd(32, "ABC-60", story, None),
+                    QueueLane::Beyond,
+                    None,
+                    None,
+                    1,
+                ),
+                // 13-15: Open, Accepted, Closed
+                qe(
+                    qd(33, "ABC-61", story, None),
+                    QueueLane::Open,
+                    None,
+                    None,
+                    0,
+                ),
+                qe(
+                    qd(34, "ABC-62", story, None),
+                    QueueLane::Satisfied,
+                    None,
+                    None,
+                    0,
+                ),
+                qe(
+                    qd(35, "ABC-63", story, None),
+                    QueueLane::Closed,
+                    None,
+                    None,
+                    0,
+                ),
+            ],
+            discoveries: vec![
+                DiscoveryEntryDto {
+                    title: "Tiers".into(),
+                    also: Some("ABC-1".parse().unwrap()),
+                    ..qrow(
+                        "ABC-10",
+                        ItemType::Epic,
+                        QueueLane::ThisSprint,
+                        for_goal(3, "Ship tiers"),
+                        (2, 1),
+                        0,
+                    )
+                },
+                DiscoveryEntryDto {
+                    title: "Leave the old host".into(),
+                    ..qrow(
+                        "ABC-6",
+                        ItemType::Initiative,
+                        QueueLane::Beyond,
+                        Some(NeededInReason::DecisionDue { id: 27 }),
+                        (0, 2),
+                        7,
+                    )
+                },
+                // two rows sharing an `at`, kept in order
+                DiscoveryEntryDto {
+                    title: "Scraper".into(),
+                    ..qrow(
+                        "ABC-7",
+                        ItemType::Epic,
+                        QueueLane::Beyond,
+                        Some(NeededInReason::Held),
+                        (3, 0),
+                        12,
+                    )
+                },
+                DiscoveryEntryDto {
+                    title: "Search".into(),
+                    ..qrow(
+                        "ABC-8",
+                        ItemType::Epic,
+                        QueueLane::Beyond,
+                        Some(NeededInReason::Held),
+                        (0, 1),
+                        12,
+                    )
+                },
+                // after the last entry, alone in its lane
+                DiscoveryEntryDto {
+                    title: "Exports".into(),
+                    ..qrow(
+                        "ABC-9",
+                        ItemType::Epic,
+                        QueueLane::NextSprint,
+                        for_goal(4, "Exports ship"),
+                        (1, 0),
+                        16,
+                    )
+                },
+            ],
+            summary: DecisionQueueSummaryDto {
+                open: 9,
+                blocking: 7,
+                blocked_stories: 8,
+                overdue: 1,
+                ..Default::default()
+            },
+        }
+    }
+
+    /// Each top-level row with its page lane, in placement order: a decision as `#id`, a row as its key and nested ids.
+    fn shape(q: &DecisionQueueDto) -> Vec<(PageLane, String)> {
+        queue_rows(q)
+            .into_iter()
+            .map(|(lane, r)| {
+                let text = match r {
+                    QueueRow::Decision(e) => format!("#{}", e.decision.id),
+                    QueueRow::Discovery { row, nested } => format!(
+                        "{} {:?}",
+                        row.key,
+                        nested.iter().map(|e| e.decision.id).collect::<Vec<_>>()
+                    ),
+                };
+                (lane, text)
+            })
+            .collect()
+    }
+
+    /// Rows are rebuilt as the web's `queueRows`: a row goes before `entries[at]` (rows sharing an `at` in order, one at
+    /// `entries.len()` after the last), a decision whose `under` names a placed row goes inside it, one whose `under`
+    /// names no row stands alone, `beyond` splits into Now and Later by its reason, and `review` reads as Open.
+    #[test]
+    fn queue_rows_place_discovery_rows_and_nest_their_decisions() {
+        use PageLane::*;
+        let s = |l: PageLane, t: &str| (l, t.to_string());
+        assert_eq!(
+            shape(&lanes_queue()),
+            vec![
+                s(ThisSprint, "ABC-10 [20]"),
+                s(Open, "#21"),
+                s(ThisSprint, "#22"),
+                s(ThisSprint, "#23"),
+                s(ThisSprint, "#24"),
+                s(ThisSprint, "#25"),
+                s(Now, "#26"),
+                s(Now, "ABC-6 [27]"),
+                s(Now, "#28"),
+                s(Now, "#29"),
+                s(Now, "#30"),
+                s(Now, "#31"),
+                s(Now, "ABC-7 []"),
+                s(Now, "ABC-8 []"),
+                s(Later, "#32"),
+                s(Open, "#33"),
+                s(Accepted, "#34"),
+                s(Closed, "#35"),
+                s(NextSprint, "ABC-9 []"),
+            ]
+        );
+        // A queue with no decisions: every row sits at `entries.len()` and still prints.
+        let rows_only = DecisionQueueDto {
+            entries: vec![],
+            discoveries: vec![
+                qrow(
+                    "ABC-7",
+                    ItemType::Epic,
+                    QueueLane::Beyond,
+                    Some(NeededInReason::Held),
+                    (1, 0),
+                    0,
+                ),
+                qrow(
+                    "ABC-9",
+                    ItemType::Epic,
+                    QueueLane::ThisSprint,
+                    for_goal(4, "Exports ship"),
+                    (1, 0),
+                    0,
+                ),
+            ],
+            summary: DecisionQueueSummaryDto::default(),
+        };
+        assert_eq!(
+            shape(&rows_only),
+            vec![s(Now, "ABC-7 []"), s(ThisSprint, "ABC-9 []")]
+        );
+    }
+
+    /// The queue prints as the web's page: the summary, then each lane that holds a row under the web's heading, in
+    /// `LANE_ORDER`, rows in the server's order. A discovery row says what it holds and why; its decisions follow it,
+    /// indented, with no reason of their own. Reasons read as planning.md's "What a row says", dates in ISO form.
+    #[test]
+    fn the_queue_prints_in_lanes_with_discovery_rows_and_their_reasons() {
+        let q = lanes_queue();
+        let d = |n: usize| decision(&q.entries[n].decision);
+        let want = [
+            "open: 9 · blocking: 7 (8 stories) · overdue: 1".to_string(),
+            String::new(),
+            "Needed this sprint".into(),
+            "  ■ ABC-10 \"Tiers\" in discovery (also ABC-1) · holds 2 stories · 1 under way · for goal: Ship tiers".into(),
+            format!("    {} blocks: 2", d(0)),
+            format!("  {} blocks: 1 · promised by 2026-12-02: ABC-31", d(2)),
+            format!("  {} blocks: 1 · promised by 2026-11-20, overdue: ABC-5", d(3)),
+            format!("  {} blocks: 1 · ABC-2 is in discovery", d(4)),
+            format!("  {} blocks: 1 · needed (reason not shown)", d(5)),
+            String::new(),
+            "Needed next sprint".into(),
+            "  ■ ABC-9 \"Exports\" in discovery · holds 1 story · for goal: Exports ship".into(),
+            String::new(),
+            "Now, no goal yet".into(),
+            format!("  {} blocks: 1 · needed (reason not shown)", d(6)),
+            "  ◆ ABC-6 \"Leave the old host\" in discovery · 2 under way · Now · decision #27 due 2026-12-01".into(),
+            format!("    {} blocks: 1", d(7)),
+            format!("  {} blocks: 1 · Now · urgent via ABC-50", d(8)),
+            format!("  {} blocks: 1 · Now · due 2026-12-03", d(9)),
+            format!("  {} blocks: 1 · Now", d(10)),
+            format!("  {} blocks: 1 · Now · target 2026-12", d(11)),
+            "  ■ ABC-7 \"Scraper\" in discovery · holds 3 stories · Now · holds 3".into(),
+            "  ■ ABC-8 \"Search\" in discovery · 1 under way · Now · holds none, 1 under way".into(),
+            String::new(),
+            "Later".into(),
+            format!("  {} blocks: 1", d(12)),
+            String::new(),
+            "Open, not blocking yet".into(),
+            format!("  {} blocks: 0", d(1)),
+            format!("  {} blocks: 0", d(13)),
+            String::new(),
+            "Accepted".into(),
+            format!("  {} blocks: 0", d(14)),
+            String::new(),
+            "Closed".into(),
+            format!("  {} blocks: 0", d(15)),
+        ];
+        assert_eq!(queue(&q), want.join("\n"));
+    }
+
+    /// A discovery row's `decision_due` names the nested decision it reads the date from, whatever order they sit in:
+    /// both children print in the server's order, and the reason uses #27's date, not #28's.
+    #[test]
+    fn a_discovery_rows_decision_due_reads_the_named_nested_decisions_date() {
+        let q = DecisionQueueDto {
+            entries: vec![
+                qe(
+                    qd(28, "ABC-6", ItemType::Initiative, Some("2026-12-09")),
+                    QueueLane::Beyond,
+                    None,
+                    Some("ABC-6"),
+                    1,
+                ),
+                qe(
+                    qd(27, "ABC-6", ItemType::Initiative, Some("2026-12-01")),
+                    QueueLane::Beyond,
+                    None,
+                    Some("ABC-6"),
+                    1,
+                ),
+            ],
+            discoveries: vec![qrow(
+                "ABC-6",
+                ItemType::Initiative,
+                QueueLane::Beyond,
+                Some(NeededInReason::DecisionDue { id: 27 }),
+                (0, 2),
+                0,
+            )],
+            summary: DecisionQueueSummaryDto::default(),
+        };
+        let d = |n: usize| decision(&q.entries[n].decision);
+        let want = [
+            "open: 0 · blocking: 0 (0 stories) · overdue: 0".to_string(),
+            String::new(),
+            "Now, no goal yet".into(),
+            "  ◆ ABC-6 \"Discovery\" in discovery · 2 under way · Now · decision #27 due 2026-12-01".into(),
+            format!("    {} blocks: 1", d(0)),
+            format!("    {} blocks: 1", d(1)),
+        ];
+        assert_eq!(queue(&q), want.join("\n"));
+    }
+
+    /// An older server sends no lane, which reads as `open`: a closed or satisfied decision files by its group, a
+    /// blocking one stays where its lane puts it.
+    #[test]
+    fn a_pre_lane_entry_files_by_its_group() {
+        let mut q = lanes_queue();
+        for n in [14, 15] {
+            q.entries[n].lane = QueueLane::Open; // what a missing `lane` deserialises as
+        }
+        q.entries[2].lane = QueueLane::Open;
+        let shape = shape(&q);
+        let lane = |t: &str| shape.iter().find(|(_, s)| s == t).unwrap().0;
+        assert_eq!(lane("#34"), PageLane::Accepted);
+        assert_eq!(lane("#35"), PageLane::Closed);
+        assert_eq!(lane("#22"), PageLane::Open);
+    }
+
+    /// A Now row's nested decision is `beyond` without a reason; it prints under its row, so with no standalone Later
+    /// decision there is no Later heading at all.
+    #[test]
+    fn a_nested_decision_without_a_reason_stays_in_its_rows_lane() {
+        let mut q = lanes_queue();
+        q.entries[12].lane = QueueLane::Open; // the only standalone Later decision
+        let text = queue(&q);
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(!lines.contains(&"Later"), "{text}");
+        let row = lines
+            .iter()
+            .position(|l| l.starts_with("  ◆ ABC-6 "))
+            .unwrap();
+        assert_eq!(
+            lines[row + 1],
+            format!("    {} blocks: 1", decision(&q.entries[7].decision)),
+            "{text}"
+        );
+    }
+
+    /// An empty queue is the summary line alone: an empty lane prints nothing, not even its heading.
+    #[test]
+    fn an_empty_queue_is_its_summary_alone() {
+        assert_eq!(
+            queue(&DecisionQueueDto::default()),
+            "open: 0 · blocking: 0 (0 stories) · overdue: 0"
+        );
+    }
+
+    /// The decision queue: each entry is its decision's row, a discovery row its item's line, and no stored text (a
+    /// title, a goal's outcome) can break either; a nested decision's own reason is not printed.
     #[test]
     fn a_queue_entrys_decision_stays_on_its_row() {
         // Through JSON: the entry's lane, window, next step and nesting take their defaults, as from an older server.
@@ -2542,8 +3246,24 @@ mod tests {
             under_way: vec![affected("ABC-5", "Payments")],
             under: Some("ABC-3".parse().unwrap()),
         };
+        let standalone = DecisionQueueEntryDto {
+            decision: full_decision(checks()[0].0.clone(), Some(ClosureKind::Decided)),
+            needed_in_reason: Some(NeededInReason::Goal {
+                goal_id: 13,
+                outcome: "Checkout ships".into(),
+            }),
+            under: None,
+            ..full.clone()
+        };
+        let month = DecisionQueueEntryDto {
+            lane: QueueLane::Beyond,
+            needed_in_reason: Some(NeededInReason::TargetMonth {
+                month: "2026-12\nLater".into(),
+            }),
+            ..standalone.clone()
+        };
         let q = DecisionQueueDto {
-            entries: vec![older, full],
+            entries: vec![older, full, standalone, month],
             discoveries: vec![DiscoveryEntryDto {
                 key: "ABC-3".parse().unwrap(),
                 level: ItemType::Initiative,
@@ -2575,9 +3295,18 @@ mod tests {
                 "/entries/0/under_way",
                 "an older server sends no work under way",
             )
-            .absent("/entries/0/under", "an older server sends no nesting");
+            .absent("/entries/0/under", "an older server sends no nesting")
+            .absent(
+                "/entries/2/under",
+                "a standalone decision sits under no row",
+            )
+            .absent(
+                "/entries/3/under",
+                "a standalone decision sits under no row",
+            );
+        let shown = assert_one_line(&q, &paths, queue);
         assert_shown(
-            &assert_one_line(&q, &paths, queue),
+            &shown,
             &[
                 "/entries/0/decision/title",
                 "/entries/0/decision/decider",
@@ -2586,7 +3315,21 @@ mod tests {
                 "/entries/1/decision/title",
                 "/entries/1/decision/check/superseded_by",
                 "/entries/1/decision/closed/reason",
+                "/entries/2/decision/title",
+                "/entries/2/needed_in_reason/outcome",
+                "/entries/3/decision/title",
+                "/entries/3/decision/closed/reason",
+                "/entries/3/needed_in_reason/month",
+                "/discoveries/0/title",
+                "/discoveries/0/needed_in_reason/outcome",
             ],
+        );
+        // `entries[1]` is nested under `discoveries[0]`: its own reason is never printed, its row's is.
+        assert!(
+            !shown
+                .iter()
+                .any(|p| p == "/entries/1/needed_in_reason/outcome"),
+            "a nested decision printed its own reason: {shown:?}"
         );
     }
 

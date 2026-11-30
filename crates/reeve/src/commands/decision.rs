@@ -62,7 +62,7 @@ pub enum Decision {
         /// Only decisions you are the decider of (resolved with GET /me).
         #[arg(long)]
         mine: bool,
-        /// The decision queue: grouped and in the server's order, with the stories each decision blocks.
+        /// The readiness queue in lanes, as the web's Readiness page shows it: discovery rows with the decisions nested under them, in the server's order.
         #[arg(long, conflicts_with = "mine")]
         queue: bool,
     },

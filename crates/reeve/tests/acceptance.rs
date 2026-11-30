@@ -2136,6 +2136,146 @@ async fn link_add_names_only_the_items_it_linked_after_a_prefix_change() {
     );
 }
 
+/// `decision ls --queue` against a real server prints the readiness queue in lanes: an epic without its discovery mark,
+/// under an unmarked initiative in the first horizon bucket, holding one todo story, is a discovery row in "Now, no goal
+/// yet" ranked by what it holds, and the decision on the epic sits under it with no reason of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn decision_ls_queue_prints_a_discovery_row_with_its_decision_nested() {
+    let pg = reeve_testdb::database(&reeve_server::composed_migrator()).await;
+    let pool = pg.pool.clone();
+    let config: reeve_server::ServerConfig = toml::from_str(&format!(
+        "database_url = \"{}\"\nkey_prefix = \"QUE\"\nallowed_domains = [\"example.com\"]\nadmins = [\"dan@example.com\"]\n",
+        pg.url
+    ))
+    .unwrap();
+    let identity = config.identity();
+    let activity = reeve_activity::make_activity_store(pool.clone());
+    let ident_log: std::sync::Arc<dyn reeve_identity::IdentityActivity> = activity.clone();
+    let token = reeve_identity::issue_token(
+        &pool,
+        &*reeve_identity::make_token_store(pool.clone()),
+        &*ident_log,
+        &reeve_identity::AccessPolicy::floor_only(&identity),
+        "test",
+        reeve_protocol::Via::Interactive,
+        "dan@example.com",
+        reeve_protocol::TokenKind::Interactive,
+        "t",
+        None,
+        chrono::Utc::now(),
+    )
+    .await
+    .unwrap()
+    .secret;
+    let state = reeve_server::build_state(config, pool.clone())
+        .await
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        axum::serve(listener, reeve_server::app(state))
+            .await
+            .unwrap();
+    });
+    let cfg_dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| -> String {
+        let out = reeve_cmd()
+            .env("REEVE_URL", &base)
+            .env("REEVE_CONFIG_DIR", cfg_dir.path())
+            .env("REEVE_TOKEN", &token)
+            .env_remove("REEVE_ASCII")
+            .timeout(std::time::Duration::from_secs(60))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let value = |args: &[&str]| -> serde_json::Value {
+        let v: serde_json::Value =
+            serde_json::from_str(&run(&[&["--json"], args].concat())).unwrap();
+        v["value"].clone()
+    };
+    let ini = value(&[
+        "initiative",
+        "create",
+        "--idempotency-key",
+        "i",
+        "--title",
+        "Orion",
+        "--horizon",
+        "Now",
+    ])["key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let epic = value(&[
+        "epic",
+        "create",
+        "--idempotency-key",
+        "e",
+        "--title",
+        "Orion v2",
+        "--initiative",
+        &ini,
+    ])["key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    value(&[
+        "story",
+        "create",
+        "--idempotency-key",
+        "s",
+        "--title",
+        "Booking flow",
+        "--epic",
+        &epic,
+        "--criterion",
+        "booking confirms in under 5s",
+    ]);
+    let id = value(&[
+        "decision",
+        "require",
+        "--idempotency-key",
+        "d",
+        "--on",
+        &epic,
+        "--title",
+        "Pick the queue",
+        "--decider",
+        "dan@example.com",
+    ])["id"]
+        .as_i64()
+        .unwrap();
+
+    let text = run(&["decision", "ls", "--queue"]);
+    let lines: Vec<&str> = text.lines().collect();
+    let row = format!(
+        "  ■ {epic} \"Orion v2\" in discovery (also {ini}) · holds 1 story · Now · holds 1"
+    );
+    assert_eq!(
+        &lines[..4],
+        &[
+            "open: 1 · blocking: 1 (1 stories) · overdue: 0",
+            "",
+            "Now, no goal yet",
+            row.as_str()
+        ],
+        "{text}"
+    );
+    assert!(
+        lines[4].starts_with(&format!("    #{id} on ■ {epic} \"Pick the queue\" ")),
+        "{text}"
+    );
+    assert!(lines[4].ends_with(" blocks: 1"), "{text}");
+    assert_eq!(lines.len(), 5, "{text}");
+}
+
 /// Brief templates end to end through the real binary against a real server: an admin loads templates from a file
 /// and from stdin and marks a default; a new initiative starts from the default, from a named template, from
 /// nothing or from the caller's own brief; a member reads and is refused a write; editing and removing a template

@@ -3178,14 +3178,17 @@ fn queue_body_with_lanes() -> serde_json::Value {
     b["discoveries"] = serde_json::json!([{"key":"TST-5","level":"epic","title":"Five","also":"TST-4","lane":"beyond",
         "needed_in_reason":{"kind":"held"},"blocks":[],"under_way":[{"key":"TST-6","title":"Six","kind":"story",
         "delivery":"in_progress","owner":null,"urgent":false,"needed_in":"beyond"}],"at":0}]);
+    // a server with lanes sends the closed decision in the closed lane
+    b["entries"][1]["lane"] = serde_json::json!("closed");
     b["summary"]["review"] = serde_json::json!(1);
     b["summary"]["this_sprint"] = serde_json::json!(2);
     b["summary"]["next_sprint"] = serde_json::json!(3);
     b
 }
 
-/// A server that sends the new queue fields reads as before (the CLI prints the same lines), in text and as served in
-/// JSON; the old-response fixture above proves the other direction.
+/// A server that sends the lanes and discovery rows: as text the queue prints in lanes, the row with its decision nested
+/// under it and no reason of its own, and with `--ascii` the glyphs fall back; as served in JSON every new field survives
+/// the round trip.
 #[test]
 fn decision_ls_queue_reads_a_queue_with_lanes() {
     let (url, server) = serve(vec![(
@@ -3207,9 +3210,46 @@ fn decision_ls_queue_reads_a_queue_with_lanes() {
         lines[0], "open: 3 · blocking: 1 (2 stories) · overdue: 4",
         "{text}"
     );
-    assert!(lines[1].starts_with("[blocking] #7 "), "{text}");
-    assert!(lines[1].ends_with("blocks: 2"), "{text}");
-    assert!(lines[2].starts_with("[closed] #8 "), "{text}");
+    assert_eq!(
+        &lines[1..4],
+        &[
+            "",
+            "Now, no goal yet",
+            "  ■ TST-5 \"Five\" in discovery (also TST-4) · 1 under way · Now · holds none, 1 under way",
+        ],
+        "{text}"
+    );
+    assert!(
+        lines[4].starts_with("    #7 on ● TST-1 \"Pick\" "),
+        "{text}"
+    );
+    assert!(lines[4].ends_with(" blocks: 2"), "{text}");
+    assert_eq!(&lines[5..7], &["", "Closed"], "{text}");
+    assert!(
+        lines[7].starts_with("  #8 on ● TST-1 ") && lines[7].ends_with(" blocks: 0"),
+        "{text}"
+    );
+    assert_eq!(lines.len(), 8, "{text}");
+    assert!(
+        !text.contains("Ship it"),
+        "the nested decision's own reason is not printed: {text}"
+    );
+
+    // --ascii: the row's and the decision's glyphs fall back
+    let (url, server) = serve(vec![(
+        "GET /api/v1/decisions/queue",
+        200,
+        ok(queue_body_with_lanes()),
+    )]);
+    let out = reeve_at(&url, &["--ascii", "decision", "ls", "--queue"]);
+    server.join().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(
+        lines[3].starts_with("  [E] TST-5 \"Five\" in discovery"),
+        "{text}"
+    );
+    assert!(lines[4].starts_with("    #7 on [S] TST-1 "), "{text}");
 
     // as served in JSON, every new field survives the round trip and the unknown one is dropped
     let (url, server) = serve(vec![(
@@ -3225,13 +3265,16 @@ fn decision_ls_queue_reads_a_queue_with_lanes() {
         .as_object_mut()
         .unwrap()
         .remove("added_later");
-    // the closed entry carries no new field in the body, so it comes back at the defaults
+    // the closed entry carries no field but its lane in the body, so it comes back at the other defaults
     want["value"]["entries"][1] = queue_body_defaulted()["entries"][1].clone();
+    want["value"]["entries"][1]["lane"] = serde_json::json!("closed");
     assert_eq!(got, want);
 }
 
 /// `ls --queue` reads `/decisions/queue` with the same scope query and, with `--json`, prints the envelope as served;
-/// as text the first line is the summary and each entry shows its group and block count. `--mine` conflicts.
+/// as text an older server's answer (no lanes) files each entry by its group: the blocking one under "Open, not
+/// blocking yet", the closed one under "Closed".
+/// `--mine` conflicts.
 #[test]
 fn decision_ls_queue_reads_the_queue() {
     let (url, server) = serve(vec![(
@@ -3266,10 +3309,17 @@ fn decision_ls_queue_reads_the_queue() {
         lines[0], "open: 3 · blocking: 1 (2 stories) · overdue: 4",
         "{text}"
     );
-    assert!(lines[1].starts_with("[blocking] #7 "), "{text}");
-    assert!(lines[1].ends_with("blocks: 2"), "{text}");
-    assert!(lines[2].starts_with("[closed] #8 "), "{text}");
-    assert!(lines[2].ends_with("blocks: 0"), "{text}");
+    assert_eq!(&lines[1..3], &["", "Open, not blocking yet"], "{text}");
+    assert!(
+        lines[3].starts_with("  #7 ") && lines[3].ends_with(" blocks: 2"),
+        "{text}"
+    );
+    assert_eq!(&lines[4..6], &["", "Closed"], "{text}");
+    assert!(
+        lines[6].starts_with("  #8 ") && lines[6].ends_with(" blocks: 0"),
+        "{text}"
+    );
+    assert_eq!(lines.len(), 7, "{text}");
 
     let (url, server) = serve(vec![("GET /api/v1/decisions/queue", 200, ok(queue_body()))]);
     reeve_at(&url, &["decision", "ls", "--queue"]);
