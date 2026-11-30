@@ -3184,8 +3184,9 @@ fn queue_body_with_lanes() -> serde_json::Value {
     b
 }
 
-/// A server that sends the new queue fields reads as before (the CLI prints the same lines), in text and as served in
-/// JSON; the old-response fixture above proves the other direction.
+/// A server that sends the lanes and discovery rows: as text the queue prints in lanes, the row with its decision nested
+/// under it and no reason of its own, and with `--ascii` the glyphs fall back; as served in JSON every new field survives
+/// the round trip.
 #[test]
 fn decision_ls_queue_reads_a_queue_with_lanes() {
     let (url, server) = serve(vec![(
@@ -3207,9 +3208,46 @@ fn decision_ls_queue_reads_a_queue_with_lanes() {
         lines[0], "open: 3 · blocking: 1 (2 stories) · overdue: 4",
         "{text}"
     );
-    assert!(lines[1].starts_with("[blocking] #7 "), "{text}");
-    assert!(lines[1].ends_with("blocks: 2"), "{text}");
-    assert!(lines[2].starts_with("[closed] #8 "), "{text}");
+    assert_eq!(
+        &lines[1..4],
+        &[
+            "",
+            "Now, no goal yet",
+            "  ■ TST-5 \"Five\" in discovery (also TST-4) · 1 under way · Now · holds none, 1 under way",
+        ],
+        "{text}"
+    );
+    assert!(
+        lines[4].starts_with("    #7 on ● TST-1 \"Pick\" "),
+        "{text}"
+    );
+    assert!(lines[4].ends_with(" blocks: 2"), "{text}");
+    assert_eq!(&lines[5..7], &["", "Open, not blocking yet"], "{text}");
+    assert!(
+        lines[7].starts_with("  #8 on ● TST-1 ") && lines[7].ends_with(" blocks: 0"),
+        "{text}"
+    );
+    assert_eq!(lines.len(), 8, "{text}");
+    assert!(
+        !text.contains("Ship it"),
+        "the nested decision's own reason is not printed: {text}"
+    );
+
+    // --ascii: the row's and the decision's glyphs fall back
+    let (url, server) = serve(vec![(
+        "GET /api/v1/decisions/queue",
+        200,
+        ok(queue_body_with_lanes()),
+    )]);
+    let out = reeve_at(&url, &["--ascii", "decision", "ls", "--queue"]);
+    server.join().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(
+        lines[3].starts_with("  [E] TST-5 \"Five\" in discovery"),
+        "{text}"
+    );
+    assert!(lines[4].starts_with("    #7 on [S] TST-1 "), "{text}");
 
     // as served in JSON, every new field survives the round trip and the unknown one is dropped
     let (url, server) = serve(vec![(
@@ -3231,7 +3269,8 @@ fn decision_ls_queue_reads_a_queue_with_lanes() {
 }
 
 /// `ls --queue` reads `/decisions/queue` with the same scope query and, with `--json`, prints the envelope as served;
-/// as text the first line is the summary and each entry shows its group and block count. `--mine` conflicts.
+/// as text an older server's answer (no lanes) prints every entry under "Open, not blocking yet", as the web reads it.
+/// `--mine` conflicts.
 #[test]
 fn decision_ls_queue_reads_the_queue() {
     let (url, server) = serve(vec![(
@@ -3266,10 +3305,16 @@ fn decision_ls_queue_reads_the_queue() {
         lines[0], "open: 3 · blocking: 1 (2 stories) · overdue: 4",
         "{text}"
     );
-    assert!(lines[1].starts_with("[blocking] #7 "), "{text}");
-    assert!(lines[1].ends_with("blocks: 2"), "{text}");
-    assert!(lines[2].starts_with("[closed] #8 "), "{text}");
-    assert!(lines[2].ends_with("blocks: 0"), "{text}");
+    assert_eq!(&lines[1..3], &["", "Open, not blocking yet"], "{text}");
+    assert!(
+        lines[3].starts_with("  #7 ") && lines[3].ends_with(" blocks: 2"),
+        "{text}"
+    );
+    assert!(
+        lines[4].starts_with("  #8 ") && lines[4].ends_with(" blocks: 0"),
+        "{text}"
+    );
+    assert_eq!(lines.len(), 5, "{text}");
 
     let (url, server) = serve(vec![("GET /api/v1/decisions/queue", 200, ok(queue_body()))]);
     reeve_at(&url, &["decision", "ls", "--queue"]);
