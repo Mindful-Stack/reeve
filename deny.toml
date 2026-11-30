@@ -14,11 +14,6 @@ unsound = "all"
 yanked = "deny"
 unused-ignored-advisory = "deny"
 ignore = [
-  # crypto-bigint 0.5 (via openidconnect -> p256/p384 -> elliptic-curve 0.13): non-constant-time arithmetic. The fix is
-  # in 0.7.6 only and elliptic-curve 0.13 cannot take it. Reeve does elliptic-curve work only to verify ID token
-  # signatures against the provider's public keys: no secret operand. Clears when openidconnect moves to
-  # elliptic-curve 0.14.
-  { id = "RUSTSEC-2026-0387", reason = "public-key verification only (openidconnect); no fixed 0.5.x release" },
   # rsa 0.9 (Marvin attack): a timing side channel on private-key operations, no fixed release. Production uses rsa
   # only through openidconnect to verify ID token signatures with public keys. The direct dependency signs with a
   # throwaway key in the test-only fake issuer (the static-oidc feature, never in the Dockerfile).
