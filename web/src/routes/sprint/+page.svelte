@@ -3,7 +3,8 @@
      under each; the first horizon bucket's initiatives with the goals that reach them (`GET /sprints/planning`, the
      server's comparison, display only: kb/ADR-0026); then the demo list and the history, folded. The kb/ADR-0014 R2
      rule line stands above the counts. A next-sprint goal says how many earlier openings left it out (the clients count
-     the `opened` entries, GRA-645). -->
+     the `opened` entries, GRA-645). A first-bucket initiative in discovery without a goal also offers "Finish
+     discovery", the same form prefilled (GRA-646). -->
 <script lang="ts">
 	import { tick } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
@@ -223,22 +224,25 @@
 
 	// --- "+ goal" ---------------------------------------------------------------------------------------------------
 	/** The open "+ goal" form: an initiative's key (the bucket list), `'active'` or `'next'` (a sprint's column), or
-	 *  none. */
+	 *  none; and which button opened it: "+ goal" or "Finish discovery" (GRA-646), which prefills the form. */
 	let goalFor = $state<string | null>(null);
+	let goalKind = $state<'goal' | 'finish'>('goal');
 	/** The elements focus goes into, by key: each bucket row by initiative key, and the two columns' new-goal forms as
 	 *  `active` and `next` (their own wrappers, so the query never finds an Edit form's inputs). */
 	const rows: Record<string, HTMLElement | undefined> = {};
 	/** Opens the form and focuses its outcome input once it is in the DOM. */
-	async function openGoal(key: string) {
+	async function openGoal(key: string, kind: 'goal' | 'finish' = 'goal') {
 		goalFor = key;
+		goalKind = kind;
 		await tick();
 		rows[key]?.querySelector<HTMLInputElement>('input[name="outcome"]')?.focus();
 	}
-	/** Cancels the form and returns focus to the "+ goal" button that opened it. */
+	/** Cancels the form and returns focus to the button that opened it. */
 	async function closeGoal(key: string) {
+		const opener = goalKind === 'finish' ? 'button.finish-discovery' : 'button.add-goal';
 		goalFor = null;
 		await tick();
-		rows[key]?.querySelector<HTMLButtonElement>('button.add-goal')?.focus();
+		rows[key]?.querySelector<HTMLButtonElement>(opener)?.focus();
 	}
 	/** After an add to the next sprint: the form stays open for the next goal, with focus back in its outcome input. */
 	function addedNext() {
@@ -427,13 +431,25 @@
 							<a class="goal-chip" href="#goal-{g.id}" title="{g.outcome} · {where}"><span class="chip-outcome">{g.outcome}</span><span class="chip-where">{' '}· {where}</span></a>
 						{:else}
 							<span class="muted">no goal</span>
-							{#if goalFor !== i.key}<button type="button" class="ghost add-goal" aria-label="+ goal for {i.key}" disabled={busy} onclick={() => openGoal(i.key)}>+ goal</button>{/if}
+							{#if goalFor !== i.key}
+								<button type="button" class="ghost add-goal" aria-label="+ goal for {i.key}" disabled={busy} onclick={() => openGoal(i.key)}>+ goal</button>
+								{#if !i.discovery_complete}
+									<button type="button" class="ghost finish-discovery" aria-label="Finish discovery for {i.key}" disabled={busy} onclick={() => openGoal(i.key, 'finish')}
+										>Finish discovery</button
+									>
+								{/if}
+							{/if}
 						{/each}
 					</div>
 					{#if goalFor === i.key}
+						<!-- One create linking the initiative, prefilled for "Finish discovery": no discovery mark, no horizon
+						     (kb/ADR-0014 R4, kb/ADR-0026). -->
+						{@const finishing = goalKind === 'finish'}
 						<GoalForm
 							title="New goal for next sprint · linked to {i.key}"
 							links={[i.key]}
+							outcome={finishing ? `Finish discovery for ${i.key} ${i.title}` : undefined}
+							check={finishing ? `${i.key} and its epics are marked discovery complete` : undefined}
 							endsOn={draft?.ends_on ?? null}
 							oncreated={({ goal }) => added(goal.id)}
 							oncancel={() => closeGoal(i.key)}

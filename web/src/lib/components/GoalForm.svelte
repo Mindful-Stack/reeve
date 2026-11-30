@@ -1,6 +1,7 @@
 <!-- web/src/lib/components/GoalForm.svelte: adds a goal to the draft sprint, or to the active one with `active` (`POST /goals`; the first goal creates
     the first draft; given `links`, the add also links those items in the same write (`POST /goals` `links`), and
-    `title` heads and names the form; `links` adds only, ignored when editing), or, given `goal`, edits that goal
+    `title` heads and names the form; `links` adds only, ignored when editing; given `outcome` and `check`, an add
+    starts from them (both editable)), or, given `goal`, edits that goal
     (`PATCH /goals/{id}` at its version). Mount a new form under `{#key}` of the draft so a half-typed goal never
     moves to another sprint. -->
 <script lang="ts">
@@ -14,6 +15,8 @@
 		title,
 		note,
 		links = [],
+		outcome: initialOutcome = '',
+		check: initialCheck = '',
 		active = false,
 		goal,
 		oncreated,
@@ -29,6 +32,11 @@
 		note?: string;
 		/** Add only, ignored when editing: items the new goal links in its create; none by default. */
 		links?: string[];
+		/** Add only, ignored when editing: the outcome the form starts with, editable (the sprint page's "Finish
+		 *  discovery"). */
+		outcome?: string;
+		/** Add only, ignored when editing: the check the form starts with, editable. */
+		check?: string;
 		/** Add only: the goal goes into the active sprint instead of the draft (`CreateGoal.active`; the server refuses
 		 *  it without an active sprint). */
 		active?: boolean;
@@ -44,11 +52,14 @@
 		oncancel?: () => void;
 	} = $props();
 
-	// The fields start from the goal being edited, once: a reload under an open form leaves the typing alone.
+	// The fields start from the goal being edited, or the prefill, once: a reload under an open form leaves the typing
+	// alone.
 	// svelte-ignore state_referenced_locally
 	const start = goal;
-	let outcome = $state(start?.outcome ?? '');
-	let check = $state(start?.check ?? '');
+	// svelte-ignore state_referenced_locally
+	const prefill = { outcome: initialOutcome, check: initialCheck };
+	let outcome = $state(start?.outcome ?? prefill.outcome);
+	let check = $state(start?.check ?? prefill.check);
 	let owner = $state(start?.owner ?? '');
 	let notes = $state(start?.notes ?? '');
 	let error = $state<string | null>(null);
