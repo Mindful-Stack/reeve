@@ -1,7 +1,8 @@
 <!-- The promise prompt every "Promise by…" and "Change promise…" shares (kb/ADR-0025 R2, R6). The parent owns the write,
      mounts this under an {#if}, and passes its failure back as `error`. Every date comes from the server: the sprints'
      planned ends and `today`; this never reads the client's clock. In `convert` mode it turns an urgent mark into a
-     promise (kb/ADR-0024 R4): the date is always sent, so choosing the current date still clears the mark. -->
+     promise (kb/ADR-0024 R4): the date shown is always sent as the date (never a shortcut), so the saved date is the one
+     shown and choosing the current date still clears the mark. -->
 <script lang="ts">
 	import { tick } from 'svelte';
 	import type { PromiseFact, PromiseShortcut, SetPromise, Sprints } from '#lib/api/types.ts';
@@ -31,7 +32,7 @@
 		current?: PromiseFact | null;
 		/** The epic promise the story inherits, whichever date is earlier: the note says which one counts. */
 		epic?: { key: string; on: string } | null;
-		/** Turning the item's urgent mark into a promise: the date is always sent and the mark is cleared. */
+		/** Turning the item's urgent mark into a promise: the date shown is always sent and the mark is cleared. */
 		convert?: boolean;
 		busy?: boolean;
 		error?: string | null;
@@ -66,8 +67,10 @@
 	/** The end now offered for the picked shortcut. The host refetches the sprints while the dialog is open, so it can
 	 *  move (an edited end) or go (a closed sprint) after the pick. */
 	const offered = $derived(shortcut == null ? null : (shortcuts.find((x) => x.shortcut === shortcut)?.ends ?? null));
-	/** The shortcut is sent only while its end is still the date in the field; otherwise the date the person sees is. */
-	const sendShortcut = $derived(shortcut != null && offered === on);
+	/** The shortcut is sent only while its end is still the date in the field; otherwise the date the person sees is. A
+	 *  conversion never sends one: it clears the mark, so it saves exactly the date on screen, not the sprint's end when
+	 *  the write lands. */
+	const sendShortcut = $derived(!convert && shortcut != null && offered === on);
 
 	const body = $derived.by<SetPromise>(() => {
 		const b: SetPromise = {};

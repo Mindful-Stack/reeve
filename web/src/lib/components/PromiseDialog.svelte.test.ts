@@ -384,12 +384,14 @@ describe('PromiseDialog', () => {
 			expect(saved).toEqual([{ on: '2026-11-20' }]);
 		});
 
-		it('sends a picked shortcut in convert mode', () => {
+		it('sends the date a picked shortcut shows, never the shortcut, in convert mode', () => {
+			// The server resolves a shortcut to the sprint's end when the write lands, which may have moved since the
+			// dialog showed it; a conversion clears the mark, so it saves exactly the date on screen.
 			const { saved } = open({ convert: true });
 			button('End of next sprint (8 Dec)')!.click();
 			flushSync();
 			submit();
-			expect(saved).toEqual([{ shortcut: 'next_sprint' }]);
+			expect(saved).toEqual([{ on: '2026-12-08' }]);
 		});
 
 		it('shows the recipient field in convert mode', () => {
