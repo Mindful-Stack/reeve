@@ -471,6 +471,37 @@ describe('WarRoom', () => {
 		expect(button('Renew urgent mark on ABC-40 Checkout')).toBeDefined();
 	});
 
+	it('a live read that supersedes the write\'s own read, both failing, still shows the retryable error', async () => {
+		await open([stale, staleEpic]);
+		const r = held();
+		net.readGate = r.gate;
+		net.failWarRoom = true;
+		const before = net.gets;
+		const first = reload();
+		await vi.waitFor(() => expect(net.gets).toBe(before + 1));
+		click('Renew urgent mark on ABC-311 Payments outage');
+		await vi.waitFor(() => expect(net.gets).toBe(before + 2)); // the write's own reconciling read, held
+		const second = reload(); // the write's live event: a newer read that supersedes it
+		await vi.waitFor(() => expect(net.gets).toBe(before + 3));
+		r.release();
+		await first;
+		await second;
+		await vi.waitFor(() => {
+			flushSync();
+			expect(alertText()).toContain('Could not refresh the war room: the war room is down');
+		});
+		expect(button('Renew urgent mark on ABC-311 Payments outage')).toBeUndefined();
+		expect(button('End war room')).toBeUndefined();
+		net.readGate = null;
+		net.failWarRoom = false;
+		click('Retry');
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.querySelectorAll('section[aria-label="War room"] li')).toHaveLength(2);
+		});
+		expect(alertText()).toBeUndefined();
+	});
+
 	it('a failed read after a write hides the strip when keepOnFailure is false', async () => {
 		await open([stale, staleEpic], { keepOnFailure: false });
 		await renewThenFailTheRead();

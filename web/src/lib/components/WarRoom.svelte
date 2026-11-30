@@ -51,6 +51,9 @@
 	let readError = $state<string | null>(null);
 	let busy = $state(false);
 	let latest = 0;
+	/** A write of the strip's own was reloaded and no read has succeeded since: any read that fails meanwhile, even a
+	 *  live one that superseded the write's own, shows the read error. Cleared where a read is applied. */
+	let settling = false;
 	/** War room reads sent and not yet answered. */
 	let reading = 0;
 	let section: HTMLElement | undefined = $state();
@@ -88,17 +91,19 @@
 	 *  since those rows may be what the write replaced. A successful read clears that error. */
 	export async function reload(afterWrite = false) {
 		const seq = ++latest;
+		if (afterWrite) settling = true;
 		reading++;
 		try {
 			const list = await unwrap(api.GET('/api/v1/war-room'));
 			if (seq === latest) {
 				readError = null;
+				settling = false;
 				apply(list);
 			}
 		} catch (e) {
 			if (seq !== latest) return;
 			if (!keepOnFailure) apply([]);
-			else if (afterWrite) {
+			else if (settling) {
 				readError = show(e);
 				confirm = null;
 			}
@@ -129,6 +134,7 @@
 			if (Array.isArray(answer) && quiet && latest === before) {
 				latest++;
 				readError = null;
+				settling = false;
 				apply(answer as WarRoomEntry[]);
 			} else await reload(true);
 			onchange?.();
