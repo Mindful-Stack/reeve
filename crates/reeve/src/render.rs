@@ -4173,6 +4173,7 @@ mod tests {
             }],
             promises: vec![],
             promises_after: None,
+            earlier_unfinished: vec![],
         }
     }
 
@@ -4184,7 +4185,7 @@ mod tests {
             .absent("/warnings", "a sprint of one goal has no warning")
     }
 
-    /// An active sprint with a full goal, a demo story and a promise.
+    /// An active sprint with a full goal, a demo story, a promise and an earlier, unfinished one.
     fn full_view() -> SprintViewDto {
         let mut v = view(SprintState::Active, vec![progress(12, 1, 2)]);
         v.sprint.opened_at = Some("2026-11-03T09:00:00Z".parse().unwrap());
@@ -4201,6 +4202,17 @@ mod tests {
             days: None,
         }];
         v.promises_after = Some("2026-11-02".parse().unwrap());
+        v.earlier_unfinished = vec![SprintPromiseDto {
+            key: "ABC-8".parse().unwrap(),
+            title: "Old work".into(),
+            on: "2026-10-30".parse().unwrap(),
+            to: Some("Bo".into()),
+            holder: PromiseHolder::Own,
+            epic_key: None,
+            state: PromiseState::Overdue,
+            done_on: None,
+            days: None,
+        }];
         v
     }
 
@@ -4211,6 +4223,9 @@ mod tests {
             .absent("/promises/0/epic_key", "the story's own promise")
             .absent("/promises/0/done_on", "an open promise is not done")
             .absent("/promises/0/days", "an open promise counts no days")
+            .absent("/earlier_unfinished/0/epic_key", "the story's own promise")
+            .absent("/earlier_unfinished/0/done_on", "an unfinished promise is not done")
+            .absent("/earlier_unfinished/0/days", "no days in this fixture")
     }
 
     fn draft_of(v: &SprintViewDto) -> SprintDto {

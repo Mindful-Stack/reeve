@@ -922,12 +922,13 @@ async fn get_sprint_reads_the_current_sprint_as_the_cli_picks_it() {
         listed["draft"].is_object(),
         "the control: opening made the next draft"
     );
-    assert_eq!(
-        listed["active"]["promises"],
-        json!([]),
-        "the control: the list carries no promises"
-    );
     let mut want = api(&h, &h.admin_token, &format!("/api/v1/sprints/{draft_id}")).await;
+    for f in ["promises", "promises_after", "earlier_unfinished"] {
+        assert_eq!(
+            listed["active"][f], want[f],
+            "the control: the list carries what the read by id does: {f}"
+        );
+    }
     assert_eq!(
         want["promises"][0]["key"],
         json!(promised),

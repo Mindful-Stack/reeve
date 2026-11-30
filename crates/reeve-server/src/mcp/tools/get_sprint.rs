@@ -14,7 +14,7 @@ pub(super) fn tool() -> Tool {
         name: "get_sprint",
         title: "Read a sprint",
         description: format!(
-            "Read one sprint: its state and dates, its goals (the outcome, how the team will know, the owner, the confidence recorded and the verdict once closed, and the items linked to each), the counts of work completed, in flight, in review and still to do per goal, the stories completed in its last seven days (the demo list), and the promises that fall due in it. Without `id` it reads the current sprint: the active one, or the draft being planned when none is active. Use it for how the sprint is going, what its goals are, or what is promised in it. For the active sprint, list the stories serving its goals with list_stories and `goal`; that filter knows only the active sprint's goals, so for a draft or a closed sprint the stories linked to its goals cannot be listed that way. For a closed sprint the counts are as of now, not as of its close. {} Read-only. {}",
+            "Read one sprint: its state and dates, its goals (the outcome, how the team will know, the owner, the confidence recorded and the verdict once closed, and the items linked to each), the counts of work completed, in flight, in review and still to do per goal, the stories completed in its last seven days (the demo list), the promises that fall due in it and, for the active sprint, the earlier promises still unfinished. Without `id` it reads the current sprint: the active one, or the draft being planned when none is active. Use it for how the sprint is going, what its goals are, or what is promised in it. For the active sprint, list the stories serving its goals with list_stories and `goal`; that filter knows only the active sprint's goals, so for a draft or a closed sprint the stories linked to its goals cannot be listed that way. For a closed sprint the counts are as of now, not as of its close. {} Read-only. {}",
             super::CUT_TEXT,
             super::PEOPLES_TEXT
         ),
@@ -32,7 +32,8 @@ fn run<'a>(
     Box::pin(async move {
         let input: GetSprintInput = super::arguments(args)?;
         // The adapter does what `reeve sprint show` does without an id: read the list, take the active sprint,
-        // else the draft, and read that one again by id, because the list carries no promises.
+        // else the draft, and read that one again by id. The list now carries the active sprint's promises too
+        // (GRA-648); the read by id keeps one path for every sprint.
         let id = match input.id {
             Some(id) => id,
             None => {

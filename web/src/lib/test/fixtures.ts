@@ -249,6 +249,7 @@ export function sprintView(s: Sprint = sprint(), over: Partial<SprintView> = {})
 		upkeep_line: 20,
 		promises: [],
 		promises_after: null,
+		earlier_unfinished: [],
 		...over
 	};
 }
