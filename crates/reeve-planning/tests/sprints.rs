@@ -2961,6 +2961,7 @@ mod promises {
     /// was planned to end 15 Dec, after the draft's 8 Dec. A sprint lists the effective dates after the previous
     /// non-draft sprint's planned end and up to its own:
     /// - P2 (promised 11 Nov) is S2's although S1 closed on 12 Nov.
+    /// - P12 (promised 19 Nov, done 13 Nov) is S2's and kept: a finished row in range is listed whatever its state.
     /// - P5 is S2's through its epic; P11's epic date (10 Nov) beats its own 22 Nov, so it is S1's only.
     /// - P4 (25 Nov) and P10 (1 Dec) are S3's: the draft's planned end is never a previous end.
     /// - P6 (done without `done_at`, so it never inherits) and P9 are in no list.
@@ -3015,6 +3016,7 @@ mod promises {
         let p9 = story(&h, &c, "P9", None).await;
         let p10 = story(&h, &c, "P10", None).await;
         let p11 = story(&h, &c, "P11", Some(e2.key())).await;
+        let p12 = story(&h, &c, "P12", None).await;
         let set = utc(11, 1, 9);
         promise(&h, ItemType::Story, &p1, nov(10), set).await;
         promise(&h, ItemType::Story, &p2, nov(11), set).await;
@@ -3034,11 +3036,13 @@ mod promises {
         .await;
         promise(&h, ItemType::Epic, e2.key(), nov(10), set).await;
         promise(&h, ItemType::Story, &p11, nov(22), set).await;
+        promise(&h, ItemType::Story, &p12, nov(19), set).await;
         done(&h, &p1, Some(utc(11, 9, 15))).await;
         done(&h, &p2, Some(utc(11, 12, 8))).await;
         done(&h, &p6, None).await;
         done(&h, &p8, Some(utc(10, 31, 12))).await;
         done(&h, &p9, None).await;
+        done(&h, &p12, Some(utc(11, 13, 10))).await;
         let now = c.now;
 
         let listed = h.sprints(now).await.unwrap();
@@ -3069,7 +3073,12 @@ mod promises {
         );
         assert_eq!(
             keys(&list.promises),
-            vec![p2.clone(), p5.clone(), p3.clone()]
+            vec![p2.clone(), p12.clone(), p5.clone(), p3.clone()]
+        );
+        let r12 = row(&list.promises, &p12);
+        assert_eq!(
+            (r12.on(), st(r12), r12.done_on(), r12.days()),
+            (nov(19), PromiseState::Kept, Some(nov(13)), None)
         );
         let r2 = row(&list.promises, &p2);
         assert_eq!(
@@ -3155,7 +3164,7 @@ mod promises {
         let v1 = h.sprint_view(s1, now).await.unwrap();
         assert_eq!(keys(&v1.promises), vec![p1, p8, p11.clone()]);
         let after = h.sprint_view(s2, now).await.unwrap();
-        assert_eq!(keys(&after.promises), vec![p2, p5, p7, p3]);
+        assert_eq!(keys(&after.promises), vec![p2, p12, p5, p7, p3]);
         assert_eq!(keys(&after.earlier_unfinished), vec![p11]);
     }
 
