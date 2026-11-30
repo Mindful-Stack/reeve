@@ -285,6 +285,7 @@ pub fn sprint_planning_dto(p: &SprintPlanning) -> SprintPlanningDto {
                         key: d.key.clone(),
                         item: d.item,
                         title: d.title.clone(),
+                        holds: d.holds,
                     })
                     .collect(),
                 decisions: g
@@ -293,6 +294,7 @@ pub fn sprint_planning_dto(p: &SprintPlanning) -> SprintPlanningDto {
                     .map(|d| DecisionGateDto {
                         on: d.on.clone(),
                         reason: d.reason.clone(),
+                        holds: d.holds,
                     })
                     .collect(),
                 discovery_total: g.discovery_total,

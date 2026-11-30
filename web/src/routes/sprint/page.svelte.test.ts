@@ -761,8 +761,8 @@ describe('gates, the first bucket and its "+ goal"', () => {
 				goalGates({
 					goal_id: 1,
 					initiatives: [goalInitiative('ABC-1')],
-					discoveries: [{ key: 'ABC-1', item: 'initiative', title: 'Bookings' }],
-					decisions: [{ on: 'ABC-2', reason: { reason: 'decision_no_record', decision_id: 7, title: 'Which calendar' } }],
+					discoveries: [{ key: 'ABC-1', item: 'initiative', title: 'Bookings', holds: 1 }],
+					decisions: [{ on: 'ABC-2', reason: { reason: 'decision_no_record', decision_id: 7, title: 'Which calendar' }, holds: 1 }],
 					discovery_total: 2,
 					decisions_total: 3
 				})

@@ -1866,6 +1866,11 @@ export interface components {
         };
         /** @description An open, unsatisfied required decision: the item it is on and the readiness reason it gives (kb/ADR-0027 R3). */
         DecisionGateDto: {
+            /**
+             * Format: int32
+             * @description The goal's todo stories under `on` (or `on` itself, a story). Servers always send it; JSON without it reads as 0.
+             */
+            holds: number;
             on: components["schemas"]["Key"];
             reason: components["schemas"]["Reason"];
         };
@@ -1958,6 +1963,12 @@ export interface components {
         };
         /** @description Shaped like `ItemRefDto` plus a title, so the client links it with `itemRoute`. */
         DiscoveryGateDto: {
+            /**
+             * Format: int32
+             * @description The goal's todo stories whose discovery item this is: the goal's share of what the queue's row for the same item
+             *     holds, so a client words it "holds N of this goal's stories". Servers always send it; JSON without it reads as 0.
+             */
+            holds: number;
             item: components["schemas"]["ItemType"];
             key: components["schemas"]["Key"];
             title: string;
@@ -2220,14 +2231,17 @@ export interface components {
          *     sprint-membership counts: the kb/ADR-0014 R2 rule line does not go beside them.
          */
         GoalGatesDto: {
-            /** @description By decision id. Each a `Reason::Decision*` variant, which carries the decision's id and title. */
+            /**
+             * @description By `holds`, most first, then by decision id. Each a `Reason::Decision*` variant, which carries the decision's id
+             *     and title.
+             */
             decisions: components["schemas"]["DecisionGateDto"][];
             /**
              * Format: int32
              * @description All the goal's decisions (withdrawn excluded); decided = total - decisions.len().
              */
             decisions_total: number;
-            /** @description Initiatives first, then epics, each by key number. */
+            /** @description By `holds`, most first; then initiatives before epics, each by key number. */
             discoveries: components["schemas"]["DiscoveryGateDto"][];
             /**
              * Format: int32

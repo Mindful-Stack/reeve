@@ -29,7 +29,7 @@ function show(props: Record<string, unknown> = {}) {
 		target: document.body,
 		props: {
 			goal: goal({ id: 7, outcome: 'Customers book', check: 'one books', notes: 'by phone', owner: 'ana.berg@example.com', links: ['ABC-2', 'ABC-3'], confidence: 'at_risk' }),
-			gates: goalGates({ goal_id: 7, initiatives: [goalInitiative('ABC-1')], discoveries: [{ key: 'ABC-1', item: 'initiative', title: 'Bookings' }], discovery_total: 1 }),
+			gates: goalGates({ goal_id: 7, initiatives: [goalInitiative('ABC-1')], discoveries: [{ key: 'ABC-1', item: 'initiative', title: 'Bookings', holds: 0 }], discovery_total: 1 }),
 			progress: { goal_id: 7, completed: 1, in_flight: 2, in_review: 1, todo: 3, blocked_decisions: 0 },
 			firstBucket: 'Now',
 			active: true,

@@ -1203,6 +1203,12 @@
       "DecisionGateDto": {
         "description": "An open, unsatisfied required decision: the item it is on and the readiness reason it gives (kb/ADR-0027 R3).",
         "properties": {
+          "holds": {
+            "description": "The goal's todo stories under `on` (or `on` itself, a story). Servers always send it; JSON without it reads as 0.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
           "on": {
             "$ref": "#/components/schemas/Key"
           },
@@ -1212,7 +1218,8 @@
         },
         "required": [
           "on",
-          "reason"
+          "reason",
+          "holds"
         ],
         "type": "object"
       },
@@ -1474,6 +1481,12 @@
       "DiscoveryGateDto": {
         "description": "Shaped like `ItemRefDto` plus a title, so the client links it with `itemRoute`.",
         "properties": {
+          "holds": {
+            "description": "The goal's todo stories whose discovery item this is: the goal's share of what the queue's row for the same item\nholds, so a client words it \"holds N of this goal's stories\". Servers always send it; JSON without it reads as 0.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
           "item": {
             "$ref": "#/components/schemas/ItemType"
           },
@@ -1487,7 +1500,8 @@
         "required": [
           "key",
           "item",
-          "title"
+          "title",
+          "holds"
         ],
         "type": "object"
       },
@@ -2316,7 +2330,7 @@
         "description": "One goal of the active or the draft sprint in `GET /sprints/planning`, derived on read (kb/ADR-0014 R6,\nkb/ADR-0027 R1): the initiatives its links reach, and what its work waits on. The gate numbers are not\nsprint-membership counts: the kb/ADR-0014 R2 rule line does not go beside them.",
         "properties": {
           "decisions": {
-            "description": "By decision id. Each a `Reason::Decision*` variant, which carries the decision's id and title.",
+            "description": "By `holds`, most first, then by decision id. Each a `Reason::Decision*` variant, which carries the decision's id\nand title.",
             "items": {
               "$ref": "#/components/schemas/DecisionGateDto"
             },
@@ -2329,7 +2343,7 @@
             "type": "integer"
           },
           "discoveries": {
-            "description": "Initiatives first, then epics, each by key number.",
+            "description": "By `holds`, most first; then initiatives before epics, each by key number.",
             "items": {
               "$ref": "#/components/schemas/DiscoveryGateDto"
             },

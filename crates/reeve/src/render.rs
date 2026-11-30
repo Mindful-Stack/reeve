@@ -3921,11 +3921,13 @@ mod tests {
                 key: "ABC-1".parse().unwrap(),
                 item: ItemType::Initiative,
                 title: "I ABC-1".into(),
+                holds: 0,
             },
             DiscoveryGateDto {
                 key: "ABC-3".parse().unwrap(),
                 item: ItemType::Epic,
                 title: "E ABC-3".into(),
+                holds: 0,
             },
         ];
         waiting.decisions = vec![DecisionGateDto {
@@ -3934,6 +3936,7 @@ mod tests {
                 decision_id: 7,
                 title: "Region".into(),
             },
+            holds: 0,
         }];
         let p = SprintPlanningDto {
             goals: vec![
@@ -4391,6 +4394,7 @@ mod tests {
             key: "ABC-3".parse().unwrap(),
             item: ItemType::Initiative,
             title: "Leave".into(),
+            holds: 0,
         }];
         gates.decisions = vec![DecisionGateDto {
             on: "ABC-1".parse().unwrap(),
@@ -4398,6 +4402,7 @@ mod tests {
                 decision_id: 7,
                 title: "Pick a host".into(),
             },
+            holds: 0,
         }];
         let planning = SprintPlanningDto {
             goals: vec![gates],
