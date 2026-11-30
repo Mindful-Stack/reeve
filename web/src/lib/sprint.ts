@@ -173,3 +173,31 @@ export const skipOnSprint = (e: Pick<ActivityEntry, 'action'>): boolean => SKIPP
 /** A gate's count on a goal (GRA-647): the goal's share of what the queue shows for the same item, so worded by its
  *  scope, never as the queue's "holds N stories". */
 export const goalHolds = (n: number): string => `holds ${n} of this goal's stories`;
+
+/** The most entries `GET /activity` answers (its `limit` cap); the route has no cursor. */
+export const ACTIVITY_CAP = 500;
+
+/** The `since` of the left-out read (GRA-645): the oldest draft goal's `created_at`, or null without draft goals, when
+ *  nothing is read. ISO strings compare in time order. */
+export function leftOutSince(goals: Pick<Goal, 'created_at'>[]): string | null {
+	return goals.reduce<string | null>((min, g) => (min === null || g.created_at < min ? g.created_at : min), null);
+}
+
+/** The goal ids an `opened` entry's payload left out; none for a payload without a list of numbers. */
+function leftOutIds(payload: unknown): number[] {
+	const ids = (payload as { left_out?: unknown } | null)?.left_out;
+	return Array.isArray(ids) ? ids.filter((x): x is number => typeof x === 'number') : [];
+}
+
+/** How many earlier openings left each goal out: the `opened` entries whose `left_out` names it (kb/ADR-0026's
+ *  consequences let views count them; planning never reads the log, kb/ADR-0010's observation of 2026-11-04). A goal
+ *  never left out has no entry. Null for a saturated answer, which may miss older openings: then no count shows. */
+export function leftOutCounts(goals: Pick<Goal, 'id'>[], entries: Pick<ActivityEntry, 'payload'>[]): Map<number, number> | null {
+	if (entries.length >= ACTIVITY_CAP) return null;
+	const out = new Map<number, number>();
+	for (const e of entries) for (const id of new Set(leftOutIds(e.payload))) if (goals.some((g) => g.id === id)) out.set(id, (out.get(id) ?? 0) + 1);
+	return out;
+}
+
+/** "Left out of 1 earlier sprint", "Left out of 3 earlier sprints". */
+export const leftOutText = (n: number): string => `Left out of ${n} earlier sprint${n === 1 ? '' : 's'}`;
