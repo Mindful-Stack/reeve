@@ -7592,15 +7592,22 @@
                     },
                     "type": "array"
                   },
+                  "earlier_unfinished": {
+                    "description": "The active sprint's open and overdue promises dated on or before `promises_after`, each with its state, by date\nthen key (GRA-648): a promise of a sprint that closed before its planned end shows here rather than nowhere.\nEmpty for a draft, a closed sprint and the first sprint. Not the sprint's promises (`promises` keeps R8's range).",
+                    "items": {
+                      "$ref": "#/components/schemas/SprintPromiseDto"
+                    },
+                    "type": "array"
+                  },
                   "promises": {
-                    "description": "The sprint's promises (kb/ADR-0025 R8), derived on read: the stories whose effective date is after the previous\nsprint's planned end and up to this one's, by date then key. Never stored, at close or elsewhere. `GET /sprints/{id}`\nfills it for active and closed sprints; always empty for a draft. `GET /sprints` leaves the active sprint's list\nempty (and `promises_after` null) until a client renders it there: read it from `GET /sprints/{id}`.",
+                    "description": "The sprint's promises (kb/ADR-0025 R8), derived on read: the stories whose effective date is after the previous\nsprint's planned end and up to this one's, by date then key. Never stored, at close or elsewhere. Filled for\nactive and closed sprints, by `GET /sprints/{id}` and, for the active sprint, by `GET /sprints`; always empty for\na draft.",
                     "items": {
                       "$ref": "#/components/schemas/SprintPromiseDto"
                     },
                     "type": "array"
                   },
                   "promises_after": {
-                    "description": "The previous sprint's planned end, which `promises` start after (kb/ADR-0025 R8): the dates listed run from the\nday after it to this sprint's `ends_on`. Null for the first sprint, which takes every date up to its end, for\na draft, and for the active sprint in `GET /sprints`.",
+                    "description": "The previous sprint's planned end, which `promises` start after (kb/ADR-0025 R8): the dates listed run from the\nday after it to this sprint's `ends_on`. Null for the first sprint, which takes every date up to its end, and for\na draft.",
                     "format": "date",
                     "type": [
                       "string",
@@ -7623,7 +7630,8 @@
                   "upkeep_line",
                   "demo",
                   "promises",
-                  "promises_after"
+                  "promises_after",
+                  "earlier_unfinished"
                 ],
                 "type": "object"
               }
@@ -10880,15 +10888,22 @@
             },
             "type": "array"
           },
+          "earlier_unfinished": {
+            "description": "The active sprint's open and overdue promises dated on or before `promises_after`, each with its state, by date\nthen key (GRA-648): a promise of a sprint that closed before its planned end shows here rather than nowhere.\nEmpty for a draft, a closed sprint and the first sprint. Not the sprint's promises (`promises` keeps R8's range).",
+            "items": {
+              "$ref": "#/components/schemas/SprintPromiseDto"
+            },
+            "type": "array"
+          },
           "promises": {
-            "description": "The sprint's promises (kb/ADR-0025 R8), derived on read: the stories whose effective date is after the previous\nsprint's planned end and up to this one's, by date then key. Never stored, at close or elsewhere. `GET /sprints/{id}`\nfills it for active and closed sprints; always empty for a draft. `GET /sprints` leaves the active sprint's list\nempty (and `promises_after` null) until a client renders it there: read it from `GET /sprints/{id}`.",
+            "description": "The sprint's promises (kb/ADR-0025 R8), derived on read: the stories whose effective date is after the previous\nsprint's planned end and up to this one's, by date then key. Never stored, at close or elsewhere. Filled for\nactive and closed sprints, by `GET /sprints/{id}` and, for the active sprint, by `GET /sprints`; always empty for\na draft.",
             "items": {
               "$ref": "#/components/schemas/SprintPromiseDto"
             },
             "type": "array"
           },
           "promises_after": {
-            "description": "The previous sprint's planned end, which `promises` start after (kb/ADR-0025 R8): the dates listed run from the\nday after it to this sprint's `ends_on`. Null for the first sprint, which takes every date up to its end, for\na draft, and for the active sprint in `GET /sprints`.",
+            "description": "The previous sprint's planned end, which `promises` start after (kb/ADR-0025 R8): the dates listed run from the\nday after it to this sprint's `ends_on`. Null for the first sprint, which takes every date up to its end, and for\na draft.",
             "format": "date",
             "type": [
               "string",
@@ -10911,7 +10926,8 @@
           "upkeep_line",
           "demo",
           "promises",
-          "promises_after"
+          "promises_after",
+          "earlier_unfinished"
         ],
         "type": "object"
       },

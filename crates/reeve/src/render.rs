@@ -1255,9 +1255,47 @@ fn indent(s: &str) -> String {
         .join("\n")
 }
 
+/// A sprint's promise blocks, or None when both are empty: its own promises under the range heading (kb/ADR-0025 R8),
+/// then "Earlier, unfinished" (the active sprint's open and overdue promises dated on or before `promises_after`, each
+/// with its state, GRA-648), then once the rule that a promise is to a date. `sprint show` and `sprint planning` print it.
+fn promise_blocks(v: &SprintViewDto) -> Option<String> {
+    if v.promises.is_empty() && v.earlier_unfinished.is_empty() {
+        return None;
+    }
+    let rows = |out: &mut String, ps: &[SprintPromiseDto]| {
+        for p in ps {
+            let _ = write!(
+                out,
+                "\n  {} {} · {}",
+                mark(Level::Story, &p.key),
+                line(&p.title),
+                promise::sprint_row_text(p)
+            );
+        }
+    };
+    let mut out = String::new();
+    if !v.promises.is_empty() {
+        let _ = write!(
+            out,
+            "{}:",
+            promise::promises_heading(v.promises_after, v.sprint.ends_on)
+        );
+        rows(&mut out, &v.promises);
+    }
+    if !v.earlier_unfinished.is_empty() {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str("Earlier, unfinished:");
+        rows(&mut out, &v.earlier_unfinished);
+    }
+    let _ = write!(out, "\n{PROMISE_RULE}");
+    Some(out)
+}
+
 /// `reeve sprint show`: the sprint, the membership rule above its counts, each goal with its numbers, the upkeep share,
-/// the demo list, and the promises due in the sprint (kb/ADR-0025 R8) with their range and rule, all as the server sent
-/// them. `closed_entry` is a closed sprint's `closed` entry counts: where they differ from the derived ones
+/// the demo list, and the promises due in the sprint (kb/ADR-0025 R8) with their range and rule and, for the active
+/// sprint, the earlier unfinished ones, all as the server sent them. `closed_entry` is a closed sprint's `closed` entry counts: where they differ from the derived ones
 /// (`counts_differ`), each differing number shows as `<now> (at close: <then>)`. "Blocked by N decisions" is live for
 /// the active sprint; a closed sprint shows only its value at close, from the entry, never the recomputed one. A draft
 /// has no window, so it shows no counts.
@@ -1364,24 +1402,11 @@ pub fn sprint_view(v: &SprintViewDto, closed_entry: Option<&SprintCountsDto>) ->
                 let _ = write!(out, "\n  {} {}", mark(Level::Story, &d.key), line(&d.title));
             }
         }
-        if v.promises.is_empty() {
-            out.push_str("\nNo promises due in this sprint.");
-        } else {
-            let _ = write!(
-                out,
-                "\n{}:",
-                promise::promises_heading(v.promises_after, s.ends_on)
-            );
-            for p in &v.promises {
-                let _ = write!(
-                    out,
-                    "\n  {} {} · {}",
-                    mark(Level::Story, &p.key),
-                    line(&p.title),
-                    promise::sprint_row_text(p)
-                );
+        match promise_blocks(v) {
+            Some(b) => {
+                let _ = write!(out, "\n{b}");
             }
-            let _ = write!(out, "\n{PROMISE_RULE}");
+            None => out.push_str("\nNo promises due in this sprint."),
         }
     }
     if !s.warnings.is_empty() {
@@ -1547,10 +1572,11 @@ fn bucket_section(bucket: &str, p: &SprintPlanningDto) -> String {
 
 /// `reeve sprint planning`: the active sprint ("This sprint") and the draft ("Next sprint"), each goal with the
 /// initiatives its links reach, its owner, its counts when its sprint is active (under the membership rule,
-/// kb/ADR-0014 R2) and what its work waits on, each gate with how many of the goal's todo stories it holds; a
-/// next-sprint goal with how many earlier openings left it out (`left_out`, which the command counts; 0 prints
-/// nothing); then the first horizon bucket's initiatives with their goals. The mark `!` is for display: a goal may link
-/// to any initiative or none (kb/ADR-0014 R3).
+/// kb/ADR-0014 R2) and what its work waits on, each gate with how many of the goal's todo stories it holds; under the
+/// active sprint's goals, its promise blocks from `GET /sprints` (none when it has none); a next-sprint goal with how
+/// many earlier openings left it out (`left_out`, which the command counts; 0 prints nothing); then the first horizon
+/// bucket's initiatives with their goals. The mark `!` is for display: a goal may link to any initiative or none
+/// (kb/ADR-0014 R3).
 pub fn sprint_planning(
     x: &SprintsDto,
     p: &SprintPlanningDto,
@@ -1567,6 +1593,9 @@ pub fn sprint_planning(
         );
         for g in &s.goals {
             planned_goal(&mut out, g, gates(g.id), Some(&a.counts), marked, 0);
+        }
+        if let Some(b) = promise_blocks(a) {
+            let _ = write!(out, "\n{b}");
         }
         parts.push(out);
     }
@@ -3932,6 +3961,9 @@ mod tests {
         );
         active.sprint.id = 2;
         active.sprint.goals = vec![goal_named(12, 2, "Bookings work")];
+        active.promises_after = Some("2026-11-02".parse().unwrap());
+        active.promises = vec![export_promise()];
+        active.earlier_unfinished = vec![old_promise()];
         let mut draft = active.sprint.clone();
         draft.id = 3;
         draft.state = SprintState::Draft;
@@ -4018,8 +4050,13 @@ mod tests {
         assert!(out.contains("completed: 1  in flight: 2"), "{out}");
         assert!(
             out.contains(
-                "waits on 3:\n      ABC-1 I ABC-1: initiative in discovery · holds 1 of this goal's stories\n      ABC-3 E ABC-3: epic in discovery · holds 0 of this goal's stories\n      decision #7 \"Region\" has not been checked (on ABC-1) · holds 2 of this goal's stories\nNext sprint #3"
+                "waits on 3:\n      ABC-1 I ABC-1: initiative in discovery · holds 1 of this goal's stories\n      ABC-3 E ABC-3: epic in discovery · holds 0 of this goal's stories\n      decision #7 \"Region\" has not been checked (on ABC-1) · holds 2 of this goal's stories\nPromises due"
             ),
+            "{out}"
+        );
+        // The active sprint's promise blocks (GRA-648) close the This sprint part.
+        assert!(
+            out.contains(&format!("\n{}\nNext sprint #3", both_blocks())),
             "{out}"
         );
         // One initiative outside the bucket marks only that one; a goal reaching none is marked too.
@@ -4077,6 +4114,10 @@ mod tests {
             "{out}"
         );
         assert!(!out.contains("no goal"), "{out}");
+        // An active sprint with no promise of either kind prints no promise block, not even "No promises due".
+        for absent in ["Promises due", "Earlier, unfinished", "No promises due"] {
+            assert!(!out.contains(absent), "{absent}: {out}");
+        }
         p.first_bucket_initiatives = vec![];
         let out = sprint_planning(&sprints, &p, &BTreeMap::new());
         assert!(out.ends_with("Now initiatives\n  none"), "{out}");
@@ -4173,6 +4214,7 @@ mod tests {
             }],
             promises: vec![],
             promises_after: None,
+            earlier_unfinished: vec![],
         }
     }
 
@@ -4184,7 +4226,7 @@ mod tests {
             .absent("/warnings", "a sprint of one goal has no warning")
     }
 
-    /// An active sprint with a full goal, a demo story and a promise.
+    /// An active sprint with a full goal, a demo story, a promise and an earlier, unfinished one.
     fn full_view() -> SprintViewDto {
         let mut v = view(SprintState::Active, vec![progress(12, 1, 2)]);
         v.sprint.opened_at = Some("2026-11-03T09:00:00Z".parse().unwrap());
@@ -4201,6 +4243,17 @@ mod tests {
             days: None,
         }];
         v.promises_after = Some("2026-11-02".parse().unwrap());
+        v.earlier_unfinished = vec![SprintPromiseDto {
+            key: "ABC-8".parse().unwrap(),
+            title: "Old work".into(),
+            on: "2026-10-30".parse().unwrap(),
+            to: Some("Bo".into()),
+            holder: PromiseHolder::Own,
+            epic_key: None,
+            state: PromiseState::Overdue,
+            done_on: None,
+            days: None,
+        }];
         v
     }
 
@@ -4211,6 +4264,12 @@ mod tests {
             .absent("/promises/0/epic_key", "the story's own promise")
             .absent("/promises/0/done_on", "an open promise is not done")
             .absent("/promises/0/days", "an open promise counts no days")
+            .absent("/earlier_unfinished/0/epic_key", "the story's own promise")
+            .absent(
+                "/earlier_unfinished/0/done_on",
+                "an unfinished promise is not done",
+            )
+            .absent("/earlier_unfinished/0/days", "no days in this fixture")
     }
 
     fn draft_of(v: &SprintViewDto) -> SprintDto {
@@ -4294,7 +4353,13 @@ mod tests {
         );
         assert_shown(
             &shown,
-            &["/demo/0/title", "/promises/0/title", "/promises/0/to"],
+            &[
+                "/demo/0/title",
+                "/promises/0/title",
+                "/promises/0/to",
+                "/earlier_unfinished/0/title",
+                "/earlier_unfinished/0/to",
+            ],
         );
         let (sprints, paths) = full_sprints(true);
         assert_shown(
@@ -4466,6 +4531,10 @@ mod tests {
             &[
                 "/0/active/sprint/goals/0/outcome",
                 "/0/active/sprint/goals/0/owner",
+                "/0/active/promises/0/title",
+                "/0/active/promises/0/to",
+                "/0/active/earlier_unfinished/0/title",
+                "/0/active/earlier_unfinished/0/to",
                 "/0/draft/goals/0/outcome",
                 "/0/draft/goals/0/owner",
                 "/1/first_bucket",
@@ -4479,8 +4548,49 @@ mod tests {
         );
     }
 
+    /// The kept promise `sprint_view_lists_the_promises_due_in_the_sprint` lists first.
+    fn export_promise() -> SprintPromiseDto {
+        SprintPromiseDto {
+            key: "ABC-12".parse().unwrap(),
+            title: "Export".into(),
+            on: "2026-11-10".parse().unwrap(),
+            to: Some("Acme".into()),
+            holder: PromiseHolder::Own,
+            epic_key: None,
+            state: PromiseState::Kept,
+            done_on: Some("2026-11-09".parse().unwrap()),
+            days: None,
+        }
+    }
+
+    /// An earlier, unfinished promise (GRA-648): overdue four days.
+    fn old_promise() -> SprintPromiseDto {
+        SprintPromiseDto {
+            key: "ABC-5".parse().unwrap(),
+            title: "Old".into(),
+            on: "2026-10-30".parse().unwrap(),
+            to: None,
+            holder: PromiseHolder::Own,
+            epic_key: None,
+            state: PromiseState::Overdue,
+            done_on: None,
+            days: Some(4),
+        }
+    }
+
+    /// The active sprint's two promise blocks as `sprint show` and `sprint planning` print them: its own, then
+    /// "Earlier, unfinished", then the rule once.
+    fn both_blocks() -> String {
+        format!(
+            "Promises due 3–17 Nov:\n  {} Export · to Acme · Kept · 10 Nov\nEarlier, unfinished:\n  {} Old · Overdue 4 d · 30 Oct\n{PROMISE_RULE}",
+            mark(Level::Story, "ABC-12".parse::<Key>().unwrap()),
+            mark(Level::Story, "ABC-5".parse::<Key>().unwrap()),
+        )
+    }
+
     /// A sprint lists its promises under the range heading, each row the key, title, recipient and state words, then the
-    /// rule that a promise is to a date; a counted sprint without any says so, and a draft shows neither.
+    /// rule that a promise is to a date; a counted sprint without any says so, and a draft shows neither. The active
+    /// sprint also lists its earlier, unfinished promises (GRA-648) under their own heading, the rule said once.
     #[test]
     fn sprint_view_lists_the_promises_due_in_the_sprint() {
         let mut v = view(SprintState::Closed, vec![progress(12, 1, 1)]);
@@ -4524,6 +4634,24 @@ mod tests {
 
         let draft = sprint_view(&view(SprintState::Draft, vec![]), None);
         assert!(!draft.contains("romises"), "{draft}");
+
+        // The active sprint: its own block, then "Earlier, unfinished", then the rule once.
+        let mut a = view(SprintState::Active, vec![progress(12, 1, 1)]);
+        a.promises_after = Some("2026-11-02".parse().unwrap());
+        a.promises = vec![export_promise()];
+        a.earlier_unfinished = vec![old_promise()];
+        let out = sprint_view(&a, None);
+        assert!(out.contains(&both_blocks()), "{out}");
+        assert_eq!(out.matches(PROMISE_RULE).count(), 1, "{out}");
+        // Only earlier ones: no range heading, and no "No promises due".
+        a.promises.clear();
+        let out = sprint_view(&a, None);
+        assert!(
+            out.contains("Earlier, unfinished:\n")
+                && !out.contains("Promises due")
+                && !out.contains("No promises due"),
+            "{out}"
+        );
     }
 
     /// The rule line sits above the counts; a number that changed since the close shows both, an unchanged one once.

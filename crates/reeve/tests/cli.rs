@@ -3561,7 +3561,7 @@ fn goal_arguments_reach_the_wire() {
 }
 
 /// The active sprint's `--json` view has neither `at_close` nor `changed_since_close`, and reads no activity. It is read
-/// again by its id, because `GET /sprints` leaves the active sprint's promises out (kb/ADR-0025 R8).
+/// again by its id, as every sprint is.
 #[test]
 fn an_active_sprint_shows_no_counts_at_close() {
     let mut by_id = view_json("active", counts_json([(12, 1), (13, 0)]));

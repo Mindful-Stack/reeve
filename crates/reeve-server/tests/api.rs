@@ -3298,9 +3298,8 @@ async fn promise_routes_answer_with_the_item_and_refuse_as_urgent_does() {
     assert_eq!(sv["value"]["promise"], story_promise);
     let (_, ev) = admin_get(&h, &format!("/api/v1/epics/{epic}")).await;
     assert_eq!(ev["value"]["promise"], epic_promise);
-    // The sprint view lists the promise (kb/ADR-0025 R8): the active sprint's list is read from `GET /sprints/{id}`;
-    // `GET /sprints` leaves it empty and `promises_after` null until a client renders it there (a follow-up of
-    // GRA-608).
+    // The sprint view lists the promise (kb/ADR-0025 R8), and `GET /sprints` carries the active sprint's promises as its
+    // read by id does (GRA-648).
     let (_, one) = admin_get(&h, &format!("/api/v1/sprints/{}", opened["id"])).await;
     let promises = &one["value"]["promises"];
     assert_eq!(promises.as_array().map(Vec::len), Some(1), "{one}");
@@ -3311,10 +3310,13 @@ async fn promise_routes_answer_with_the_item_and_refuse_as_urgent_does() {
     assert_eq!(promises[0]["epic_key"], serde_json::Value::Null);
     assert_eq!(promises[0]["state"], "open");
     let (_, all) = admin_get(&h, "/api/v1/sprints").await;
-    assert_eq!(all["value"]["active"]["promises"], json!([]), "{all}");
+    for f in ["promises", "promises_after", "earlier_unfinished"] {
+        assert_eq!(all["value"]["active"][f], one["value"][f], "{f}: {all}");
+    }
     assert_eq!(
-        all["value"]["active"]["promises_after"],
-        serde_json::Value::Null
+        one["value"]["earlier_unfinished"],
+        json!([]),
+        "the first sprint has nothing earlier: {one}"
     );
     // An unknown field is refused, not ignored.
     let (st, body) = call(

@@ -8,7 +8,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ActivityEntry, Goal, Sprint, SprintCounts, SprintPlanning, Sprints, SprintView } from '#lib/api/types.ts';
 import { fullLabel } from '#lib/board.ts';
-import { activity, bucketGoal, bucketInitiative, goal, goalGates, goalInitiative, planning, sprint, sprintView } from '#lib/test/fixtures.ts';
+import { activity, bucketGoal, bucketInitiative, goal, goalGates, goalInitiative, planning, sprint, sprintPromise, sprintView } from '#lib/test/fixtures.ts';
 import { RULE, skipOnSprint } from '#lib/sprint.ts';
 import Page from './+page.svelte';
 
@@ -1264,5 +1264,40 @@ describe('left out (GRA-645)', () => {
 		await open({ closed: true });
 		await settle(() => expect(lineOf(5)).toContain('left out ×1'));
 		expect(lineOf(1)).not.toContain('left out');
+	});
+});
+
+describe("this sprint's promises (GRA-648)", () => {
+	const block = () => q('[data-testid="active-promises"]');
+	it('lists its own under the range, then "Earlier, unfinished", after the goals and before "+ goal", with the rule once', async () => {
+		net.sprints!.active = activeWith([goal({ id: 1 })], {
+			promises_after: '2026-11-10',
+			promises: [sprintPromise('ABC-12', { to: 'Acme' })],
+			earlier_unfinished: [sprintPromise('ABC-15', { on: '2026-11-03', state: 'overdue', days: 9 })]
+		});
+		await open({ closed: true });
+		const b = block()!;
+		expect(q('[data-testid="active-sprint"]')!.contains(b)).toBe(true);
+		expect([...b.querySelectorAll('h3')].map(text)).toEqual(['Promises due 11–13 Nov', 'Earlier, unfinished']);
+		expect([...b.querySelectorAll('li')].map(text)).toEqual(['ABC-12 Title ABC-12 · to Acme · Promised by 12 Nov', 'ABC-15 Title ABC-15 · Overdue 9 d · 3 Nov']);
+		expect(q('[data-testid="goal-1"]')!.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(b.compareDocumentPosition(button('+ goal to this sprint')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(text(b).split('A promise is to a date').length).toBe(2);
+	});
+
+	it('shows only the earlier block when the sprint has none of its own', async () => {
+		net.sprints!.active = activeWith([], {
+			promises_after: '2026-11-10',
+			earlier_unfinished: [sprintPromise('ABC-15', { on: '2026-11-03', state: 'overdue', days: 9 })]
+		});
+		await open({ closed: true });
+		expect([...block()!.querySelectorAll('h3')].map(text)).toEqual(['Earlier, unfinished']);
+	});
+
+	it('is hidden when both are empty', async () => {
+		net.sprints!.active = activeWith([goal({ id: 1 })]);
+		await open({ closed: true });
+		expect(block()).toBeNull();
+		expect(text(q('[data-testid="active-sprint"]'))).not.toContain('No promises');
 	});
 });

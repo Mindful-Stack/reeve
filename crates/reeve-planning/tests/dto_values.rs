@@ -360,6 +360,17 @@ fn summary() -> Summary {
 
 #[test]
 fn sprint_view_dto_of_an_active_sprint_carries_counts_and_demo() {
+    // An earlier, unfinished row (GRA-648), built by the domain constructor: promised for 30 Oct, still to do on 9 Nov.
+    let old = kept_promise(ymd(2026, 10, 30), "pm@x", t(1), None);
+    let facts = StoryFacts {
+        delivery: DeliveryState::Todo,
+        resolution: None,
+        done_at: None,
+        own: Some(&old),
+        epic: None,
+    };
+    let sp = story_promise(&facts, &promise_clock(ymd(2026, 11, 9))).unwrap();
+    let earlier = SprintPromise::earlier(k("ABC-5"), "Old".into(), sp, ymd(2026, 11, 1)).unwrap();
     let got = v!(sprint_view_dto(
         &sprint(5, SprintState::Active),
         &[goal(42, 5)],
@@ -367,6 +378,7 @@ fn sprint_view_dto_of_an_active_sprint_carries_counts_and_demo() {
         Some(&summary()),
         &[],
         Some("2026-11-02".parse().unwrap()),
+        &[earlier],
         20
     ));
     assert_eq!(
@@ -389,7 +401,9 @@ fn sprint_view_dto_of_an_active_sprint_carries_counts_and_demo() {
                 {"key": "ABC-102", "title": "title ABC-102"},
             ],
             "promises": [],
-            "promises_after": "2026-11-02"
+            "promises_after": "2026-11-02",
+            "earlier_unfinished": [{"key": "ABC-5", "title": "Old", "on": "2026-10-30", "to": null, "holder": "own",
+                                    "epic_key": null, "state": "overdue", "done_on": null, "days": 10}]
         })
     );
 }
@@ -403,6 +417,7 @@ fn sprint_view_dto_of_a_draft_has_zero_counts_and_no_demo() {
         None,
         &[],
         None,
+        &[],
         17
     ));
     assert_eq!(
@@ -413,6 +428,7 @@ fn sprint_view_dto_of_a_draft_has_zero_counts_and_no_demo() {
     assert_eq!(got["upkeep_line"], json!(17));
     assert_eq!(got["promises"], json!([]));
     assert_eq!(got["promises_after"], json!(null));
+    assert_eq!(got["earlier_unfinished"], json!([]));
     assert_eq!(got["sprint"]["warnings"], json!(["no_goals"]));
 }
 
@@ -810,6 +826,7 @@ fn old_sprint_view_json_without_promises_parses() {
     let v: SprintViewDto = serde_json::from_value(view).unwrap();
     assert_eq!(v.promises, vec![]);
     assert_eq!(v.promises_after, None);
+    assert_eq!(v.earlier_unfinished, vec![]);
 }
 
 /// An older server's story and epic (no `promise`) still read, as no promise.

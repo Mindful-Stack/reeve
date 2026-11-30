@@ -1533,6 +1533,52 @@ async fn flow() {
             .ends_with(&format!("{zebra_bug} · no promise to clear")),
         "{again}"
     );
+
+    // GRA-648: the active sprint lists its earlier, unfinished promises. N closed before its planned end and N+1 opened
+    // the same day, so N+1's promises start after N's planned end, still ahead: a promise dated on it is open, outside
+    // N+1's own range, and listed as earlier and unfinished; `sprint ls` carries the same lists.
+    let shown = ok(reeve(&bot).args(["sprint", "show"]).output().unwrap());
+    let after = shown["value"]["promises_after"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the control: N's planned end: {shown}"))
+        .to_string();
+    ok(reeve(&human)
+        .args(["story", "promise", &zebra_bug, "--on", &after])
+        .output()
+        .unwrap());
+    let shown = ok(reeve(&bot).args(["sprint", "show"]).output().unwrap());
+    let earlier: Vec<(&str, &str)> = shown["value"]["earlier_unfinished"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (p["key"].as_str().unwrap(), p["state"].as_str().unwrap()))
+        .collect();
+    assert_eq!(earlier, vec![(zebra_bug.as_str(), "open")], "{shown}");
+    assert!(
+        !shown["value"]["promises"].to_string().contains(&zebra_bug),
+        "{shown}"
+    );
+    let listed = ok(reeve(&bot).args(["sprint", "ls"]).output().unwrap());
+    for f in ["promises", "promises_after", "earlier_unfinished"] {
+        assert_eq!(
+            listed["value"]["active"][f], shown["value"][f],
+            "{f}: {listed}"
+        );
+    }
+    let text = plain(&bot).args(["sprint", "show"]).output().unwrap();
+    let text = String::from_utf8_lossy(&text.stdout).to_string();
+    let block = text
+        .split("Earlier, unfinished:\n")
+        .nth(1)
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(
+        block.lines().next().is_some_and(|l| l.contains(&zebra_bug)),
+        "{text}"
+    );
+    ok(reeve(&human)
+        .args(["story", "promise", &zebra_bug, "--clear"])
+        .output()
+        .unwrap());
     assert_eq!(
         ls(&["--text", "zoo-7"]),
         vec![mentions_ref.clone(), exact_ref.clone(), started_ref.clone()],

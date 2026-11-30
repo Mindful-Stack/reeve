@@ -359,6 +359,7 @@ pub fn sprint_view_dto(
     summary: Option<&Summary>,
     promises: &[SprintPromise],
     promises_after: Option<NaiveDate>,
+    earlier_unfinished: &[SprintPromise],
     upkeep_line: u8,
 ) -> SprintViewDto {
     SprintViewDto {
@@ -380,6 +381,7 @@ pub fn sprint_view_dto(
             .unwrap_or_default(),
         promises: promises.iter().map(sprint_promise_dto).collect(),
         promises_after,
+        earlier_unfinished: earlier_unfinished.iter().map(sprint_promise_dto).collect(),
     }
 }
 

@@ -3890,17 +3890,23 @@ export interface components {
                 counts: components["schemas"]["SprintCountsDto"];
                 demo: components["schemas"]["DemoStoryDto"][];
                 /**
+                 * @description The active sprint's open and overdue promises dated on or before `promises_after`, each with its state, by date
+                 *     then key (GRA-648): a promise of a sprint that closed before its planned end shows here rather than nowhere.
+                 *     Empty for a draft, a closed sprint and the first sprint. Not the sprint's promises (`promises` keeps R8's range).
+                 */
+                earlier_unfinished: components["schemas"]["SprintPromiseDto"][];
+                /**
                  * @description The sprint's promises (kb/ADR-0025 R8), derived on read: the stories whose effective date is after the previous
-                 *     sprint's planned end and up to this one's, by date then key. Never stored, at close or elsewhere. `GET /sprints/{id}`
-                 *     fills it for active and closed sprints; always empty for a draft. `GET /sprints` leaves the active sprint's list
-                 *     empty (and `promises_after` null) until a client renders it there: read it from `GET /sprints/{id}`.
+                 *     sprint's planned end and up to this one's, by date then key. Never stored, at close or elsewhere. Filled for
+                 *     active and closed sprints, by `GET /sprints/{id}` and, for the active sprint, by `GET /sprints`; always empty for
+                 *     a draft.
                  */
                 promises: components["schemas"]["SprintPromiseDto"][];
                 /**
                  * Format: date
                  * @description The previous sprint's planned end, which `promises` start after (kb/ADR-0025 R8): the dates listed run from the
-                 *     day after it to this sprint's `ends_on`. Null for the first sprint, which takes every date up to its end, for
-                 *     a draft, and for the active sprint in `GET /sprints`.
+                 *     day after it to this sprint's `ends_on`. Null for the first sprint, which takes every date up to its end, and for
+                 *     a draft.
                  */
                 promises_after: string | null;
                 sprint: components["schemas"]["SprintDto"];
@@ -4913,17 +4919,23 @@ export interface components {
             counts: components["schemas"]["SprintCountsDto"];
             demo: components["schemas"]["DemoStoryDto"][];
             /**
+             * @description The active sprint's open and overdue promises dated on or before `promises_after`, each with its state, by date
+             *     then key (GRA-648): a promise of a sprint that closed before its planned end shows here rather than nowhere.
+             *     Empty for a draft, a closed sprint and the first sprint. Not the sprint's promises (`promises` keeps R8's range).
+             */
+            earlier_unfinished: components["schemas"]["SprintPromiseDto"][];
+            /**
              * @description The sprint's promises (kb/ADR-0025 R8), derived on read: the stories whose effective date is after the previous
-             *     sprint's planned end and up to this one's, by date then key. Never stored, at close or elsewhere. `GET /sprints/{id}`
-             *     fills it for active and closed sprints; always empty for a draft. `GET /sprints` leaves the active sprint's list
-             *     empty (and `promises_after` null) until a client renders it there: read it from `GET /sprints/{id}`.
+             *     sprint's planned end and up to this one's, by date then key. Never stored, at close or elsewhere. Filled for
+             *     active and closed sprints, by `GET /sprints/{id}` and, for the active sprint, by `GET /sprints`; always empty for
+             *     a draft.
              */
             promises: components["schemas"]["SprintPromiseDto"][];
             /**
              * Format: date
              * @description The previous sprint's planned end, which `promises` start after (kb/ADR-0025 R8): the dates listed run from the
-             *     day after it to this sprint's `ends_on`. Null for the first sprint, which takes every date up to its end, for
-             *     a draft, and for the active sprint in `GET /sprints`.
+             *     day after it to this sprint's `ends_on`. Null for the first sprint, which takes every date up to its end, and for
+             *     a draft.
              */
             promises_after: string | null;
             sprint: components["schemas"]["SprintDto"];

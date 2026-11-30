@@ -116,6 +116,9 @@ function nextDay(iso: string): string {
 	return d.toISOString().slice(0, 10);
 }
 
+/** kb/ADR-0025 R8: shown under a sprint's promise list, the active sprint's and a closed one's (the CLI's `PROMISE_RULE`). */
+export const PROMISE_RULE = 'A promise is to a date: work done after it counts as late, even inside the sprint.';
+
 /** A closed sprint's promise list heading: "Promises due 11–24 Nov" (the day after the previous planned end to this
  *  one's), "Promises due 28 Oct–10 Nov" across months, "Promises due up to 27 Oct" for the first sprint. */
 export function promisesHeading(previous: string | null, endsOn: string): string {

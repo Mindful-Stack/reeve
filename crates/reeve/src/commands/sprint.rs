@@ -149,8 +149,8 @@ async fn counts_at_close(c: &Client, id: i64) -> anyhow::Result<Outcome<SprintCo
 async fn show(c: &Client, id: Option<i64>) -> anyhow::Result<Outcome<Shown>> {
     let view = match id {
         Some(id) => c.get::<SprintViewDto>(&format!("/sprints/{id}")).await?,
-        // `GET /sprints` leaves the active sprint's promises out (kb/ADR-0025 R8), so the active sprint, like the draft,
-        // is read again by its id.
+        // `GET /sprints` also carries the active sprint's promises (GRA-648); the active sprint, like the draft, is still
+        // read again by its id, one path for every sprint.
         None => match c.get::<SprintsDto>("/sprints").await? {
             Outcome::Ok(SprintsDto {
                 active: Some(a), ..

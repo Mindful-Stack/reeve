@@ -23,6 +23,12 @@ pub struct Sprints {
     pub goals: Vec<Goal>,
     pub links: Vec<GoalLink>,
     pub active_summary: Option<sprint::Summary>,
+    /// The active sprint's promises (kb/ADR-0025 R8), by date then key; empty without an active sprint.
+    pub promises: Vec<SprintPromise>,
+    /// The planned end the active sprint's promises start after; None without an active sprint and for the first sprint.
+    pub promises_after: Option<NaiveDate>,
+    /// The active sprint's open and overdue promises dated on or before `promises_after` (GRA-648), by date then key.
+    pub earlier_unfinished: Vec<SprintPromise>,
     /// The promise clock's today (`Clock::at`): the UTC date of the request, as `SprintsDto.today` sends it.
     pub today: NaiveDate,
 }
@@ -50,6 +56,17 @@ pub struct SprintView {
     pub promises: Vec<SprintPromise>,
     /// The planned end its promises start after (`sprint_range`); None for the first sprint and for a draft.
     pub promises_after: Option<NaiveDate>,
+    /// For the active sprint, its open and overdue promises dated on or before `promises_after` (GRA-648), by date then
+    /// key; empty for a draft and a closed sprint.
+    pub earlier_unfinished: Vec<SprintPromise>,
+}
+
+/// A sprint's promise lists from one read (`sprint_promises_in`).
+#[derive(Debug, Default)]
+struct SprintPromises {
+    after: Option<NaiveDate>,
+    listed: Vec<SprintPromise>,
+    earlier_unfinished: Vec<SprintPromise>,
 }
 
 fn allowed(s: &Sprint, op: Op) -> Result<(), HandlerError> {
@@ -666,9 +683,10 @@ impl Handlers {
         Ok(())
     }
 
-    /// Every sprint with its goals and links, and the active sprint's numbers up to `now`, from one read-only snapshot.
-    /// No promises: the active sprint's list is read only by `sprint_view` until a client renders it here (a
-    /// follow-up of GRA-608), so this read, made on every board load, does not pay for it.
+    /// Every sprint with its goals and links, and the active sprint's numbers up to `now` and its promises (its own,
+    /// kb/ADR-0025 R8, and the earlier unfinished ones), from one read-only snapshot. The promise read is paid on every
+    /// board load, goal-picker and promise-dialog open: the sprint page and `reeve sprint planning` render the promises
+    /// from this read, and `GET /sprints` and `GET /sprints/{id}` must agree (GRA-648).
     pub async fn sprints(&self, now: DateTime<Utc>) -> Result<Sprints, HandlerError> {
         let mut tx = self
             .pool
@@ -695,17 +713,24 @@ impl Handlers {
             goals,
             links,
             active_summary: None,
+            promises: vec![],
+            promises_after: None,
+            earlier_unfinished: vec![],
             today: Clock::at(now, &all).today,
         };
-        for s in all {
+        for s in &all {
             match s.state {
-                SprintState::Active => out.active = Some(s),
-                SprintState::Draft => out.draft = Some(s),
-                SprintState::Closed => out.closed.push(s),
+                SprintState::Active => out.active = Some(s.clone()),
+                SprintState::Draft => out.draft = Some(s.clone()),
+                SprintState::Closed => out.closed.push(s.clone()),
             }
         }
         if let Some(a) = &out.active {
             out.active_summary = self.summary_in(tx, a, &out.goals, &out.links, now).await?;
+            let p = self.sprint_promises_in(tx, a, &all, now).await?;
+            out.promises = p.listed;
+            out.promises_after = p.after;
+            out.earlier_unfinished = p.earlier_unfinished;
         }
         Ok(out)
     }
@@ -782,15 +807,15 @@ impl Handlers {
             let (s, goals, links) = self.sprint_with_goals_in(&mut tx, id).await?;
             let summary = self.summary_in(&mut tx, &s, &goals, &links, now).await?;
             let all = self.ports.sprints.sprints_in(&mut tx).await?;
-            let (promises_after, promises) =
-                self.sprint_promises_in(&mut tx, &s, &all, now).await?;
+            let p = self.sprint_promises_in(&mut tx, &s, &all, now).await?;
             Ok(SprintView {
                 sprint: s,
                 goals,
                 links,
                 summary,
-                promises,
-                promises_after,
+                promises: p.listed,
+                promises_after: p.after,
+                earlier_unfinished: p.earlier_unfinished,
             })
         }
         .await;
@@ -805,35 +830,57 @@ impl Handlers {
     /// state (done without `done_at`) is left out. By date, then key. A draft lists none: the list is filled for active
     /// and closed sprints. `all` is every sprint, read on the caller's snapshot; the clock is built from it rather than
     /// read again. Returns the previous planned end beside the rows (None for the first sprint and for a draft).
+    ///
+    /// The active sprint also lists its earlier, unfinished promises (GRA-648): its open and overdue promises dated on
+    /// or before the previous planned end. For it the candidates are read once with no lower bound, and each row goes
+    /// through one of the two constructors: `SprintPromise::earlier` for a date on or before that end, else
+    /// `SprintPromise::listed`. A closed sprint, and the first sprint, read R8's range alone.
     async fn sprint_promises_in(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         s: &Sprint,
         all: &[Sprint],
         now: DateTime<Utc>,
-    ) -> Result<(Option<NaiveDate>, Vec<SprintPromise>), HandlerError> {
+    ) -> Result<SprintPromises, HandlerError> {
         let Some((prev, upto)) = sprint_range(s, all) else {
-            return Ok((None, vec![]));
+            return Ok(SprintPromises::default());
         };
         let clock = Clock::at(now, all);
-        let rows = self.ports.reads.promised_between_in(tx, prev, upto).await?;
-        // The reads order by key; the stable sort by date keeps that order within a date.
-        let mut out: Vec<SprintPromise> = rows
-            .into_iter()
-            .filter_map(|r| {
-                let facts = StoryFacts {
-                    delivery: r.delivery,
-                    resolution: r.resolution,
-                    done_at: r.row.done_at,
-                    own: r.row.own.as_ref(),
-                    epic: r.row.epic.as_ref().map(|(k, p)| (k, p)),
-                };
-                let sp = story_promise(&facts, &clock)?;
-                SprintPromise::listed(r.key, r.title, sp, prev, upto)
-            })
-            .collect();
-        out.sort_by_key(|p| p.on());
-        Ok((prev, out))
+        let earlier = prev.filter(|_| s.state == SprintState::Active);
+        let lower = if earlier.is_some() { None } else { prev };
+        let rows = self
+            .ports
+            .reads
+            .promised_between_in(tx, lower, upto)
+            .await?;
+        let mut out = SprintPromises {
+            after: prev,
+            ..SprintPromises::default()
+        };
+        for r in rows {
+            let facts = StoryFacts {
+                delivery: r.delivery,
+                resolution: r.resolution,
+                done_at: r.row.done_at,
+                own: r.row.own.as_ref(),
+                epic: r.row.epic.as_ref().map(|(k, p)| (k, p)),
+            };
+            let Some(sp) = story_promise(&facts, &clock) else {
+                continue;
+            };
+            match earlier {
+                Some(after) if sp.on() <= after => out
+                    .earlier_unfinished
+                    .extend(SprintPromise::earlier(r.key, r.title, sp, after)),
+                _ => out
+                    .listed
+                    .extend(SprintPromise::listed(r.key, r.title, sp, prev, upto)),
+            }
+        }
+        // The reads order by key; the stable sorts by date keep that order within a date.
+        out.listed.sort_by_key(|p| p.on());
+        out.earlier_unfinished.sort_by_key(|p| p.on());
+        Ok(out)
     }
 
     /// One sprint with its goals and links, from one read-only snapshot.

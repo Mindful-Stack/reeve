@@ -20,10 +20,9 @@ pub(crate) async fn list_sprints(
                 &x.goals,
                 &x.links,
                 x.active_summary.as_ref(),
-                // The active sprint's promises are read only by `GET /sprints/{id}` until a follow-up of GRA-608
-                // renders them here.
-                &[],
-                None,
+                &x.promises,
+                x.promises_after,
+                &x.earlier_unfinished,
                 line,
             )
         }),
@@ -52,6 +51,7 @@ pub(crate) async fn get_sprint(
         v.summary.as_ref(),
         &v.promises,
         v.promises_after,
+        &v.earlier_unfinished,
         state.handlers.settings.upkeep_line,
     ))
 }

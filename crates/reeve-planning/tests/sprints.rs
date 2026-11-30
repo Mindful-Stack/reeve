@@ -2953,11 +2953,15 @@ mod promises {
     fn st(p: &SprintPromise) -> PromiseState {
         p.state().into()
     }
+    fn v_states(ps: &[SprintPromise]) -> Vec<PromiseState> {
+        ps.iter().map(st).collect()
+    }
 
     /// S1 is planned to end 10 Nov and closes 12 Nov; S2 opens 12 Nov and is planned to end 24 Nov; S3, closed early,
     /// was planned to end 15 Dec, after the draft's 8 Dec. A sprint lists the effective dates after the previous
     /// non-draft sprint's planned end and up to its own:
     /// - P2 (promised 11 Nov) is S2's although S1 closed on 12 Nov.
+    /// - P12 (promised 19 Nov, done 13 Nov) is S2's and kept: a finished row in range is listed whatever its state.
     /// - P5 is S2's through its epic; P11's epic date (10 Nov) beats its own 22 Nov, so it is S1's only.
     /// - P4 (25 Nov) and P10 (1 Dec) are S3's: the draft's planned end is never a previous end.
     /// - P6 (done without `done_at`, so it never inherits) and P9 are in no list.
@@ -3012,6 +3016,7 @@ mod promises {
         let p9 = story(&h, &c, "P9", None).await;
         let p10 = story(&h, &c, "P10", None).await;
         let p11 = story(&h, &c, "P11", Some(e2.key())).await;
+        let p12 = story(&h, &c, "P12", None).await;
         let set = utc(11, 1, 9);
         promise(&h, ItemType::Story, &p1, nov(10), set).await;
         promise(&h, ItemType::Story, &p2, nov(11), set).await;
@@ -3031,21 +3036,49 @@ mod promises {
         .await;
         promise(&h, ItemType::Epic, e2.key(), nov(10), set).await;
         promise(&h, ItemType::Story, &p11, nov(22), set).await;
+        promise(&h, ItemType::Story, &p12, nov(19), set).await;
         done(&h, &p1, Some(utc(11, 9, 15))).await;
         done(&h, &p2, Some(utc(11, 12, 8))).await;
         done(&h, &p6, None).await;
         done(&h, &p8, Some(utc(10, 31, 12))).await;
         done(&h, &p9, None).await;
+        done(&h, &p12, Some(utc(11, 13, 10))).await;
         let now = c.now;
 
-        let list = h.sprints(now).await.unwrap();
-        assert_eq!(list.active.as_ref().map(|a| a.id), Some(s2));
-        // The active sprint's list is read through its view (`GET /sprints` leaves it empty until a follow-up of
-        // GRA-608).
+        let listed = h.sprints(now).await.unwrap();
+        assert_eq!(listed.active.as_ref().map(|a| a.id), Some(s2));
+        // `GET /sprints` carries the active sprint's promises as its read by id does (GRA-648).
         let list = h.sprint_view(s2, now).await.unwrap();
         assert_eq!(
+            (
+                &listed.promises,
+                listed.promises_after,
+                &listed.earlier_unfinished
+            ),
+            (
+                &list.promises,
+                list.promises_after,
+                &list.earlier_unfinished
+            )
+        );
+        // P7 (9 Nov) and P11 (10 Nov, its epic's date, on S1's planned end) are unfinished and dated on or before it;
+        // P1 and P8 (10 Nov) are kept, so they are S1's only.
+        assert_eq!(
+            keys(&list.earlier_unfinished),
+            vec![p7.clone(), p11.clone()]
+        );
+        assert_eq!(
+            v_states(&list.earlier_unfinished),
+            vec![PromiseState::Overdue, PromiseState::Overdue]
+        );
+        assert_eq!(
             keys(&list.promises),
-            vec![p2.clone(), p5.clone(), p3.clone()]
+            vec![p2.clone(), p12.clone(), p5.clone(), p3.clone()]
+        );
+        let r12 = row(&list.promises, &p12);
+        assert_eq!(
+            (r12.on(), st(r12), r12.done_on(), r12.days()),
+            (nov(19), PromiseState::Kept, Some(nov(13)), None)
         );
         let r2 = row(&list.promises, &p2);
         assert_eq!(
@@ -3087,6 +3120,12 @@ mod promises {
         assert_eq!(keys(&v3.promises), vec![p4.clone(), p10.clone()]);
         let vd = h.sprint_view(draft, now).await.unwrap();
         assert_eq!(vd.promises, vec![], "a draft lists no promises");
+        assert!(
+            v1.earlier_unfinished.is_empty()
+                && v3.earlier_unfinished.is_empty()
+                && vd.earlier_unfinished.is_empty(),
+            "only the active sprint lists earlier, unfinished promises"
+        );
         // Each list says the planned end it starts after: none for the first sprint and the draft; S3's is S2's 24 Nov,
         // never the draft's 8 Dec.
         assert_eq!(
@@ -3123,9 +3162,49 @@ mod promises {
         .await
         .unwrap();
         let v1 = h.sprint_view(s1, now).await.unwrap();
-        assert_eq!(keys(&v1.promises), vec![p1, p8, p11]);
-        let after = h.sprint_view(s2, now).await.unwrap().promises;
-        assert_eq!(keys(&after), vec![p2, p5, p7, p3]);
+        assert_eq!(keys(&v1.promises), vec![p1, p8, p11.clone()]);
+        let after = h.sprint_view(s2, now).await.unwrap();
+        assert_eq!(keys(&after.promises), vec![p2, p12, p5, p7, p3]);
+        assert_eq!(keys(&after.earlier_unfinished), vec![p11]);
+    }
+
+    /// S1 closed on 12 Nov, before its planned end on 20 Nov; S2 runs to 26 Nov; today is 13 Nov. G, promised for
+    /// 15 Nov and open, is outside S2's R8 range (after 20 Nov) and would show nowhere: it is in S2's earlier,
+    /// unfinished list with its state. H (22 Nov) is S2's own.
+    #[tokio::test]
+    async fn an_early_close_leaves_an_open_promise_in_the_next_sprints_earlier_list() {
+        let (_c, pool) = super::common::pg().await;
+        let (h, _) = mk(pool.clone());
+        insert_sprint(
+            &h,
+            "closed",
+            "2026-11-06",
+            "2026-11-20",
+            Some(utc(11, 6, 9)),
+            Some(utc(11, 12, 9)),
+        )
+        .await;
+        let s2 = insert_sprint(
+            &h,
+            "active",
+            "2026-11-12",
+            "2026-11-26",
+            Some(utc(11, 12, 9)),
+            None,
+        )
+        .await;
+        let c = ctx(Via::Interactive, 13);
+        let g = story(&h, &c, "G", None).await;
+        let hh = story(&h, &c, "H", None).await;
+        promise(&h, ItemType::Story, &g, nov(15), utc(11, 1, 9)).await;
+        promise(&h, ItemType::Story, &hh, nov(22), utc(11, 1, 9)).await;
+        let v = h.sprint_view(s2, c.now).await.unwrap();
+        assert_eq!(v.promises_after, Some(nov(20)));
+        assert_eq!(keys(&v.promises), vec![hh]);
+        assert_eq!(keys(&v.earlier_unfinished), vec![g.clone()]);
+        assert_eq!(st(row(&v.earlier_unfinished, &g)), PromiseState::Open);
+        let listed = h.sprints(c.now).await.unwrap();
+        assert_eq!(keys(&listed.earlier_unfinished), vec![g]);
     }
 }
 

@@ -26,6 +26,7 @@ import type {
 	SearchHit,
 	Sprint,
 	SprintPlanning,
+	SprintPromise,
 	SprintView,
 	Story,
 	StoryWithReadiness,
@@ -249,8 +250,14 @@ export function sprintView(s: Sprint = sprint(), over: Partial<SprintView> = {})
 		upkeep_line: 20,
 		promises: [],
 		promises_after: null,
+		earlier_unfinished: [],
 		...over
 	};
+}
+
+/** A row of a sprint's promise list: an open promise for 12 Nov, no recipient, held by the story. */
+export function sprintPromise(key = 'ABC-12', over: Partial<SprintPromise> = {}): SprintPromise {
+	return { key, title: `Title ${key}`, on: '2026-11-12', to: null, holder: 'own', epic_key: null, state: 'open', done_on: null, days: null, ...over };
 }
 
 /** A todo story a decision holds, at the wire's defaults (no owner, not urgent, no window). */
