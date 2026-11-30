@@ -9,10 +9,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ActivityEntry, Goal, Sprint, SprintCounts, SprintPlanning, Sprints, SprintView } from '#lib/api/types.ts';
 import { fullLabel } from '#lib/board.ts';
 import { activity, bucketGoal, bucketInitiative, goal, goalGates, goalInitiative, planning, sprint, sprintView } from '#lib/test/fixtures.ts';
-import { RULE } from '#lib/sprint.ts';
+import { RULE, skipOnSprint } from '#lib/sprint.ts';
 import Page from './+page.svelte';
 
 let onLiveHandler: (() => void) | null = null;
+let onLiveSkip: ((e: ActivityEntry) => boolean) | undefined;
 vi.mock('$app/state', async () => {
 	const { fakePage } = await import('#lib/test/net.ts');
 	return { page: fakePage({ url: '/sprint' }).page };
@@ -20,8 +21,9 @@ vi.mock('$app/state', async () => {
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('#lib/events.svelte.ts', async (orig) => ({
 	...(await orig<typeof import('#lib/events.svelte.ts')>()),
-	onLive: (h: () => void) => {
+	onLive: (h: () => void, _delay?: number, _maxWait?: number, opts?: { skip?: (e: ActivityEntry) => boolean }) => {
 		onLiveHandler = h;
+		onLiveSkip = opts?.skip;
 	},
 	everyVisible: () => {}
 }));
@@ -939,6 +941,12 @@ describe('goal rows and the two columns', () => {
 	it('reads exactly /sprints and /sprints/planning on load', async () => {
 		await open();
 		expect([...net.reads].sort()).toEqual(['/api/v1/sprints', '/api/v1/sprints/planning']);
+	});
+
+	// What would go red: the page calling onLive without the sprint deny-list (it would refetch on every comment).
+	it('refetches on live entries through the sprint deny-list', async () => {
+		await open();
+		expect(onLiveSkip).toBe(skipOnSprint);
 	});
 
 	it('adds a goal to the active sprint from its column', async () => {
