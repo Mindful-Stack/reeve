@@ -1030,6 +1030,30 @@ describe('epic page: urgent mark', () => {
 		expect(net.promiseWrites).toEqual([]);
 	});
 
+	it('posts no conversion once a live reload shows the mark renewed elsewhere', async () => {
+		await stale();
+		lineButton('Turn the urgent mark on ABC-5 into a promise')!.click();
+		flushSync();
+		await vi.waitFor(() => expect(net.sprintsAnswered).toBe(1));
+		net.epic = { ...net.epic, urgent_mark: mark({ stale: false, age_days: 0 }) };
+		await fireLive();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.querySelector('[data-testid="urgent-line"]')!.textContent).not.toContain('Still urgent?');
+		});
+		const date = document.body.querySelector('dialog input[type="date"]') as HTMLInputElement;
+		date.value = '2026-12-24';
+		date.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+		(document.body.querySelector('dialog form') as HTMLFormElement).requestSubmit();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.querySelector('dialog')).toBeNull();
+			expect(document.body.textContent).toContain('The urgent mark on ABC-5 is no longer stale; nothing was saved.');
+		});
+		expect(net.urgentWrites).toEqual([]);
+	});
+
 	it('keeps the conversion dialog open with a failed write', async () => {
 		await stale();
 		net.promiseFail = true;

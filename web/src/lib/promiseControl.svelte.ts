@@ -20,6 +20,11 @@ export type PromiseHost = {
 	takeNotice: () => string | null;
 	/** Focus back to the actions menu: the control that opened the write is gone. */
 	refocus: () => Promise<void>;
+	/** Whether the item's own urgent mark is still stale and not a done story's: a conversion is posted only then. The
+	 *  server converts any mark, so a mark renewed (or a story finished) while the dialog was open would be cleared. */
+	convertible: () => boolean;
+	/** Shows `text` in the host's notice. */
+	notify: (text: string) => void;
 	/** Fetch `GET /sprints` each time the dialog opens (the epic page); a host that holds the sprints already leaves it
 	 *  off and passes its own to the dialog. */
 	fetchSprints?: boolean;
@@ -108,6 +113,15 @@ export class PromiseControl {
 		if (!key) return;
 		const params = { path: { key } };
 		const item = this.#host.path === 'stories' ? 'story' : 'epic';
+		if (this.converting && !this.#host.convertible()) {
+			// Renewed, cleared or finished since the dialog opened: the war room's rule (`stillPromisable`).
+			this.open = false;
+			this.converting = false;
+			this.#sprintsSeq++;
+			this.#host.notify(`The urgent mark on ${key} is no longer stale; nothing was saved.`);
+			await this.#host.refocus();
+			return;
+		}
 		const ok = await this.#host.write(() =>
 			this.converting
 				? unwrap(api.POST('/api/v1/war-room/promise', { body: { item: { key, item }, ...body } }))

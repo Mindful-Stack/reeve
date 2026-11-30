@@ -151,6 +151,8 @@
 			notice = null;
 			return n;
 		},
+		convertible: () => !!epic?.urgent_mark?.stale && !epic.urgent_mark.done,
+		notify: (text) => (notice = text),
 		refocus: () => refocusActions(),
 		fetchSprints: true
 	});

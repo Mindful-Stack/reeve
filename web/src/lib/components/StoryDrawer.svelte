@@ -385,6 +385,8 @@
 			notice = null;
 			return n;
 		},
+		convertible: () => !!story?.urgent_mark?.stale && !story.urgent_mark.done,
+		notify: (text) => (notice = text),
 		refocus: () => refocusActions()
 	});
 

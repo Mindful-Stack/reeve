@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Story } from '#lib/api/types.ts';
 import { activity, decision, goal, itemLink, sprint, sprintView, story as storyDto, webLink } from '#lib/test/fixtures.ts';
 import { failure, json } from '#lib/test/net.ts';
+import { live } from '#lib/events.svelte.ts';
 import { discardDraft } from '#lib/report.svelte.ts';
 import { resetDecisionDraftsForTests } from '#lib/decisionDrafts.svelte.ts';
 import StoryDrawer from './StoryDrawer.svelte';
@@ -1093,6 +1094,40 @@ describe('StoryDrawer urgent mark', () => {
 			expect(document.body.querySelector('dialog')).toBeNull();
 			expect(d.querySelector('[data-testid="urgent-line"]')).toBeNull();
 		});
+	});
+
+	it('posts no conversion once a reload shows the mark renewed elsewhere', async () => {
+		serve(staleStory());
+		const d = await open();
+		await staleLine(d);
+		d.querySelector<HTMLButtonElement>('button[aria-label="Turn the urgent mark on RV-5 into a promise"]')!.click();
+		const dialog = await vi.waitFor(() => {
+			flushSync();
+			const x = document.body.querySelector<HTMLElement>('dialog');
+			expect(x).not.toBeNull();
+			return x!;
+		});
+		// Renewed in another tab: the live reload makes the mark fresh while the dialog stays open.
+		serve(storyDto({ ...story, urgent_mark: mark(), urgent_sources: [{ key: 'RV-5', item: 'story' }] }));
+		live.version++;
+		await vi.waitFor(
+			() => {
+				flushSync();
+				expect(d.querySelector('[data-testid="urgent-line"]')?.textContent).not.toContain('Still urgent?');
+			},
+			{ timeout: 3000 }
+		);
+		const date = dialog.querySelector<HTMLInputElement>('input[type="date"]')!;
+		date.value = '2026-12-24';
+		date.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+		[...dialog.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Promise and clear mark')!.click();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.querySelector('dialog')).toBeNull();
+			expect(d.textContent).toContain('The urgent mark on RV-5 is no longer stale; nothing was saved.');
+		});
+		expect(net.bodies.some((b) => b.path === '/api/v1/war-room/promise')).toBe(false);
 	});
 
 	it('the menu\'s Promise by… after a conversion was cancelled sets a plain promise', async () => {
