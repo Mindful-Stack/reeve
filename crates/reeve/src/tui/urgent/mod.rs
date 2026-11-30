@@ -676,6 +676,14 @@ mod tests {
                 "{result:?}: {:?}",
                 o.notes
             );
+            assert_eq!(
+                o.notes
+                    .iter()
+                    .filter(|n| matches!(n, Note::WriteFinished { .. }))
+                    .count(),
+                1,
+                "{result:?}: exactly one completion (kb/ADR-0011 R8)"
+            );
             assert_eq!(statuses(&o), status, "{result:?}");
         }
     }
