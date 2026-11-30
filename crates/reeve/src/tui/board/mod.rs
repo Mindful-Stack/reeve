@@ -248,6 +248,15 @@ impl State {
         }
     }
 
+    /// The read a pending mark waited for failed, and no other read is queued: the urgency actions act again on the
+    /// mark the board holds (the failure is in the status line and the board shows it is stale), and the server
+    /// refuses what no longer applies. Without this, `u`, `U` and `p` would wait until a manual refresh.
+    fn release_mark_gates(&mut self) {
+        for e in self.entries.values_mut() {
+            e.mark_pending = false;
+        }
+    }
+
     fn apply_reply(&mut self, sent: Seq, story: &StoryDto) {
         if let Some(e) = self.entries.get_mut(&story.key)
             && e.seq < sent
@@ -330,8 +339,16 @@ impl State {
                     Completion::Failed(f) => {
                         o.status(format!("refresh failed: {}", describe(&f)));
                         self.stale = Some(describe(&f));
+                        if !self.queued {
+                            self.release_mark_gates();
+                        }
                     }
-                    other => self.stale = Some(format!("unexpected reply: {other:?}")),
+                    other => {
+                        self.stale = Some(format!("unexpected reply: {other:?}"));
+                        if !self.queued {
+                            self.release_mark_gates();
+                        }
+                    }
                 }
                 if std::mem::take(&mut self.queued) {
                     o.extend(self.request_load());

@@ -1421,6 +1421,23 @@ fn after_a_renewal_the_mark_actions_wait_for_the_fresh_read() {
 }
 
 #[test]
+fn a_failed_read_after_a_renewal_does_not_strand_the_mark_actions() {
+    let mut sim = Sim::loaded(TokenKind::Interactive, vec![my_stale_story(3)]);
+    sim.char('u');
+    sim.reply(is_renew, Completion::Ok(Reply::WarRoom(vec![])));
+    // The read the renewal caused fails, and nothing else will read again: the failure shows, and the gate opens.
+    sim.reply(
+        is_stories,
+        Completion::Failed(Failure::Transport("timed out".into())),
+    );
+    assert!(!sim.has_pending(is_stories), "no read in flight");
+    assert_eq!(sim.status(), "refresh failed: no answer: timed out");
+    assert!(!sim.s.board.get(&key("ABC-1")).unwrap().mark_pending);
+    sim.char('u');
+    assert!(sim.has_pending(is_renew), "the mark actions act again");
+}
+
+#[test]
 fn a_refused_renewal_changes_nothing_and_says_why() {
     let mut sim = Sim::loaded(TokenKind::Interactive, vec![my_stale_story(3)]);
     sim.char('u');
