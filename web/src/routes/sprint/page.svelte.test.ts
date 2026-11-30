@@ -885,6 +885,71 @@ describe('gates, the first bucket and its "+ goal"', () => {
 		onLiveHandler?.();
 		await settle(() => expect(q('form', q('[data-testid="bucket-ABC-7"]')!)).toBeNull());
 	});
+
+	describe('"Finish discovery" (GRA-646)', () => {
+		const mark = { at: '2026-11-01T00:00:00Z', by: 'ana@example.com' };
+		function bucket(...rows: ReturnType<typeof bucketInitiative>[]) {
+			net.planning = planning({ first_bucket: 'Now', first_bucket_initiatives: rows });
+			net.sprints!.draft = draft([]);
+		}
+
+		it('an in-discovery row without a goal offers both buttons; with a goal neither new one; a discovery-complete one only "+ goal"', async () => {
+			bucket(
+				bucketInitiative({ key: 'ABC-7', title: 'Bookings' }),
+				bucketInitiative({ key: 'ABC-8', title: 'Payments', goals: [bucketGoal({ id: 3 })] }),
+				bucketInitiative({ key: 'ABC-9', title: 'Reports', discovery_complete: mark })
+			);
+			await open();
+			const row = (k: string) => q(`[data-testid="bucket-${k}"]`)!;
+			expect([button('+ goal for ABC-7', row('ABC-7')), button('Finish discovery for ABC-7', row('ABC-7'))].every(Boolean)).toBe(true);
+			expect([button('+ goal for ABC-8', row('ABC-8')), button('Finish discovery for ABC-8', row('ABC-8'))]).toEqual([undefined, undefined]);
+			expect(button('+ goal for ABC-9', row('ABC-9'))).toBeDefined();
+			expect(button('Finish discovery for ABC-9', row('ABC-9'))).toBeUndefined();
+		});
+
+		// Distinguishes a prefilled form from the empty "+ goal" one, and one write from a write plus a discovery mark.
+		it('opens the same form prefilled, editable, and sends one POST /goals linking the initiative', async () => {
+			bucket(bucketInitiative({ key: 'ABC-7', title: 'Bookings' }));
+			await open();
+			const row = q('[data-testid="bucket-ABC-7"]')!;
+			button('Finish discovery for ABC-7', row)!.click();
+			flushSync();
+			const form = q<HTMLFormElement>('form', row)!;
+			expect(form.getAttribute('aria-label')).toBe('New goal for next sprint · linked to ABC-7');
+			const outcome = q<HTMLInputElement>('input[name="outcome"]', form)!;
+			const check = q<HTMLInputElement>('input[name="check"]', form)!;
+			expect([outcome.value, check.value]).toEqual(['Finish discovery for ABC-7 Bookings', 'ABC-7 and its epics are marked discovery complete']);
+			expect(button('Finish discovery for ABC-7', row)).toBeUndefined();
+			type(check, 'ABC-7 is marked discovery complete');
+			flushSync();
+			button('Add goal', form)!.click();
+			await settle(() => expect(writes('/api/v1/goals')).toHaveLength(1));
+			expect(writes('/api/v1/goals')[0].body).toMatchObject({ outcome: 'Finish discovery for ABC-7 Bookings', check: 'ABC-7 is marked discovery complete', links: ['ABC-7'] });
+			expect(net.writes.map((w) => w.path)).toEqual(['/api/v1/goals']);
+		});
+
+		it('"+ goal" still opens an empty form, and Cancel returns focus to the button that opened it', async () => {
+			bucket(bucketInitiative({ key: 'ABC-7', title: 'Bookings' }));
+			await open();
+			const row = q('[data-testid="bucket-ABC-7"]')!;
+			button('+ goal for ABC-7', row)!.click();
+			flushSync();
+			expect(q<HTMLInputElement>('input[name="outcome"]', row)!.value).toBe('');
+			button('Cancel', row)!.click();
+			await settle(() => expect(document.activeElement).toBe(button('+ goal for ABC-7', row)));
+			button('Finish discovery for ABC-7', row)!.click();
+			await settle(() => expect(document.activeElement).toBe(q('input[name="outcome"]', row)));
+			button('Cancel', row)!.click();
+			await settle(() => expect(document.activeElement).toBe(button('Finish discovery for ABC-7', row)));
+			// The Finish form's prefill does not carry over: "+ goal" opens empty again after it.
+			button('+ goal for ABC-7', row)!.click();
+			flushSync();
+			expect(q<HTMLInputElement>('input[name="outcome"]', row)!.value).toBe('');
+			expect(q<HTMLInputElement>('input[name="check"]', row)!.value).toBe('');
+			button('Cancel', row)!.click();
+			await settle(() => expect(document.activeElement).toBe(button('+ goal for ABC-7', row)));
+		});
+	});
 });
 
 describe('goal rows and the two columns', () => {
