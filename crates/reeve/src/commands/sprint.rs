@@ -3,6 +3,7 @@ use crate::client::{Client, Outcome};
 use clap::Subcommand;
 use reeve_protocol::*;
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 #[derive(Subcommand)]
 pub enum Sprint {
@@ -16,7 +17,8 @@ pub enum Sprint {
     Ls,
     /// Show the goals of the active sprint and the next with the initiatives they reach and what they wait on, then the
     /// first horizon bucket's initiatives with their goals. `!` marks a goal that reaches an initiative outside that
-    /// bucket, or none. --json prints the planning answer alone.
+    /// bucket, or none. A next-sprint goal says how many earlier openings left it out. --json prints the planning answer
+    /// alone.
     Planning,
     /// Open the draft sprint (interactive tokens only); this creates the next draft.
     Open {
@@ -221,18 +223,25 @@ pub async fn run(c: &Client, s: Sprint, json: bool) -> anyhow::Result<i32> {
             crate::render::sprint_list,
         ),
         // `--json` makes one read, `GET /sprints/planning`, so a failure of `GET /sprints` cannot fail a call that never
-        // needed it; the text also reads `GET /sprints` for the goals' wording and counts.
+        // needed it; the text also reads `GET /sprints` for the goals' wording and counts, and the `opened` entries for
+        // how often a draft goal was left out.
         Sprint::Planning if json => finish(
             c.get::<SprintPlanningDto>("/sprints/planning").await?,
             json,
             |_| String::new(),
         ),
         Sprint::Planning => match c.get::<SprintsDto>("/sprints").await? {
-            Outcome::Ok(sprints) => finish(
-                c.get::<SprintPlanningDto>("/sprints/planning").await?,
-                json,
-                |p| crate::render::sprint_planning(&sprints, p),
-            ),
+            Outcome::Ok(sprints) => {
+                let planning = c.get::<SprintPlanningDto>("/sprints/planning").await?;
+                // Only after the planning answer: a failed planning read makes no third request.
+                let left_out = match planning {
+                    Outcome::Ok(_) => times_left_out(c, &sprints).await,
+                    _ => BTreeMap::new(),
+                };
+                finish(planning, json, |p| {
+                    crate::render::sprint_planning(&sprints, p, &left_out)
+                })
+            }
             other => finish(carry::<_, SprintPlanningDto>(other), json, |_| {
                 String::new()
             }),
@@ -310,9 +319,101 @@ pub async fn run(c: &Client, s: Sprint, json: bool) -> anyhow::Result<i32> {
     })
 }
 
+/// The most entries `GET /activity` answers; a full answer may miss older openings, so it gives no counts.
+const ACTIVITY_CAP: usize = 500;
+
+/// How many `opened` entries name each goal in `left_out` (GRA-645). Planning never reads the activity log
+/// (kb/ADR-0010's observation of 2026-11-04); the CLI counts, as kb/ADR-0026's consequences allow. None when `entries`
+/// is a full answer.
+fn left_out_counts(goals: &[GoalDto], entries: &[ActivityEntryDto]) -> Option<BTreeMap<i64, u32>> {
+    if entries.len() >= ACTIVITY_CAP {
+        return None;
+    }
+    let mut out = BTreeMap::new();
+    for g in goals {
+        let n = entries
+            .iter()
+            .filter(|e| {
+                e.payload
+                    .get("left_out")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|ids| ids.iter().any(|id| id.as_i64() == Some(g.id)))
+            })
+            .count() as u32;
+        if n > 0 {
+            out.insert(g.id, n);
+        }
+    }
+    Some(out)
+}
+
+/// The left-out read for the draft's goals: the `opened` entries since the oldest draft goal was created. Empty without
+/// draft goals (nothing is read), and on a failed or saturated read: no count prints and the command still succeeds.
+async fn times_left_out(c: &Client, sprints: &SprintsDto) -> BTreeMap<i64, u32> {
+    let goals = sprints
+        .draft
+        .as_ref()
+        .map(|d| d.goals.as_slice())
+        .unwrap_or_default();
+    let Some(since) = goals.iter().map(|g| g.created_at).min() else {
+        return BTreeMap::new();
+    };
+    let q = [
+        ("entity_type", "sprint".to_string()),
+        ("action", "opened".to_string()),
+        (
+            "since",
+            since.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
+        ),
+        ("limit", ACTIVITY_CAP.to_string()),
+    ];
+    match c.get_query::<Vec<ActivityEntryDto>>("/activity", &q).await {
+        Ok(Outcome::Ok(entries)) => left_out_counts(goals, &entries).unwrap_or_default(),
+        _ => BTreeMap::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn goal(id: i64) -> GoalDto {
+        serde_json::from_value(serde_json::json!({"id":id,"sprint_id":5,"outcome":"o","check":"c","owner":"dan@example.com",
+            "notes":"","confidence":null,"confidence_note":null,"confidence_at":null,"suggested_confidence":null,
+            "suggested_note":null,"suggested_at":null,"suggested_by":null,"verdict":null,"verdict_note":null,"version":1,
+            "created_at":"2026-11-03T09:00:00Z","links":[]}))
+        .unwrap()
+    }
+    fn opened(id: i64, left_out: serde_json::Value) -> ActivityEntryDto {
+        serde_json::from_value(serde_json::json!({"id":id,"at":"2026-11-04T09:00:00Z","actor":"dan@example.com",
+            "via":"interactive","entity_type":"sprint","entity_key":"4","action":"opened","payload":{"left_out":left_out}}))
+        .unwrap()
+    }
+
+    /// Counts ids, not entries: 3 for goal 12, 1 for 13, none for 14, which an opening that left others out never
+    /// named; a payload without a list counts for nobody; a saturated answer gives no counts at all.
+    #[test]
+    fn left_out_counts_count_each_goals_openings() {
+        use serde_json::json;
+        let goals = [goal(12), goal(13), goal(14)];
+        let entries = [
+            opened(30, json!([12])),
+            opened(31, json!([12, 13])),
+            opened(32, json!([12, 99])),
+            opened(33, json!("x")),
+        ];
+        assert_eq!(
+            left_out_counts(&goals, &entries),
+            Some(BTreeMap::from([(12, 3), (13, 1)]))
+        );
+        assert_eq!(left_out_counts(&goals, &[]), Some(BTreeMap::new()));
+        let full: Vec<ActivityEntryDto> = (0..500).map(|i| opened(i, json!([12]))).collect();
+        assert_eq!(left_out_counts(&goals, &full), None);
+        assert_eq!(
+            left_out_counts(&goals, &full[1..]),
+            Some(BTreeMap::from([(12, 499)]))
+        );
+    }
 
     #[test]
     fn a_verdict_argument_parses_its_goal_verdict_and_note() {

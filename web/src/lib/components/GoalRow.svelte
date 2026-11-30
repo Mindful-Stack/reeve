@@ -8,7 +8,7 @@
 	import { today } from '#lib/decisions.ts';
 	import { dayLabel, plural } from '#lib/format.ts';
 	import Avatar from '#lib/ui/Avatar.svelte';
-	import { confidenceLabel, confidenceTone, initiativeTag } from '#lib/sprint.ts';
+	import { confidenceLabel, confidenceTone, initiativeTag, leftOutText } from '#lib/sprint.ts';
 
 	let {
 		goal,
@@ -19,7 +19,8 @@
 		open,
 		ontoggle,
 		lead,
-		controls
+		controls,
+		timesLeftOut
 	}: {
 		goal: Goal;
 		/** What the goal waits on and the initiatives it reaches; absent while the reads raced an opening. */
@@ -37,6 +38,8 @@
 		lead?: Snippet;
 		/** The page's controls for this goal, shown when open. */
 		controls: Snippet;
+		/** How many earlier openings left this next-sprint goal out (GRA-645); undefined or 0 shows nothing. */
+		timesLeftOut?: number;
 	} = $props();
 
 	const tag = $derived(initiativeTag(gates?.initiatives ?? [], firstBucket));
@@ -80,6 +83,9 @@
 			</span>
 		{/if}
 		{#if waits > 0}<span class="waits">waits on {waits}</span>{/if}
+		{#if timesLeftOut}<span class="left-out small" title={leftOutText(timesLeftOut)}
+				><span aria-hidden="true">left out ×{timesLeftOut}</span><span class="visually-hidden">{leftOutText(timesLeftOut)}</span></span
+			>{/if}
 		<span class="muted small links">{plural(goal.links.length, 'link', 'links')}</span>
 		{#if progress}
 			<progress max={Math.max(total, 1)} value={progress.completed} aria-hidden="true"></progress>
@@ -106,7 +112,7 @@
 				</ul>
 			{/if}
 			<p class="muted">Owner: {goal.owner}</p>
-			{#if !active}<p class="muted">Waiting since {waitingSince}</p>{/if}
+			{#if !active}<p class="muted" data-testid="waiting">Waiting since {waitingSince}{#if timesLeftOut}{' '}· {leftOutText(timesLeftOut)}{/if}</p>{/if}
 			<p>We'll know when: {goal.check}</p>
 			{#if goal.notes}<p class="notes">{goal.notes}</p>{/if}
 			{#if active}
@@ -165,6 +171,7 @@
 	}
 	.tag,
 	.waits,
+	.left-out,
 	.small {
 		flex: none;
 		font-size: 12px;
@@ -197,6 +204,7 @@
 		color: var(--warn);
 	}
 	.waits,
+	.left-out,
 	.warn-text {
 		color: var(--warn);
 	}

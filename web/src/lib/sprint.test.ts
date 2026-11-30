@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { GoalProgress, SprintCounts, Sprints } from '#lib/api/types.ts';
-import { goal, goalInitiative, sprint, sprintView } from '#lib/test/fixtures.ts';
+import { activity, goal, goalInitiative, sprint, sprintView } from '#lib/test/fixtures.ts';
 import words from './promise.fixture.json';
 import {
+	ACTIVITY_CAP,
+	leftOutCounts,
+	leftOutSince,
+	leftOutText,
 	promisesHeading,
 	blockedText,
 	confidenceLabel,
@@ -287,5 +291,48 @@ describe('goalHolds', () => {
 		expect(goalHolds(1)).toBe("holds 1 of this goal's stories");
 		expect(goalHolds(3)).toBe("holds 3 of this goal's stories");
 		expect(goalHolds(0)).toBe("holds 0 of this goal's stories");
+	});
+});
+
+describe('left-out counts', () => {
+	const opened = (id: number, left_out: number[]) => activity({ id, entity_type: 'sprint', entity_key: String(id), action: 'opened', payload: { starts_on: '2026-11-03', ends_on: '2026-11-17', next_draft: 9, left_out } });
+
+	it('reads since the oldest draft goal, and not at all without one', () => {
+		expect(leftOutSince([goal({ id: 1, created_at: '2026-11-10T09:00:00Z' }), goal({ id: 2, created_at: '2026-11-03T12:00:00Z' })])).toBe('2026-11-03T12:00:00Z');
+		expect(leftOutSince([])).toBeNull();
+	});
+
+	// RFC 3339 strings with and without a fraction mis-order as strings ('.' sorts before 'Z'): the instants decide.
+	it('picks the earlier of two goals in the same second that differ only by a fraction', () => {
+		const whole = goal({ id: 1, created_at: '2026-11-03T09:00:00Z' });
+		const half = goal({ id: 2, created_at: '2026-11-03T09:00:00.500Z' });
+		expect(leftOutSince([whole, half])).toBe('2026-11-03T09:00:00Z');
+		expect(leftOutSince([half, whole])).toBe('2026-11-03T09:00:00Z');
+	});
+
+	// Distinguishes counting entries from counting ids: goal 5 appears in three entries, goal 6 in one, goal 7 in none
+	// although an opening left others out after it was created.
+	it('counts the openings whose left_out names each goal, 0, 1 and 3, and omits a goal never left out', () => {
+		const goals = [goal({ id: 5 }), goal({ id: 6 }), goal({ id: 7 })];
+		const entries = [opened(30, [5]), opened(31, [5, 6]), opened(32, [5, 8]), opened(33, [8])];
+		expect(leftOutCounts(goals, entries)).toEqual(new Map([[5, 3], [6, 1]]));
+		expect(leftOutCounts(goals, [])).toEqual(new Map());
+	});
+
+	it('ignores an entry whose payload names no ids (an older or malformed entry)', () => {
+		expect(leftOutCounts([goal({ id: 5 })], [activity({ action: 'opened', payload: {} }), activity({ action: 'opened', payload: { left_out: 'x' } })])).toEqual(new Map());
+	});
+
+	// A full answer may miss older openings (the route has no cursor): no count rather than a short one.
+	it('gives no counts for a saturated answer', () => {
+		const entries = Array.from({ length: ACTIVITY_CAP }, (_, i) => opened(i + 1, [5]));
+		expect(ACTIVITY_CAP).toBe(500);
+		expect(leftOutCounts([goal({ id: 5 })], entries)).toBeNull();
+		expect(leftOutCounts([goal({ id: 5 })], entries.slice(1))).toEqual(new Map([[5, 499]]));
+	});
+
+	it('says the full sentence', () => {
+		expect(leftOutText(1)).toBe('Left out of 1 earlier sprint');
+		expect(leftOutText(3)).toBe('Left out of 3 earlier sprints');
 	});
 });

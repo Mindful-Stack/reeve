@@ -8,7 +8,7 @@ use crate::terminal::{block, line};
 use crate::urgency::{own_mark_text, urgent_lines, urgent_marker};
 use chrono::{DateTime, Utc};
 use reeve_protocol::*;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 
 pub fn state_word(s: DeliveryState) -> &'static str {
@@ -1444,16 +1444,21 @@ fn goal_initiatives(g: &GoalGatesDto, marked: bool) -> String {
         .join(", ")
 }
 
-/// One goal's lines under its sprint: outcome, initiatives (or that the planning answer lacks the goal), owner, counts
-/// when given (the active sprint's, under the membership rule, kb/ADR-0014 R2) and what its work waits on.
+/// One goal's lines under its sprint: outcome (with how many earlier openings left it out, when any), initiatives (or
+/// that the planning answer lacks the goal), owner, counts when given (the active sprint's, under the membership rule,
+/// kb/ADR-0014 R2) and what its work waits on.
 fn planned_goal(
     out: &mut String,
     g: &GoalDto,
     gates: Option<&GoalGatesDto>,
     counts: Option<&SprintCountsDto>,
     marked: bool,
+    left_out: u32,
 ) {
     let _ = write!(out, "\n  goal #{} {}", g.id, line(&g.outcome));
+    if left_out > 0 {
+        let _ = write!(out, " · left out of {left_out} earlier");
+    }
     match gates {
         Some(gg) => {
             let _ = write!(out, "\n    initiatives: {}", goal_initiatives(gg, marked));
@@ -1542,10 +1547,15 @@ fn bucket_section(bucket: &str, p: &SprintPlanningDto) -> String {
 
 /// `reeve sprint planning`: the active sprint ("This sprint") and the draft ("Next sprint"), each goal with the
 /// initiatives its links reach, its owner, its counts when its sprint is active (under the membership rule,
-/// kb/ADR-0014 R2) and what its work waits on, each gate with how many of the goal's todo stories it holds; then the
-/// first horizon bucket's initiatives with their goals. The mark `!` is for display: a goal may link to any initiative
-/// or none (kb/ADR-0014 R3).
-pub fn sprint_planning(x: &SprintsDto, p: &SprintPlanningDto) -> String {
+/// kb/ADR-0014 R2) and what its work waits on, each gate with how many of the goal's todo stories it holds; a
+/// next-sprint goal with how many earlier openings left it out (`left_out`, which the command counts; 0 prints
+/// nothing); then the first horizon bucket's initiatives with their goals. The mark `!` is for display: a goal may link
+/// to any initiative or none (kb/ADR-0014 R3).
+pub fn sprint_planning(
+    x: &SprintsDto,
+    p: &SprintPlanningDto,
+    left_out: &BTreeMap<i64, u32>,
+) -> String {
     let marked = p.first_bucket.is_some();
     let gates = |id: i64| p.goals.iter().find(|g| g.goal_id == id);
     let mut parts = vec![];
@@ -1556,14 +1566,21 @@ pub fn sprint_planning(x: &SprintsDto, p: &SprintPlanningDto) -> String {
             s.id, s.starts_on, s.ends_on
         );
         for g in &s.goals {
-            planned_goal(&mut out, g, gates(g.id), Some(&a.counts), marked);
+            planned_goal(&mut out, g, gates(g.id), Some(&a.counts), marked, 0);
         }
         parts.push(out);
     }
     if let Some(d) = &x.draft {
         let mut out = format!("Next sprint #{} {} – {}", d.id, d.starts_on, d.ends_on);
         for g in &d.goals {
-            planned_goal(&mut out, g, gates(g.id), None, marked);
+            planned_goal(
+                &mut out,
+                g,
+                gates(g.id),
+                None,
+                marked,
+                left_out.get(&g.id).copied().unwrap_or(0),
+            );
         }
         parts.push(out);
     }
@@ -3984,7 +4001,14 @@ mod tests {
                 },
             ],
         };
-        let out = sprint_planning(&sprints, &p);
+        let out = sprint_planning(&sprints, &p, &BTreeMap::from([(20, 3), (12, 2)]));
+        // The draft goal says how often it was left out; an active goal never does, whatever the map holds.
+        assert!(
+            out.contains("goal #20 Reports work · left out of 3 earlier\n"),
+            "{out}"
+        );
+        assert!(out.contains("goal #12 Bookings work\n"), "{out}");
+        assert!(out.contains("goal #21 Tidy up\n"), "{out}");
         assert!(out.contains("This sprint #2"), "{out}");
         assert!(out.contains(MEMBERSHIP_RULE), "{out}");
         assert!(
@@ -4000,7 +4024,7 @@ mod tests {
         );
         // One initiative outside the bucket marks only that one; a goal reaching none is marked too.
         assert!(
-            out.contains("goal #20 Reports work\n    initiatives: ABC-1 Now, ABC-5 Later !"),
+            out.contains("goal #20 Reports work · left out of 3 earlier\n    initiatives: ABC-1 Now, ABC-5 Later !"),
             "{out}"
         );
         assert!(
@@ -4043,7 +4067,7 @@ mod tests {
                 goals: vec![bucket_goal(12, "Bookings work", true)],
             }],
         };
-        let out = sprint_planning(&sprints, &p);
+        let out = sprint_planning(&sprints, &p, &BTreeMap::new());
         assert!(
             out.contains("goal #13 Newly added\n    initiatives: (not in the planning answer)\n"),
             "{out}"
@@ -4054,7 +4078,7 @@ mod tests {
         );
         assert!(!out.contains("no goal"), "{out}");
         p.first_bucket_initiatives = vec![];
-        let out = sprint_planning(&sprints, &p);
+        let out = sprint_planning(&sprints, &p, &BTreeMap::new());
         assert!(out.ends_with("Now initiatives\n  none"), "{out}");
     }
 
@@ -4074,7 +4098,7 @@ mod tests {
             first_bucket: None,
             first_bucket_initiatives: vec![],
         };
-        let out = sprint_planning(&sprints, &p);
+        let out = sprint_planning(&sprints, &p, &BTreeMap::new());
         assert!(out.contains("initiatives: no initiative\n"), "{out}");
         assert!(!out.contains('!'), "{out}");
         assert!(!out.contains("initiatives\n  "), "{out}");
@@ -4086,6 +4110,7 @@ mod tests {
                 today: None,
             },
             &p,
+            &BTreeMap::new(),
         );
         assert_eq!(
             empty,
@@ -4115,6 +4140,7 @@ mod tests {
                 today: None,
             },
             &p,
+            &BTreeMap::new(),
         );
         assert_eq!(
             out,
@@ -4433,7 +4459,7 @@ mod tests {
         };
         let (sprints, paths) = full_sprints(false);
         let shown = assert_one_line(&(sprints, planning), &paths.under("/0"), |(x, p)| {
-            sprint_planning(x, p)
+            sprint_planning(x, p, &BTreeMap::new())
         });
         assert_shown(
             &shown,

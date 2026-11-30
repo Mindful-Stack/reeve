@@ -211,4 +211,26 @@ describe('a goal row', () => {
 		b.querySelectorAll('[aria-hidden="true"]').forEach((e) => e.remove());
 		expect(b.textContent!.trim()).toBe('Customers book');
 	});
+
+	it('says how often a next-sprint goal was left out: "left out ×N" after "waits on", the full sentence to a reader', () => {
+		show({ active: false, progress: undefined, timesLeftOut: 3 });
+		const mark = row().querySelector('.left-out')!;
+		expect(text(mark.querySelector('[aria-hidden="true"]'))).toBe('left out ×3');
+		expect(text(mark.querySelector('.visually-hidden'))).toBe('Left out of 3 earlier sprints');
+		expect(row().querySelector('.waits')!.compareDocumentPosition(mark) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+	});
+
+	it('repeats the sentence beside "Waiting since" when open', () => {
+		show({ active: false, progress: undefined, open: true, timesLeftOut: 1, goal: goal({ id: 7, sprint_id: 2, created_at: '2026-11-03T12:00:00Z' }) });
+		expect(text(row().querySelector('[data-testid="waiting"]'))).toBe('Waiting since 3 Nov · Left out of 1 earlier sprint');
+	});
+
+	it('shows nothing for 0 or no count', () => {
+		for (const timesLeftOut of [0, undefined]) {
+			show({ active: false, progress: undefined, open: true, timesLeftOut });
+			expect(row().querySelector('.left-out')).toBeNull();
+			expect(text(row())).not.toContain('Left out');
+			cleanup();
+		}
+	});
 });
