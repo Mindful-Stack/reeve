@@ -536,16 +536,7 @@ impl SprintPromise {
         if !in_sprint(sp.on(), previous_ends, ends) {
             return None;
         }
-        Some(SprintPromise {
-            key,
-            title,
-            on: sp.on(),
-            held_by: sp.held_by(),
-            to: sp.holding().to.clone(),
-            state,
-            done_on: sp.done_on,
-            days: sp.days,
-        })
+        Some(SprintPromise::row(key, title, &sp, state))
     }
     /// The active sprint's earlier, unfinished row (GRA-648): an open or overdue promise whose effective date is on or
     /// before `after`, the previous sprint's planned end. None for a later date (the sprint's own, `listed`) and for a
@@ -560,7 +551,12 @@ impl SprintPromise {
         if sp.on() > after || !matches!(state, State::Open | State::Overdue) {
             return None;
         }
-        Some(SprintPromise {
+        Some(SprintPromise::row(key, title, &sp, state))
+    }
+    /// The row both lists send for `sp`, once its constructor has decided it belongs there: one construction, so a
+    /// listed row and an earlier one carry the same fields for the same promise.
+    fn row(key: Key, title: String, sp: &StoryPromise, state: State) -> SprintPromise {
+        SprintPromise {
             key,
             title,
             on: sp.on(),
@@ -569,7 +565,7 @@ impl SprintPromise {
             state,
             done_on: sp.done_on,
             days: sp.days,
-        })
+        }
     }
     pub fn key(&self) -> &Key {
         &self.key
