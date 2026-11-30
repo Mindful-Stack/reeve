@@ -6444,9 +6444,17 @@ fn sprint_planning_json_reads_only_the_planning_answer() {
     assert!(!value.contains_key("sprints"), "{v}");
 }
 
-/// The text reads the sprints, then the planning answer, and prints what both give.
-#[test]
-fn sprint_planning_text_reads_the_sprints_then_the_planning_answer() {
+/// The left-out read `sprint planning`'s text makes for `sprint_json`'s draft, whose one goal was created at 09:00 on
+/// 3 Nov. The query is URL-encoded as the client sends it (`:` as `%3A`).
+const OPENINGS: &str = "GET /api/v1/activity?entity_type=sprint&action=opened&since=2026-11-03T09%3A00%3A00Z&limit=500";
+
+fn opened_entry(id: i64, left_out: &[i64]) -> serde_json::Value {
+    serde_json::json!({"id":id,"at":"2026-11-04T09:00:00Z","actor":"dan@example.com","via":"interactive",
+        "entity_type":"sprint","entity_key":"4","action":"opened","payload":{"left_out":left_out}})
+}
+
+/// `sprint planning`'s text with this answer to the left-out read: its exit status and output.
+fn planning_text_with(openings: (u16, serde_json::Value)) -> (Option<i32>, String) {
     let (url, server) = serve(vec![
         (
             "GET /api/v1/sprints",
@@ -6458,21 +6466,81 @@ fn sprint_planning_text_reads_the_sprints_then_the_planning_answer() {
             200,
             ok(planning_json(Some(12))),
         ),
+        (OPENINGS, openings.0, openings.1),
     ]);
     let out = reeve_at(&url, &["sprint", "planning"]);
     server.join().unwrap();
-    assert_eq!(
+    (
         out.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let text = String::from_utf8_lossy(&out.stdout);
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    )
+}
+
+/// The text reads the sprints, then the planning answer, then the openings (the fake server fails the test on any
+/// other request line), and prints what they give.
+#[test]
+fn sprint_planning_text_reads_the_sprints_then_the_planning_answer() {
+    let (code, text) = planning_text_with((200, ok(serde_json::json!([]))));
+    assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("Next sprint #5"), "{text}");
     assert!(
         text.contains("goal #12 Bookings work\n    initiatives: no initiative\n"),
         "{text}"
     );
+}
+
+/// The text counts the openings that left the draft goal out: 1 and 3; none for a goal created after the openings
+/// that left others out.
+#[test]
+fn sprint_planning_says_how_often_a_draft_goal_was_left_out() {
+    for (entries, want) in [
+        (
+            vec![opened_entry(30, &[12])],
+            Some("goal #12 Bookings work · left out of 1 earlier\n"),
+        ),
+        (
+            vec![
+                opened_entry(30, &[12]),
+                opened_entry(31, &[12, 13]),
+                opened_entry(32, &[12]),
+            ],
+            Some("goal #12 Bookings work · left out of 3 earlier\n"),
+        ),
+        (vec![opened_entry(30, &[13])], None),
+    ] {
+        let (code, text) = planning_text_with((200, ok(serde_json::Value::from(entries))));
+        assert_eq!(code, Some(0), "{text}");
+        match want {
+            Some(w) => assert!(text.contains(w), "{text}"),
+            None => assert!(
+                text.contains("goal #12 Bookings work\n") && !text.contains("left out"),
+                "{text}"
+            ),
+        }
+    }
+}
+
+/// A failed or a saturated left-out read omits every count and still exits 0.
+#[test]
+fn sprint_planning_omits_the_counts_when_the_left_out_read_fails_or_is_full() {
+    let failed = (
+        500,
+        serde_json::json!({"outcome":"error","code":"internal","message":"boom"}),
+    );
+    let full = (
+        200,
+        ok(serde_json::Value::from(
+            (0..500).map(|i| opened_entry(i, &[12])).collect::<Vec<_>>(),
+        )),
+    );
+    for answer in [failed, full] {
+        let (code, text) = planning_text_with(answer);
+        assert_eq!(code, Some(0), "{text}");
+        assert!(
+            text.contains("goal #12 Bookings work\n") && !text.contains("left out"),
+            "{text}"
+        );
+    }
 }
 
 /// Each `reeve template` command sends one request, to the route and with the body the API defines.
