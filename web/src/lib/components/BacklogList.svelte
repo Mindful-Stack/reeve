@@ -141,7 +141,7 @@
 			<span class="key">{s.key}</span>
 			{#if s.urgent_sources.length > 0}
 				<UrgentChip
-					line={urgentLine(s.urgent_mark, s.urgent_sources, s.key, new Date(), (x) => (x.item === 'epic' && x.key === s.epic && s.epic ? epicTitle.get(s.epic) : undefined))}
+					line={urgentLine(s.urgent_mark, s.urgent_sources, s.key, (x) => (x.item === 'epic' && x.key === s.epic && s.epic ? epicTitle.get(s.epic) : undefined))}
 				/>
 			{/if}
 			<a class="title" data-sveltekit-reset="false" href={href(s.key)}

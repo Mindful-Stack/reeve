@@ -88,9 +88,23 @@ vi.mock('#lib/api/client.ts', async (orig) => {
 		if ((method === 'POST' || method === 'DELETE') && path === '/api/v1/epics/ABC-5/urgent') {
 			s.urgentWrites.push({ method, path, body });
 			if (s.urgentFail) return failure('boom');
-			const mark = method === 'POST' ? { at: '2026-11-09T08:00:00Z', by: 'dan@example.com', reason: (body as { reason: string | null }).reason, expires_at: '2099-01-01T00:00:00Z', active: true, done: false } : null;
+			const mark = method === 'POST' ? { at: '2026-11-09T08:00:00Z', by: 'dan@example.com', reason: (body as { reason: string | null }).reason, stale_since: '2099-01-01T00:00:00Z', stale: false, age_days: 0, done: false } : null;
 			s.epic = { ...s.epic, urgent_mark: mark, urgent_sources: mark ? [{ key: 'ABC-5', item: 'epic' }] : [] };
 			return s.epic;
+		}
+		// The war room: a renewal makes the epic's mark fresh, a conversion sets the promise and clears the mark.
+		if (method === 'POST' && (path === '/api/v1/war-room/renew' || path === '/api/v1/war-room/promise')) {
+			s.urgentWrites.push({ method, path, body });
+			if (path === '/api/v1/war-room/renew') {
+				if (s.urgentFail) return failure('boom');
+				s.epic = { ...s.epic, urgent_mark: s.epic.urgent_mark && { ...s.epic.urgent_mark, stale: false, age_days: 0 } };
+			} else {
+				if (s.promiseFail) return failure('the date 2026-11-01 is past: promise today or later', 400, 'validation');
+				const on = (body as { on?: string }).on ?? '2026-11-24';
+				const fact = { on, to: null, by: 'dan@example.com', at: '2026-11-12T08:00:00Z' };
+				s.epic = { ...s.epic, urgent_mark: null, urgent_sources: [], promise: { fact, due: 'this_sprint', past: false } };
+			}
+			return [];
 		}
 		if ((method === 'POST' || method === 'DELETE') && path === '/api/v1/epics/ABC-5/promise') {
 			s.promiseWrites.push({ method, body });
@@ -848,7 +862,7 @@ describe('epic page: Add decision across a page change', () => {
 });
 
 describe('epic page: urgent mark', () => {
-	const mark = (over: Record<string, unknown> = {}) => ({ at: '2026-11-01T08:00:00Z', by: 'dan@example.com', reason: 'Customer down', expires_at: '2099-01-01T00:00:00Z', active: true, done: false, ...over });
+	const mark = (over: Record<string, unknown> = {}) => ({ at: '2026-11-01T08:00:00Z', by: 'dan@example.com', reason: 'Customer down', stale_since: '2099-01-01T00:00:00Z', stale: false, age_days: 0, done: false, ...over });
 	const menu = async () => {
 		(document.body.querySelector('button[aria-label="Actions for ABC-5"]') as HTMLButtonElement).click();
 		await vi.waitFor(() => {
@@ -917,29 +931,145 @@ describe('epic page: urgent mark', () => {
 		expect(document.body.querySelector('[data-testid="urgent-line"]')!.textContent).not.toContain('marked by');
 	});
 
-	it('shows an expired own mark with Re-mark (prefilled) and Clear', async () => {
-		const expires = new Date(Date.now() - 3 * 86_400_000 - 3_600_000).toISOString();
-		net.epic = { ...net.epic, urgent_mark: mark({ active: false, expires_at: expires }), urgent_sources: [] };
+	it('shows a stale own mark on its urgent line with its age', async () => {
+		net.epic = { ...net.epic, urgent_mark: mark({ stale: true, age_days: 16 }), urgent_sources: [{ key: 'ABC-5', item: 'epic' }] };
 		await open();
-		const line = document.body.querySelector('[data-testid="urgent-expired"]')!;
-		expect(line.textContent).toContain('Urgent mark expired 3 d ago');
-		(line.querySelector('button[aria-label="Re-mark ABC-5"]') as HTMLButtonElement).click();
-		flushSync();
-		expect((document.body.querySelector('dialog input') as HTMLInputElement).value).toBe('Customer down');
-		(document.body.querySelector('dialog form') as HTMLFormElement).requestSubmit();
-		await vi.waitFor(() => expect(net.urgentWrites).toHaveLength(1));
-		expect(net.urgentWrites[0]).toMatchObject({ method: 'POST', body: { reason: 'Customer down' } });
 		await vi.waitFor(() => {
 			flushSync();
-			expect(document.body.querySelector('[data-testid="urgent-expired"]')).toBeNull();
+			expect(document.body.querySelector('[data-testid="urgent-line"]')!.textContent).toContain("marked by dan, 16 d ago · 'Customer down' · stale");
+		});
+		expect(document.body.querySelector('[data-testid="urgent-line"] .urgent-chip')!.getAttribute('title')).not.toContain('stale');
+		expect(document.body.textContent).not.toContain('expired');
+		expect(item(await menu(), 'Clear urgent mark'), 'Clear stays in the Actions menu').toBeDefined();
+	});
+
+	const staleEpic = () => {
+		net.epic = { ...net.epic, urgent_mark: mark({ stale: true, age_days: 16 }), urgent_sources: [{ key: 'ABC-5', item: 'epic' }] };
+	};
+	const lineButton = (label: string) => document.body.querySelector<HTMLButtonElement>(`[data-testid="urgent-line"] button[aria-label="${label}"]`);
+	const actions = () => document.body.querySelector('button[aria-label="Actions for ABC-5"]');
+	async function stale() {
+		staleEpic();
+		await open();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.querySelector('[data-testid="urgent-line"]')!.textContent).toContain('Still urgent?');
+		});
+	}
+
+	it('renews a stale own mark through the war room', async () => {
+		await stale();
+		const renew = lineButton('Renew urgent mark on ABC-5')!;
+		renew.focus();
+		renew.click();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.querySelector('[data-testid="urgent-line"]')!.textContent).not.toContain('Still urgent?');
+			expect(document.activeElement).toBe(actions());
+		});
+		expect(net.urgentWrites).toEqual([{ method: 'POST', path: '/api/v1/war-room/renew', body: { items: [{ key: 'ABC-5', item: 'epic' }] } }]);
+		expect(document.body.querySelector('dialog')).toBeNull();
+	});
+
+	it('clears a stale mark with its Clear button', async () => {
+		await stale();
+		lineButton('Clear urgent mark on ABC-5')!.click();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.querySelector('[data-testid="urgent-line"]')).toBeNull();
+		});
+		expect(net.urgentWrites).toEqual([{ method: 'DELETE', path: '/api/v1/epics/ABC-5/urgent', body: null }]);
+	});
+
+	it('moves focus to the Actions menu after the stale line is cleared', async () => {
+		await stale();
+		const clear = lineButton('Clear urgent mark on ABC-5')!;
+		clear.focus();
+		clear.click();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.querySelector('[data-testid="urgent-line"]')).toBeNull();
+			expect(document.activeElement).toBe(actions());
 		});
 	});
 
-	it('clears an expired mark with its Clear button', async () => {
-		net.epic = { ...net.epic, urgent_mark: mark({ active: false, expires_at: '2026-11-01T00:00:00Z' }), urgent_sources: [] };
-		await open();
-		(document.body.querySelector('button[aria-label="Clear urgent mark on ABC-5"]') as HTMLButtonElement).click();
-		await vi.waitFor(() => expect(net.urgentWrites).toEqual([{ method: 'DELETE', path: '/api/v1/epics/ABC-5/urgent', body: null }]));
+	it("keeps the focus on the stale line's Clear button after a failed clear", async () => {
+		await stale();
+		net.urgentFail = true;
+		const clear = lineButton('Clear urgent mark on ABC-5')!;
+		clear.focus();
+		clear.click();
+		clear.blur();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.textContent).toContain('boom');
+			expect(document.activeElement).toBe(lineButton('Clear urgent mark on ABC-5'));
+		});
+	});
+
+	it('turns a stale mark into a promise', async () => {
+		await stale();
+		lineButton('Turn the urgent mark on ABC-5 into a promise')!.click();
+		flushSync();
+		expect(document.body.querySelector('dialog h2')!.textContent).toBe('Turn the urgent mark on ABC-5 into a promise');
+		await vi.waitFor(() => expect(net.sprintsAnswered).toBe(1));
+		const date = document.body.querySelector('dialog input[type="date"]') as HTMLInputElement;
+		date.value = '2026-12-24';
+		date.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+		(document.body.querySelector('dialog form') as HTMLFormElement).requestSubmit();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.querySelector('dialog')).toBeNull();
+			expect(document.body.querySelector('[data-testid="urgent-line"]')).toBeNull();
+			expect(document.body.querySelector('[data-testid="promise-line"]')).not.toBeNull();
+		});
+		expect(net.urgentWrites).toEqual([
+			{ method: 'POST', path: '/api/v1/war-room/promise', body: { item: { key: 'ABC-5', item: 'epic' }, on: '2026-12-24', mark_at: mark().at } }
+		]);
+		expect(net.promiseWrites).toEqual([]);
+	});
+
+	it('posts no conversion once a live reload shows the mark renewed elsewhere', async () => {
+		await stale();
+		lineButton('Turn the urgent mark on ABC-5 into a promise')!.click();
+		flushSync();
+		await vi.waitFor(() => expect(net.sprintsAnswered).toBe(1));
+		net.epic = { ...net.epic, urgent_mark: mark({ stale: false, age_days: 0 }) };
+		await fireLive();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.querySelector('[data-testid="urgent-line"]')!.textContent).not.toContain('Still urgent?');
+		});
+		const date = document.body.querySelector('dialog input[type="date"]') as HTMLInputElement;
+		date.value = '2026-12-24';
+		date.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+		(document.body.querySelector('dialog form') as HTMLFormElement).requestSubmit();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.querySelector('dialog')).toBeNull();
+			expect(document.body.textContent).toContain('The urgent mark on ABC-5 is no longer stale; nothing was saved.');
+		});
+		expect(net.urgentWrites).toEqual([]);
+	});
+
+	it('keeps the conversion dialog open with a failed write', async () => {
+		await stale();
+		net.promiseFail = true;
+		lineButton('Turn the urgent mark on ABC-5 into a promise')!.click();
+		flushSync();
+		const date = document.body.querySelector('dialog input[type="date"]') as HTMLInputElement;
+		date.value = '2026-12-24';
+		date.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+		(document.body.querySelector('dialog form') as HTMLFormElement).requestSubmit();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.querySelector('dialog [role="alert"]')?.textContent).toContain('the date 2026-11-01 is past');
+		});
+		expect(document.body.querySelector('dialog h2')!.textContent).toBe('Turn the urgent mark on ABC-5 into a promise');
+		expect(document.body.querySelector('[data-testid="urgent-line"]')!.textContent).toContain('Still urgent?');
 	});
 
 	it('keeps the dialog open and shows a failed write inside it', async () => {
@@ -953,50 +1083,6 @@ describe('epic page: urgent mark', () => {
 			expect(document.body.querySelector('dialog [role="alert"]')?.textContent).toContain('boom');
 		});
 	});
-	it('moves focus to the Actions menu after the expired line is cleared', async () => {
-		net.epic = { ...net.epic, urgent_mark: mark({ active: false, expires_at: '2026-11-01T00:00:00Z' }), urgent_sources: [] };
-		await open();
-		const clear = document.body.querySelector('button[aria-label="Clear urgent mark on ABC-5"]') as HTMLButtonElement;
-		clear.focus();
-		clear.click();
-		await vi.waitFor(() => {
-			flushSync();
-			expect(document.body.querySelector('[data-testid="urgent-expired"]')).toBeNull();
-			expect(document.activeElement).toBe(document.body.querySelector('button[aria-label="Actions for ABC-5"]'));
-		});
-	});
-
-	it('keeps the focus on the expired line\'s Clear button after a failed clear', async () => {
-		net.epic = { ...net.epic, urgent_mark: mark({ active: false, expires_at: '2026-11-01T00:00:00Z' }), urgent_sources: [] };
-		await open();
-		net.urgentFail = true;
-		const clear = document.body.querySelector('button[aria-label="Clear urgent mark on ABC-5"]') as HTMLButtonElement;
-		clear.focus();
-		clear.click();
-		// A browser drops focus from a control that becomes disabled; jsdom keeps it, so give it up by hand.
-		clear.blur();
-		await vi.waitFor(() => {
-			flushSync();
-			expect(document.body.textContent).toContain('boom');
-			expect(document.activeElement).toBe(document.body.querySelector('button[aria-label="Clear urgent mark on ABC-5"]'));
-		});
-	});
-
-	it('moves focus to the Actions menu after a successful Re-mark', async () => {
-		net.epic = { ...net.epic, urgent_mark: mark({ active: false, expires_at: '2026-11-01T00:00:00Z' }), urgent_sources: [] };
-		await open();
-		const re = document.body.querySelector('button[aria-label="Re-mark ABC-5"]') as HTMLButtonElement;
-		re.focus();
-		re.click();
-		flushSync();
-		(document.body.querySelector('dialog form') as HTMLFormElement).requestSubmit();
-		await vi.waitFor(() => {
-			flushSync();
-			expect(document.body.querySelector('dialog')).toBeNull();
-			expect(document.activeElement).toBe(document.body.querySelector('button[aria-label="Actions for ABC-5"]'));
-		});
-	});
-
 	it('returns focus to the reason input after a failed mark', async () => {
 		await open();
 		item(await menu(), 'Mark urgent…')!.click();

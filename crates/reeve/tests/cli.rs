@@ -71,9 +71,9 @@ fn lazy(f: impl FnOnce() -> serde_json::Value + Send + 'static) -> Lazy {
     Box::new(f)
 }
 
-/// `lazy`, built 2 ms after the request arrives: a mark it stamps is later than any clock the CLI read before sending
-/// by whole milliseconds, which the expiry's millisecond arithmetic cannot round away, so a CLI that measures from such
-/// a clock says "expires in 15 d" every run.
+/// `lazy`, built 2 ms after the request arrives: a timestamp it stamps is later than any clock the CLI read before
+/// sending by whole milliseconds, so a CLI that measured a stamped value against such a clock would be off by a day at
+/// every whole-day boundary.
 fn late(f: impl FnOnce() -> serde_json::Value + Send + 'static) -> Lazy {
     lazy(move || {
         std::thread::sleep(std::time::Duration::from_millis(2));
@@ -3830,36 +3830,33 @@ fn story_context_prints_the_urgent_line_after_the_storys_first_line() {
     assert_eq!(lines[at + 1], "  urgent · via epic ABC-40", "{text}");
 }
 
-/// `story show` and `story context` measure a mark's expiry from a clock read after the answer: the fake server stamps
-/// a fresh 14-day mark while handling the GET (as when another client marks the story while the read is in flight), so
-/// a CLI that reads its clock before the request says 15 d.
+/// `story show` and `story context` word the mark's age the server sends: the CLI reads no clock for a mark, so a
+/// three-day-old mark reads "3 d ago" whatever the time the test runs, and nothing says "expires".
 #[test]
-fn story_show_and_context_measure_a_fresh_mark_after_the_answer() {
-    let (url, server) = serve_lazy(vec![(
-        "GET /api/v1/stories/TST-1",
-        200,
-        late(|| ok(marked_story_json("TST-1", None))),
-    )]);
+fn story_show_and_context_word_the_servers_age() {
+    let mut story = marked_story_json("TST-1", None);
+    story["urgent_mark"]["age_days"] = 3.into();
+    let (url, server) = serve(vec![("GET /api/v1/stories/TST-1", 200, ok(story.clone()))]);
     let out = reeve_at(&url, &["story", "show", "TST-1"]);
     server.join().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("· expires in 14 d"), "{text}");
+    assert!(text.contains("marked by dana, 3 d ago"), "{text}");
+    assert!(!text.contains("expires"), "{text}");
 
-    let (url, server) = serve_lazy(vec![(
+    let (url, server) = serve(vec![(
         "GET /api/v1/stories/TST-1/context",
         200,
-        late(|| {
-            ok(serde_json::json!({
-                "story": marked_story_json("TST-1", None), "epic": null, "initiative": null,
-                "required_decisions": [], "blockers": [], "comments": [],
-                "readiness": {"ready": true, "reasons": []}, "goals": []
-            }))
-        }),
+        ok(serde_json::json!({
+            "story": story, "epic": null, "initiative": null,
+            "required_decisions": [], "blockers": [], "comments": [],
+            "readiness": {"ready": true, "reasons": []}, "goals": []
+        })),
     )]);
     let out = reeve_at(&url, &["story", "context", "TST-1"]);
     server.join().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("· expires in 14 d"), "{text}");
+    assert!(text.contains("marked by dana, 3 d ago"), "{text}");
+    assert!(!text.contains("expires"), "{text}");
 }
 
 /// A story as the urgent route answers a mark: urgent by its own mark, which carries `reason`.
@@ -3874,16 +3871,17 @@ fn marked_story_json(key: &str, reason: Option<&str>) -> serde_json::Value {
         at,
         by: "dana@example.com".into(),
         reason: reason.map(Into::into),
-        expires_at: at + chrono::Duration::days(14),
-        active: true,
+        stale_since: at + chrono::Duration::days(14),
+        stale: false,
+        age_days: 0,
         done: false,
     });
     serde_json::to_value(s).unwrap()
 }
 
 /// Marking posts the trimmed reason to the story's urgent route and prints the mark line then the urgent line; a CLI
-/// that sends the reason untrimmed, or prints the whole story, fails. The fake server stamps the mark when it handles
-/// the POST, as the real one does, so a CLI that measures the expiry from a clock read before the request says 15 d.
+/// that sends the reason untrimmed, or prints the whole story, fails. `serve` closes after its last answer, so a second
+/// POST would fail the run.
 #[test]
 fn story_urgent_posts_the_trimmed_reason() {
     let (url, server) = serve_lazy(vec![(
@@ -3913,7 +3911,7 @@ fn story_urgent_posts_the_trimmed_reason() {
         "{text}"
     );
     assert_eq!(
-        lines[1], "  urgent · marked by dana, today · 'Customer X blocked' · expires in 14 d",
+        lines[1], "  urgent · marked by dana, today · 'Customer X blocked'",
         "{text}"
     );
 }
@@ -4105,41 +4103,37 @@ fn epic_urgent_with_a_failed_read_posts_nothing() {
     );
 }
 
-// ---- war-room ls | clear | re-mark ----
+// ---- war-room ls | clear | renew | promise ----
 //
 // `serve` closes its listener after the last answer, so an unexpected POST makes the CLI fail: the exit-0 assert on
 // a GET-only test is what proves nothing was posted.
 
-/// A war-room row. `at_d` and `exp_d` are days from now: half days for a row built when the test starts, so floor and
-/// ceiling are unambiguous; whole days are fine for a row built when its request is handled (`late`), since the CLI
-/// reads its clock after the answer.
+/// A war-room row as the server words it: its age and staleness are the server's, so the CLI reads no clock.
 fn wr_row(
     key: &str,
     item: &str,
     initiative: Option<(&str, &str)>,
-    (at_d, exp_d): (f64, f64),
-    active: bool,
+    age_days: u32,
+    stale: bool,
     done: bool,
 ) -> serde_json::Value {
-    let off =
-        |d: f64| chrono::Utc::now() + chrono::Duration::milliseconds((d * 86_400_000.0) as i64);
     serde_json::json!({
         "item": {"key": key, "item": item},
         "title": format!("T {key}"),
         "initiative": initiative.map(|(k, t)| serde_json::json!({"key": k, "title": t, "horizon": "h"})),
-        "mark": {"at": off(at_d), "by": "dana@example.com", "reason": null,
-                 "expires_at": off(exp_d), "active": active, "done": done}
+        "mark": {"at": "2026-11-01T12:00:00Z", "by": "dana@example.com", "reason": null,
+                 "stale_since": "2026-11-15T12:00:00Z", "stale": stale, "age_days": age_days, "done": done}
     })
 }
 
-fn wr_active(key: &str, item: &str) -> serde_json::Value {
-    wr_row(key, item, None, (-2.5, 9.5), true, false)
+fn wr_fresh(key: &str, item: &str) -> serde_json::Value {
+    wr_row(key, item, None, 2, false, false)
 }
-fn wr_expired(key: &str) -> serde_json::Value {
-    wr_row(key, "story", None, (-12.5, -2.5), false, false)
+fn wr_stale(key: &str) -> serde_json::Value {
+    wr_row(key, "story", None, 12, true, false)
 }
-fn wr_expired_done(key: &str) -> serde_json::Value {
-    wr_row(key, "story", None, (-12.5, -2.5), false, true)
+fn wr_stale_done(key: &str) -> serde_json::Value {
+    wr_row(key, "story", None, 12, true, true)
 }
 
 fn glyph(level: reeve::glyphs::Level, key: &str) -> String {
@@ -4158,11 +4152,11 @@ fn war_room_ls_lists_rows() {
             "ABC-40",
             "epic",
             Some(("ABC-2", "Payments")),
-            (-2.5, 9.5),
-            true,
+            2,
+            false,
             false
         ),
-        wr_row("ABC-1", "story", None, (-12.5, -2.5), false, false),
+        wr_row("ABC-1", "story", None, 12, true, false),
     ]);
     let (url, server) = serve(vec![("GET /api/v1/war-room", 200, ok(rows))]);
     let out = reeve_at(&url, &["war-room", "ls"]);
@@ -4171,7 +4165,7 @@ fn war_room_ls_lists_rows() {
     assert_eq!(
         out_text(&out),
         format!(
-            "{} T ABC-40 · in Payments · marked by dana, 2 d ago · expires in 10 d\n{} T ABC-1 · marked by dana, 12 d ago · expired 2 d ago\n",
+            "{} T ABC-40 · in Payments · marked by dana, 2 d ago\n{} T ABC-1 · marked by dana, 12 d ago · stale\n",
             glyph(reeve::glyphs::Level::Epic, "ABC-40"),
             glyph(reeve::glyphs::Level::Story, "ABC-1"),
         )
@@ -4193,7 +4187,7 @@ fn war_room_ls_empty() {
 
 #[test]
 fn war_room_clear_without_yes_rehearses() {
-    let rows = serde_json::json!([wr_active("ABC-1", "story"), wr_expired("ABC-2")]);
+    let rows = serde_json::json!([wr_fresh("ABC-1", "story"), wr_stale("ABC-2")]);
     let (url, server) = serve(vec![("GET /api/v1/war-room", 200, ok(rows))]);
     let out = reeve_at(&url, &["war-room", "clear"]);
     server.join().unwrap();
@@ -4201,37 +4195,53 @@ fn war_room_clear_without_yes_rehearses() {
     assert_eq!(
         out_text(&out),
         format!(
-            "{} T ABC-1 · marked by dana, 2 d ago · expires in 10 d\n{} T ABC-2 · marked by dana, 12 d ago · expired 2 d ago\nWould clear 2 marks; run again with --yes.\n",
+            "{} T ABC-1 · marked by dana, 2 d ago\n{} T ABC-2 · marked by dana, 12 d ago · stale\nWould clear 2 marks; run again with --yes.\n",
             glyph(reeve::glyphs::Level::Story, "ABC-1"),
             glyph(reeve::glyphs::Level::Story, "ABC-2"),
         )
     );
 }
 
+/// `renew` and its hidden alias `re-mark` rehearse without --yes, with keys and without, and post nothing.
 #[test]
-fn war_room_re_mark_without_yes_names_what_it_left_out() {
-    let rows = serde_json::json!([
-        wr_active("ABC-1", "story"),
-        wr_expired("ABC-2"),
-        wr_expired_done("ABC-3")
-    ]);
-    let (url, server) = serve(vec![("GET /api/v1/war-room", 200, ok(rows))]);
-    let out = reeve_at(&url, &["war-room", "re-mark"]);
-    server.join().unwrap();
-    assert_eq!(out.status.code(), Some(0));
-    assert_eq!(
-        out_text(&out),
-        format!(
-            "{} T ABC-2 · marked by dana, 12 d ago · expired 2 d ago\nWould re-mark 1 mark for another cycle (1 on a done story left out); run again with --yes.\n",
-            glyph(reeve::glyphs::Level::Story, "ABC-2")
-        )
-    );
+fn war_room_renew_without_yes_posts_nothing_under_either_spelling() {
+    for argv in [
+        vec!["renew"],
+        vec!["re-mark"],
+        vec!["renew", "ABC-2"],
+        vec!["re-mark", "ABC-2"],
+    ] {
+        let rows = serde_json::json!([
+            wr_fresh("ABC-1", "story"),
+            wr_stale("ABC-2"),
+            wr_stale_done("ABC-3")
+        ]);
+        let (url, server) = serve(vec![("GET /api/v1/war-room", 200, ok(rows))]);
+        let mut args = vec!["war-room"];
+        args.extend(&argv);
+        let out = reeve_at(&url, &args);
+        server.join().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{argv:?}");
+        let note = if argv.len() == 1 {
+            " (1 on a done story left out)"
+        } else {
+            ""
+        };
+        assert_eq!(
+            out_text(&out),
+            format!(
+                "{} T ABC-2 · marked by dana, 12 d ago · stale\nWould renew 1 mark{note}; run again with --yes.\n",
+                glyph(reeve::glyphs::Level::Story, "ABC-2")
+            ),
+            "{argv:?}"
+        );
+    }
 }
 
 /// `--yes` posts exactly the listed items, in order, and prints the server's new war room.
 #[test]
 fn war_room_clear_yes_posts_exactly_the_listed_items() {
-    let rows = serde_json::json!([wr_active("ABC-40", "epic"), wr_expired("ABC-1")]);
+    let rows = serde_json::json!([wr_fresh("ABC-40", "epic"), wr_stale("ABC-1")]);
     let (url, server) = serve(vec![
         ("GET /api/v1/war-room", 200, ok(rows)),
         (
@@ -4252,13 +4262,14 @@ fn war_room_clear_yes_posts_exactly_the_listed_items() {
     assert_eq!(out_text(&out), "Cleared 2 marks.\nThe war room is empty.\n");
 }
 
-/// The `renew` alias posts only the expired, not-done item to the renew route.
+/// The hidden `re-mark` alias posts only the stale, not-done item to the renew route; the done line counts what the
+/// answer shows renewed (none: the answer is empty).
 #[test]
-fn war_room_renew_alias_posts_only_expired_not_done() {
+fn war_room_re_mark_alias_posts_only_stale_not_done() {
     let rows = serde_json::json!([
-        wr_active("ABC-1", "story"),
-        wr_expired("ABC-2"),
-        wr_expired_done("ABC-3")
+        wr_fresh("ABC-1", "story"),
+        wr_stale("ABC-2"),
+        wr_stale_done("ABC-3")
     ]);
     let (url, server) = serve(vec![
         ("GET /api/v1/war-room", 200, ok(rows)),
@@ -4268,7 +4279,7 @@ fn war_room_renew_alias_posts_only_expired_not_done() {
             ok(serde_json::json!([])),
         ),
     ]);
-    let out = reeve_at(&url, &["war-room", "renew", "--yes"]);
+    let out = reeve_at(&url, &["war-room", "re-mark", "--yes"]);
     let bodies = server.join().unwrap();
     assert_eq!(out.status.code(), Some(0));
     let sent: serde_json::Value = serde_json::from_str(&bodies[1]).unwrap();
@@ -4276,10 +4287,7 @@ fn war_room_renew_alias_posts_only_expired_not_done() {
         sent,
         serde_json::json!({"items":[{"key":"ABC-2","item":"story"}]})
     );
-    assert_eq!(
-        out_text(&out),
-        "Re-marked 1 mark for another cycle.\nThe war room is empty.\n"
-    );
+    assert_eq!(out_text(&out), "Renewed 0 marks.\nThe war room is empty.\n");
 }
 
 /// `story ls` marks an urgent story's key column with ` !`, and keeps four tab-separated columns.
@@ -4334,30 +4342,22 @@ fn story_urgent_json_prints_the_envelope() {
     assert_eq!(env["value"]["key"], "TST-1");
 }
 
-/// `re-mark --yes` (not the alias) posts to the renew route and prints the server's answer like `ls`. The fake server
-/// stamps the renewed mark when it handles the POST, so a CLI that measures the expiry from a clock read before its
-/// requests says 15 d.
+/// `renew --yes` posts to the renew route and prints the server's answer like `ls`; the CLI reads no clock, so the
+/// renewed row's age is the server's.
 #[test]
-fn war_room_re_mark_yes_prints_the_servers_answer_like_ls() {
-    let rows = serde_json::json!([wr_expired("ABC-2")]);
-    let (url, server) = serve_lazy(vec![
-        ("GET /api/v1/war-room", 200, lazy(move || ok(rows))),
+fn war_room_renew_yes_prints_the_servers_answer_like_ls() {
+    let rows = serde_json::json!([wr_stale("ABC-2")]);
+    let (url, server) = serve(vec![
+        ("GET /api/v1/war-room", 200, ok(rows)),
         (
             "POST /api/v1/war-room/renew",
             200,
-            late(|| {
-                ok(serde_json::json!([wr_row(
-                    "ABC-2",
-                    "story",
-                    None,
-                    (0.0, 14.0),
-                    true,
-                    false
-                )]))
-            }),
+            ok(serde_json::json!([wr_row(
+                "ABC-2", "story", None, 0, false, false
+            )])),
         ),
     ]);
-    let out = reeve_at(&url, &["war-room", "re-mark", "--yes"]);
+    let out = reeve_at(&url, &["war-room", "renew", "--yes"]);
     let bodies = server.join().unwrap();
     assert_eq!(out.status.code(), Some(0));
     let sent: serde_json::Value = serde_json::from_str(&bodies[1]).unwrap();
@@ -4368,7 +4368,7 @@ fn war_room_re_mark_yes_prints_the_servers_answer_like_ls() {
     assert_eq!(
         out_text(&out),
         format!(
-            "Re-marked 1 mark for another cycle.\n{} T ABC-2 · marked by dana, today · expires in 14 d\n",
+            "Renewed 1 mark.\n{} T ABC-2 · marked by dana, today\n",
             glyph(reeve::glyphs::Level::Story, "ABC-2"),
         )
     );
@@ -4387,21 +4387,21 @@ fn war_room_clear_yes_with_a_refused_get_posts_nothing() {
 
 /// Nothing selected: the GET only, exit 0, and the note about done stories.
 #[test]
-fn war_room_re_mark_with_only_done_expired_says_so() {
-    let rows = serde_json::json!([wr_expired_done("ABC-3")]);
+fn war_room_renew_with_only_done_stale_says_so() {
+    let rows = serde_json::json!([wr_stale_done("ABC-3")]);
     let (url, server) = serve(vec![("GET /api/v1/war-room", 200, ok(rows))]);
-    let out = reeve_at(&url, &["war-room", "re-mark", "--yes"]);
+    let out = reeve_at(&url, &["war-room", "renew", "--yes"]);
     server.join().unwrap();
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(
         out_text(&out),
-        "No expired marks to re-mark (1 on a done story left out).\n"
+        "No stale marks to renew (1 on a done story left out).\n"
     );
 }
 
 #[test]
 fn war_room_clear_json_without_yes_prints_the_get_envelope() {
-    let rows = serde_json::json!([wr_active("ABC-1", "story")]);
+    let rows = serde_json::json!([wr_fresh("ABC-1", "story")]);
     let (url, server) = serve(vec![("GET /api/v1/war-room", 200, ok(rows.clone()))]);
     let out = reeve_at(&url, &["--json", "war-room", "clear"]);
     server.join().unwrap();
@@ -4415,7 +4415,7 @@ fn war_room_clear_json_without_yes_prints_the_get_envelope() {
 #[test]
 fn war_room_clear_101_rows_are_all_posted_and_the_server_refusal_printed() {
     let rows: Vec<_> = (1..=101)
-        .map(|n| wr_active(&format!("ABC-{n}"), "story"))
+        .map(|n| wr_fresh(&format!("ABC-{n}"), "story"))
         .collect();
     let refusal =
         serde_json::json!({"outcome":"error","code":"validation","message":"at most 100 items"});
@@ -4430,6 +4430,207 @@ fn war_room_clear_101_rows_are_all_posted_and_the_server_refusal_printed() {
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("at most 100 items"));
     assert_eq!(out_text(&out), "");
+}
+
+/// A named key that is not a stale mark on an unfinished item is refused before anything is posted: exit 1, the
+/// message on stderr, and an error envelope under --json.
+#[test]
+fn war_room_renew_names_an_ineligible_key_and_posts_nothing() {
+    let rows = serde_json::json!([wr_fresh("ABC-1", "story"), wr_stale("ABC-2")]);
+    let (url, server) = serve(vec![("GET /api/v1/war-room", 200, ok(rows.clone()))]);
+    let out = reeve_at(&url, &["war-room", "renew", "ABC-1", "--yes"]);
+    server.join().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("ABC-1 has no stale urgent mark to renew"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out_text(&out), "");
+    let (url, server) = serve(vec![("GET /api/v1/war-room", 200, ok(rows))]);
+    let out = reeve_at(&url, &["--json", "war-room", "renew", "ABC-1", "--yes"]);
+    server.join().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let env: serde_json::Value = serde_json::from_str(out_text(&out).trim()).unwrap();
+    assert_eq!(env["outcome"], "error");
+    assert_eq!(env["code"], "validation");
+}
+
+/// Unlike `clear`, `renew` keeps the server's cap: 101 stale marks are refused before posting.
+#[test]
+fn war_room_renew_refuses_101_stale_marks_before_posting() {
+    let rows: Vec<_> = (1..=101).map(|n| wr_stale(&format!("ABC-{n}"))).collect();
+    let (url, server) = serve(vec![(
+        "GET /api/v1/war-room",
+        200,
+        ok(serde_json::json!(rows)),
+    )]);
+    let out = reeve_at(&url, &["war-room", "renew", "--yes"]);
+    let bodies = server.join().unwrap();
+    assert_eq!(bodies.len(), 1, "only the GET");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("101 stale marks; renew at most 100 at a time: name the keys")
+    );
+}
+
+/// `ls --mine` keeps the caller's marks, compared as normalised emails, stale ones first.
+#[test]
+fn war_room_ls_mine_keeps_my_marks_stale_first() {
+    let me =
+        serde_json::json!({"email":"DANA@example.com","role":"member","token_kind":"interactive"});
+    let mut other = wr_stale("ABC-2");
+    other["mark"]["by"] = "other@example.com".into();
+    let rows = serde_json::json!([wr_fresh("ABC-1", "story"), other, wr_stale("ABC-3")]);
+    let (url, server) = serve(vec![
+        ("GET /api/v1/me", 200, ok(me.clone())),
+        ("GET /api/v1/war-room", 200, ok(rows)),
+    ]);
+    let out = reeve_at(&url, &["war-room", "ls", "--mine"]);
+    server.join().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        out_text(&out),
+        format!(
+            "{} T ABC-3 · marked by dana, 12 d ago · stale\n{} T ABC-1 · marked by dana, 2 d ago\n",
+            glyph(reeve::glyphs::Level::Story, "ABC-3"),
+            glyph(reeve::glyphs::Level::Story, "ABC-1"),
+        )
+    );
+    let mut theirs = wr_stale("ABC-2");
+    theirs["mark"]["by"] = "other@example.com".into();
+    let (url, server) = serve(vec![
+        ("GET /api/v1/me", 200, ok(me)),
+        ("GET /api/v1/war-room", 200, ok(serde_json::json!([theirs]))),
+    ]);
+    let out = reeve_at(&url, &["war-room", "ls", "--mine"]);
+    server.join().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(out_text(&out), "No urgent marks of yours.\n");
+}
+
+/// `promise` posts the listed row's item (its type from the war room, the key as given matched without case) with the
+/// date or the shortcut, and prints the server's war room after its own line.
+#[test]
+fn war_room_promise_posts_the_rows_item_and_prints_the_answer() {
+    let rows = serde_json::json!([wr_fresh("ABC-40", "epic")]);
+    let (url, server) = serve(vec![
+        ("GET /api/v1/war-room", 200, ok(rows.clone())),
+        (
+            "POST /api/v1/war-room/promise",
+            200,
+            ok(serde_json::json!([])),
+        ),
+    ]);
+    let out = reeve_at(
+        &url,
+        &[
+            "war-room",
+            "promise",
+            "abc-40",
+            "--on",
+            "2026-12-24",
+            "--to",
+            "Acme",
+        ],
+    );
+    let bodies = server.join().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let sent: serde_json::Value = serde_json::from_str(&bodies[1]).unwrap();
+    assert_eq!(
+        sent,
+        serde_json::json!({"item":{"key":"ABC-40","item":"epic"},"on":"2026-12-24","shortcut":null,"to":"Acme"})
+    );
+    assert_eq!(
+        out_text(&out),
+        "The urgent mark on ABC-40 is now a promise.\nThe war room is empty.\n"
+    );
+    let (url, server) = serve(vec![
+        ("GET /api/v1/war-room", 200, ok(rows)),
+        (
+            "POST /api/v1/war-room/promise",
+            200,
+            ok(serde_json::json!([])),
+        ),
+    ]);
+    let out = reeve_at(
+        &url,
+        &["war-room", "promise", "ABC-40", "--on", "next-sprint"],
+    );
+    let bodies = server.join().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let sent: serde_json::Value = serde_json::from_str(&bodies[1]).unwrap();
+    assert_eq!(sent["shortcut"], "next_sprint");
+    assert_eq!(sent["on"], serde_json::Value::Null);
+}
+
+/// A key the war room does not list is refused before anything is posted.
+#[test]
+fn war_room_promise_without_a_row_posts_nothing() {
+    for json in [false, true] {
+        let (url, server) = serve(vec![(
+            "GET /api/v1/war-room",
+            200,
+            ok(serde_json::json!([])),
+        )]);
+        let mut args = vec!["war-room", "promise", "ABC-7", "--on", "2026-12-24"];
+        if json {
+            args.insert(0, "--json");
+        }
+        let out = reeve_at(&url, &args);
+        let bodies = server.join().unwrap();
+        assert_eq!(bodies.len(), 1, "only the GET");
+        assert_eq!(out.status.code(), Some(1));
+        if json {
+            let env: serde_json::Value = serde_json::from_str(out_text(&out).trim()).unwrap();
+            assert_eq!(env["outcome"], "error");
+            assert_eq!(env["code"], "validation");
+            assert_eq!(env["message"], "no urgent mark on ABC-7");
+        } else {
+            assert!(String::from_utf8_lossy(&out.stderr).contains("no urgent mark on ABC-7"));
+        }
+    }
+}
+
+/// The server's refusals reach the person: a validation error exits 1, a refusal 2.
+#[test]
+fn war_room_promise_shows_the_servers_refusals() {
+    let rows = serde_json::json!([wr_fresh("ABC-2", "initiative")]);
+    let (url, server) = serve(vec![
+        ("GET /api/v1/war-room", 200, ok(rows.clone())),
+        (
+            "POST /api/v1/war-room/promise",
+            400,
+            serde_json::json!({"outcome":"error","code":"validation","message":"an initiative cannot be promised"}),
+        ),
+    ]);
+    let out = reeve_at(
+        &url,
+        &["war-room", "promise", "ABC-2", "--on", "2026-12-24"],
+    );
+    server.join().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("an initiative cannot be promised"));
+    let (url, server) = serve(vec![
+        ("GET /api/v1/war-room", 200, ok(rows)),
+        (
+            "POST /api/v1/war-room/promise",
+            422,
+            serde_json::json!({"outcome":"refused","reasons":[{"reason":"interactive_only"}],"overridable":false}),
+        ),
+    ]);
+    let out = reeve_at(
+        &url,
+        &["war-room", "promise", "ABC-2", "--on", "2026-12-24"],
+    );
+    server.join().unwrap();
+    assert_eq!(out.status.code(), Some(2));
 }
 
 /// Answers one request with `status`, `content_type` and `body`; returns the request line.

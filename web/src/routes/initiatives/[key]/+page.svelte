@@ -127,8 +127,6 @@
 		...(initiative?.urgent_mark ? [{ label: 'Clear urgent mark', onselect: () => void clearUrgent(), disabled: busy }] : [])
 	]);
 
-	/** When the page last loaded: the urgent line's "N d ago" counts from it. */
-	let loadedAt = $state(new Date());
 	/** Whether the "Mark urgent" dialog is open, and the reason a failed mark left in it. */
 	let marking = $state(false);
 	let markError = $state<string | null>(null);
@@ -172,7 +170,16 @@
 		}
 	}
 
-	/** The control that opened a write (the expired line's buttons, a dialog) is gone: focus goes to the Actions menu, unless the user moved it. */
+	/** Renews the initiative's own stale mark through the war room, which logs it as a renewal (kb/ADR-0024 R4). */
+	async function renewUrgent() {
+		const k = initiative?.key;
+		if (!k) return;
+		if (await write(() => unwrap(api.POST('/api/v1/war-room/renew', { body: { items: [{ key: k, item: 'initiative' }] } })))) {
+			await refocusActions();
+		}
+	}
+
+	/** The control that opened a write (the stale line's buttons, a dialog) is gone: focus goes to the Actions menu, unless the user moved it. */
 	async function refocusActions() {
 		await tick();
 		if (focusIsFree(null)) document.body.querySelector<HTMLElement>(`button[aria-label="Actions for ${initiative?.key}"]`)?.focus();
@@ -194,7 +201,6 @@
 			]);
 			if (seq !== latest) return;
 			initiative = i;
-			loadedAt = new Date();
 			if (editing) briefBase = followBase(briefBase, { version: i.version, text: i.brief ?? '' });
 			if (editingDetails) detailsBase = followBase(detailsBase, { version: i.version, text: fieldsText(initiativeDetails(i)) });
 			epics = e;
@@ -515,9 +521,8 @@
 				mark={i.urgent_mark}
 				sources={i.urgent_sources}
 				{titleOf}
-				now={loadedAt}
 				{busy}
-				onremark={openMark}
+				onrenew={() => void renewUrgent()}
 				onclear={() => void clearUrgent()}
 			/>
 			{#if editingDetails}

@@ -625,6 +625,18 @@ next upload after that.
 
 ### Releases and rollback
 
+Release 0.10.0 replaces the urgent mark's `expires_at` and `active` with `stale_since`, `stale` and `age_days`
+(kb/ADR-0024): a mark no longer expires, it turns stale. Every answer that holds a marked item changes, so a `reeve`
+CLI older than 0.10.0 fails to read `story ls|show|context`, `epic show`, `initiative show`, the board, the TUI and
+`war-room ls` (and the Lorekeeper skills that run them) once any item carries a mark, until `reeve update` (the CLI
+says so, kb/ADR-0030 R6); a web tab opened before the deploy shows the new fields after its next page load. No
+migration: the stored columns are unchanged, so a rollback needs no restore; it breaks the other way round, though:
+after a rollback past 0.10.0, a CLI already at 0.10.0 fails on the same commands until `reeve update` installs the
+older build the server offers, and an open web tab needs a reload. Restoring is unchanged (restore with the
+image that made the backup, then upgrade); only a restore rehearsal that exports a backup taken before this deploy
+with the 0.10.0 image sees the mark fields differ, so rehearse against the new image with a backup taken after the
+deploy.
+
 Migration 1015 adds the `brief_templates` table. As for 1013, a rollback past this release restores the pre-release
 backup (see "Restore after an incident"), and every brief template created or changed since that backup is lost; a
 brief that was started from one is an item's text and is kept or lost with its item. From this release the `reeve`
@@ -713,7 +725,7 @@ Without compose (a PostgreSQL 16 client; the password in `~/.pgpass`, and a `<da
 Before cut-over, the operator and then a second named person each run this once on the real host. It restores into a scratch database beside the live one and never touches `reeve`.
 
 1. Stop the scheduled decision check, which writes every ten minutes and would otherwise land between the dump and the export: `sudo systemctl stop reeve-decision-check.timer` (and wait while `systemctl is-active reeve-decision-check.service` says `activating`: a run is under way; `inactive` or `failed` means none is). At a quiet moment, take a backup (`scripts/backup.sh <directory>`), then start the timer again: `sudo systemctl start reeve-decision-check.timer`.
-2. Run `scripts/restore-rehearsal.sh <directory>/reeve-<stamp>.dump <directory>/reeve-<stamp>.json` from the repository directory holding `docker-compose.yml`. It creates `reeve_rehearsal` (it refuses when that database exists, and refuses the name `reeve`; `REEVE_REHEARSAL_DB` picks another name), restores the dump into it, exports it offline, compares it with the backup's export apart from `exported_at`, and drops the scratch database on exit, also after a failure. The offline export runs with `--at` set to the backup export's `exported_at`: urgency is computed at `exported_at` (an urgent mark is active for one cycle after it was set), so the restored document is computed at the same instant and a mark that expired since the backup does not show as a difference. A server image from before urgent marks has no `--at`: the script reads `export --help` first and leaves `--at` out when it is not listed (that image computes no urgency). Exit status 0: the documents match and the scratch database is gone. 1: they differ, and the diff is printed; an entry written between the dump and the export is the only acceptable difference, so take the backup again at a quieter moment. 2: refused, or a step failed, the final drop included (the message says which; drop `reeve_rehearsal` by hand if it says so).
+2. Run `scripts/restore-rehearsal.sh <directory>/reeve-<stamp>.dump <directory>/reeve-<stamp>.json` from the repository directory holding `docker-compose.yml`. It creates `reeve_rehearsal` (it refuses when that database exists, and refuses the name `reeve`; `REEVE_REHEARSAL_DB` picks another name), restores the dump into it, exports it offline, compares it with the backup's export apart from `exported_at`, and drops the scratch database on exit, also after a failure. The offline export runs with `--at` set to the backup export's `exported_at`: urgency is computed at `exported_at` (an urgent mark's staleness and age are computed at that instant), so the restored document is computed at the same instant and a mark that turned stale or aged since the backup does not show as a difference. A server image from before urgent marks has no `--at`: the script reads `export --help` first and leaves `--at` out when it is not listed (that image computes no urgency). Exit status 0: the documents match and the scratch database is gone. 1: they differ, and the diff is printed; an entry written between the dump and the export is the only acceptable difference, so take the backup again at a quieter moment. 2: refused, or a step failed, the final drop included (the message says which; drop `reeve_rehearsal` by hand if it says so).
 3. Record the date, the dump's file name and who ran it in the team's runbook log.
 
 By hand, the script runs:

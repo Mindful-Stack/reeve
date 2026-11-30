@@ -1194,14 +1194,46 @@ fn a_read_started_during_the_clear_is_dropped() {
 
 #[test]
 fn urgent_shortcuts_respect_the_disabled_reasons() {
-    let is_urgent_write =
-        |r: &Request| matches!(r, Request::MarkUrgent { .. } | Request::ClearUrgent { .. });
+    let is_urgent_write = |r: &Request| {
+        matches!(
+            r,
+            Request::MarkUrgent { .. }
+                | Request::ClearUrgent { .. }
+                | Request::RenewUrgent { .. }
+                | Request::PromiseUrgent { .. }
+        )
+    };
 
     let mut sim = Sim::loaded(TokenKind::Automation, vec![my_urgent_story(Todo, 1)]);
-    for c in ['u', 'U'] {
+    for c in ['u', 'U', 'p'] {
         sim.char(c);
         assert_eq!(sim.status(), "read-only: automation token", "{c}");
     }
+    assert!(!sim.has_pending(is_urgent_write));
+
+    // A stale mark: the renewing `u` and the promise `p` are refused under an automation token too.
+    let mut sim = Sim::loaded(TokenKind::Automation, vec![my_stale_story(1)]);
+    for c in ['u', 'p'] {
+        sim.char(c);
+        assert_eq!(sim.status(), "read-only: automation token", "{c}");
+        assert_eq!(sim.s.overlay(), None, "{c}");
+    }
+    assert!(!sim.has_pending(is_urgent_write));
+
+    // `p` on a fresh own mark: nothing to convert yet.
+    let mut sim = Sim::loaded(TokenKind::Interactive, vec![my_urgent_story(Todo, 1)]);
+    sim.char('p');
+    assert_eq!(sim.status(), "ABC-1: the urgent mark is not stale");
+    assert_eq!(sim.s.overlay(), None);
+    assert!(!sim.has_pending(is_urgent_write));
+
+    // `p` on a stale own mark opens the date prompt and sends nothing yet.
+    let mut sim = Sim::loaded(TokenKind::Interactive, vec![my_stale_story(1)]);
+    sim.char('p');
+    assert_eq!(
+        sim.s.overlay(),
+        Some(crate::tui::app::Overlay::UrgentPrompt)
+    );
     assert!(!sim.has_pending(is_urgent_write));
 
     let done = owned(story("ABC-1", Done, 1), "dan@example.com");
@@ -1237,9 +1269,20 @@ fn the_menu_words_the_urgent_actions_like_their_shortcuts() {
             .disabled
     };
     let sim = Sim::loaded(TokenKind::Automation, vec![my_urgent_story(Todo, 1)]);
-    for a in [Action::MarkUrgent, Action::ClearUrgent] {
+    for a in [
+        Action::MarkUrgent,
+        Action::ClearUrgent,
+        Action::PromiseUrgent,
+    ] {
         assert_eq!(why(&sim, a).as_deref(), Some("read-only: automation token"));
     }
+    let sim = Sim::loaded(TokenKind::Interactive, vec![my_stale_story(1)]);
+    assert_eq!(why(&sim, Action::PromiseUrgent), None);
+    let sim = Sim::loaded(TokenKind::Interactive, vec![my_urgent_story(Todo, 1)]);
+    assert_eq!(
+        why(&sim, Action::PromiseUrgent).as_deref(),
+        Some("the urgent mark is not stale")
+    );
     let sim = Sim::loaded(
         TokenKind::Interactive,
         vec![done_marked(owned(
@@ -1302,6 +1345,163 @@ fn the_menu_lists_mark_and_clear_after_set_epic() {
         actions[at + 1..at + 3],
         [Action::MarkUrgent, Action::ClearUrgent]
     );
+}
+
+fn is_renew(r: &Request) -> bool {
+    matches!(r, Request::RenewUrgent { key: k } if *k == key("ABC-1"))
+}
+
+/// ABC-1, mine, carrying its own stale mark (the server's `stale`), so it is its own source.
+fn my_stale_story(version: i64) -> reeve_protocol::StoryWithReadiness {
+    let mut s = my_urgent_story(Todo, version);
+    s.story.urgent_mark = Some(stale_mark());
+    s
+}
+
+#[test]
+fn u_on_a_stale_own_mark_renews_at_once_without_a_prompt() {
+    let mut sim = Sim::loaded(TokenKind::Interactive, vec![my_stale_story(3)]);
+    sim.char('u');
+    assert_eq!(sim.s.overlay(), None, "no reason prompt");
+    assert_eq!(
+        sim.pending.iter().filter(|(_, r, _)| is_renew(r)).count(),
+        1,
+        "one renewal for ABC-1"
+    );
+    assert!(!sim.has_pending(is_mark), "a renewal is not a re-mark");
+    assert!(sim.s.board.locked(&key("ABC-1")), "the pending mark shows");
+    assert_eq!(
+        sim.s
+            .board
+            .get(&key("ABC-1"))
+            .unwrap()
+            .item
+            .story
+            .urgent_mark,
+        Some(stale_mark()),
+        "no optimistic write"
+    );
+    sim.char('u'); // again, while the first is in flight
+    assert_eq!(
+        sim.pending.iter().filter(|(_, r, _)| is_renew(r)).count(),
+        1,
+        "a locked story sends no second renewal"
+    );
+
+    // The war room's answer holds no story: the lock goes, readiness waits for the one refetch it causes (R8).
+    sim.reply(is_renew, Completion::Ok(Reply::WarRoom(vec![])));
+    assert!(!sim.s.board.locked(&key("ABC-1")));
+    assert_eq!(sim.status(), "ABC-1 urgent mark renewed");
+    assert!(sim.s.board.get(&key("ABC-1")).unwrap().readiness_pending);
+    assert_eq!(
+        sim.pending.iter().filter(|(_, r, _)| is_stories(r)).count(),
+        1
+    );
+}
+
+#[test]
+fn after_a_renewal_the_mark_actions_wait_for_the_fresh_read() {
+    let mut sim = Sim::loaded(TokenKind::Interactive, vec![my_stale_story(3)]);
+    sim.char('u');
+    sim.reply(is_renew, Completion::Ok(Reply::WarRoom(vec![])));
+    // The board still holds the stale mark the renewal replaced: neither the promise nor a second renewal may act on it.
+    sim.char('p');
+    assert_eq!(sim.s.overlay(), None, "no promise prompt");
+    assert_eq!(sim.status(), "ABC-1: the urgent mark is still refreshing");
+    sim.char('u');
+    assert!(!sim.has_pending(is_renew), "no second renewal");
+    assert_eq!(sim.status(), "ABC-1: the urgent mark is still refreshing");
+    // The fresh read lands with the renewed mark: `p` is refused for what the server says now.
+    let mut renewed = my_stale_story(3);
+    renewed.story.urgent_mark = Some(own_mark());
+    sim.reply(is_stories, stories(vec![renewed]));
+    sim.char('p');
+    assert_eq!(sim.s.overlay(), None);
+    assert_eq!(sim.status(), "ABC-1: the urgent mark is not stale");
+}
+
+#[test]
+fn a_failed_read_after_a_renewal_keeps_the_mark_actions_waiting_and_says_how_to_retry() {
+    let mut sim = Sim::loaded(TokenKind::Interactive, vec![my_stale_story(3)]);
+    sim.char('u');
+    sim.reply(is_renew, Completion::Ok(Reply::WarRoom(vec![])));
+    // The read the renewal caused fails: the board still holds the mark the renewal replaced, so neither a second
+    // renewal, a clear nor a promise may act on it; each says how to get the fresh mark.
+    sim.reply(
+        is_stories,
+        Completion::Failed(Failure::Transport("timed out".into())),
+    );
+    assert!(!sim.has_pending(is_stories), "no read in flight");
+    assert_eq!(sim.status(), "refresh failed: no answer: timed out");
+    assert!(sim.s.board.get(&key("ABC-1")).unwrap().mark_pending);
+    for c in ['u', 'U', 'p'] {
+        sim.char(c);
+        assert_eq!(sim.s.overlay(), None, "{c}: no prompt");
+        assert_eq!(
+            sim.status(),
+            "ABC-1: the urgent mark could not be refreshed; press r to retry",
+            "{c}"
+        );
+    }
+    assert!(!sim.has_pending(is_renew), "no second renewal");
+    assert!(
+        !sim.has_pending(|r| matches!(r, Request::ClearUrgent { .. })),
+        "no clear"
+    );
+    // r reads again: while it is out the mark is refreshing; once it lands the gate opens on the mark it holds.
+    sim.char('r');
+    assert!(sim.has_pending(is_stories));
+    sim.char('p');
+    assert_eq!(sim.status(), "ABC-1: the urgent mark is still refreshing");
+    let mut renewed = my_stale_story(3);
+    renewed.story.urgent_mark = Some(own_mark());
+    sim.reply(is_stories, stories(vec![renewed]));
+    assert!(!sim.s.board.get(&key("ABC-1")).unwrap().mark_pending);
+    sim.char('p');
+    assert_eq!(sim.status(), "ABC-1: the urgent mark is not stale");
+}
+
+#[test]
+fn a_refused_renewal_changes_nothing_and_says_why() {
+    let mut sim = Sim::loaded(TokenKind::Interactive, vec![my_stale_story(3)]);
+    sim.char('u');
+    sim.reply(is_renew, refused(vec![Reason::InteractiveOnly]));
+    assert!(!sim.s.board.locked(&key("ABC-1")));
+    assert_eq!(sim.status(), "ABC-1: interactive only");
+    assert!(!sim.s.board.get(&key("ABC-1")).unwrap().readiness_pending);
+    assert!(!sim.has_pending(is_stories));
+}
+
+#[test]
+fn u_opens_the_prompt_on_a_fresh_or_inherited_mark_and_is_refused_on_a_done_story() {
+    // A fresh own mark: re-marking, with its reason, as before.
+    let mut sim = Sim::loaded(TokenKind::Interactive, vec![my_urgent_story(Todo, 3)]);
+    sim.char('u');
+    assert_eq!(
+        sim.s.overlay(),
+        Some(crate::tui::app::Overlay::UrgentPrompt)
+    );
+    assert!(!sim.has_pending(is_renew));
+
+    // Urgent only through its epic: `u` marks the story itself.
+    let via = urgent_via_epic(owned(story("ABC-1", Todo, 3), "dan@example.com"));
+    let mut sim = Sim::loaded(TokenKind::Interactive, vec![via]);
+    sim.char('u');
+    assert_eq!(
+        sim.s.overlay(),
+        Some(crate::tui::app::Overlay::UrgentPrompt)
+    );
+    assert!(!sim.has_pending(is_renew));
+
+    // A done story whose mark is stale: done wins, nothing is sent.
+    let mut done = done_marked(owned(story("ABC-1", Todo, 3), "dan@example.com"));
+    done.story.urgent_mark.as_mut().unwrap().stale = true;
+    let mut sim = Sim::loaded(TokenKind::Interactive, vec![done]);
+    sim.char('u');
+    assert_eq!(sim.status(), "ABC-1: done stories cannot be urgent");
+    assert_eq!(sim.s.overlay(), None);
+    assert!(!sim.has_pending(is_renew));
+    assert!(!sim.has_pending(is_mark));
 }
 
 fn is_mark(r: &Request) -> bool {

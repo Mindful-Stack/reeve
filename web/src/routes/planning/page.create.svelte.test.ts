@@ -30,6 +30,8 @@ type Posted = {
 const net = vi.hoisted(() => ({
 	posts: [] as Posted[],
 	urgent: [] as { method: string; path: string; body: unknown }[],
+	/** `GET /war-room` reads so far: the strip reloads after a card's write. */
+	warRoomReads: 0,
 	state: {
 		failNext: 0,
 		rejectNext: 0,
@@ -50,7 +52,18 @@ vi.mock('#lib/api/client.ts', async (orig) => {
 	installFetch(async ({ method, path, body }) => {
 		if (method === 'GET' && path === '/api/v1/initiatives') return state.initiatives;
 		if (method === 'GET' && path === '/api/v1/decisions') return [];
-		if (method === 'GET' && path === '/api/v1/war-room') return [];
+		if (method === 'GET' && path === '/api/v1/war-room') {
+			net.warRoomReads++;
+			return [];
+		}
+		if (method === 'POST' && path === '/api/v1/war-room/renew') {
+			net.urgent.push({ method, path, body });
+			for (const r of (body as { items: { key: string }[] }).items) {
+				const i = state.initiatives.find((x) => x.key === r.key)!;
+				i.urgent_mark = i.urgent_mark && { ...i.urgent_mark, stale: false, age_days: 0 };
+			}
+			return [];
+		}
 		if (method === 'GET' && path === '/api/v1/brief-templates') {
 			if (state.templatesGate) await state.templatesGate;
 			return state.templatesFail ? failure('no templates today') : state.templates;
@@ -62,7 +75,7 @@ vi.mock('#lib/api/client.ts', async (orig) => {
 			const i = state.initiatives.find((x) => x.key === urgent[1])!;
 			const marked = method === 'POST';
 			i.urgent_mark = marked
-				? { at: '2026-11-09T09:00:00Z', by: 'dana@example.com', reason: (body as { reason: string | null }).reason, expires_at: '2026-11-23T09:00:00Z', active: true, done: false }
+				? { at: '2026-11-09T09:00:00Z', by: 'dana@example.com', reason: (body as { reason: string | null }).reason, stale_since: '2026-11-23T09:00:00Z', stale: false, age_days: 0, done: false }
 				: null;
 			i.urgent_sources = marked ? [{ key: i.key, item: 'initiative' }] : [];
 			return {};
@@ -100,6 +113,7 @@ afterEach(() => {
 	document.body.innerHTML = '';
 	net.posts.length = 0;
 	net.urgent.length = 0;
+	net.warRoomReads = 0;
 	net.state.failNext = 0;
 	net.state.rejectNext = 0;
 	net.state.initiatives = [];
@@ -548,7 +562,7 @@ describe('planning page: moves', () => {
 
 
 describe('planning page: urgent marks', () => {
-	const mark = { at: '2026-11-09T09:00:00Z', by: 'dana@example.com', reason: null, expires_at: '2026-11-23T09:00:00Z', active: true, done: false };
+	const mark = { at: '2026-11-09T09:00:00Z', by: 'dana@example.com', reason: null, stale_since: '2026-11-23T09:00:00Z', stale: false, age_days: 0, done: false };
 	async function loaded() {
 		await vi.waitFor(() => {
 			flushSync();
@@ -606,6 +620,37 @@ describe('planning page: urgent marks', () => {
 			flushSync();
 			expect(document.body.querySelector('.urgent-chip')).toBeNull();
 		});
+	});
+
+	it('renews a stale mark from the card menu through the war room and reloads the strip', async () => {
+		session.config = config({ horizon_buckets: ['Now'] });
+		net.state.initiatives = [
+			initiative({
+				key: 'U-1',
+				title: 'Hot one',
+				horizon: 'Now',
+				urgent_mark: { ...mark, stale: true, age_days: 16 },
+				urgent_sources: [{ key: 'U-1', item: 'initiative' }]
+			})
+		];
+		app = mount(Page, { target: document.body });
+		await loaded();
+		await vi.waitFor(() => expect(net.warRoomReads).toBeGreaterThan(0));
+		const reads = net.warRoomReads;
+		q<HTMLButtonElement>('button[aria-label="Actions for U-1"]').click();
+		flushSync();
+		item('Renew urgent mark (stale, 16 d)').click();
+		await vi.waitFor(() => expect(net.urgent).toHaveLength(1));
+		expect(net.urgent[0]).toEqual({ method: 'POST', path: '/api/v1/war-room/renew', body: { items: [{ key: 'U-1', item: 'initiative' }] } });
+		await vi.waitFor(() => expect(net.warRoomReads).toBeGreaterThan(reads));
+		// The reloaded card's mark is fresh again: its menu no longer offers the renewal.
+		await vi.waitFor(() => {
+			flushSync();
+			expect(q<HTMLButtonElement>('button[aria-label="Actions for U-1"]').disabled).toBe(false);
+		});
+		q<HTMLButtonElement>('button[aria-label="Actions for U-1"]').click();
+		flushSync();
+		expect([...document.body.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)).toEqual(['Mark urgent…', 'Clear urgent mark']);
 	});
 
 	it('shows a refusal in the dialog and keeps it open', async () => {

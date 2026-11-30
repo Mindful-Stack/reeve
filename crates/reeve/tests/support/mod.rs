@@ -59,7 +59,7 @@ pub struct Seen {
     /// Stream bodies dropped before they ended: the client closed or aborted the connection.
     pub closed_streams: usize,
     pub moves: Vec<Value>,
-    /// Each urgency write (`POST`/`DELETE /stories/{key}/urgent`), in arrival order.
+    /// Each urgency write (mark, clear, renew, promise), in arrival order.
     pub urgent: Vec<Sent>,
 }
 
@@ -240,7 +240,7 @@ pub fn urgent_via(mut s: StoryWithReadiness, sources: &[(&str, ItemType)]) -> St
     s
 }
 
-/// The story as the server sends it right after a mark on it: its own active mark, which makes it its own source.
+/// The story as the server sends it right after a mark on it: its own fresh mark, which makes it its own source.
 pub fn marked_urgent(s: StoryWithReadiness, reason: Option<&str>) -> StoryWithReadiness {
     let key = s.story.key.to_string();
     let mut s = urgent_via(s, &[(&key, ItemType::Story)]);
@@ -248,8 +248,9 @@ pub fn marked_urgent(s: StoryWithReadiness, reason: Option<&str>) -> StoryWithRe
         at: "2026-11-08T12:00:00Z".parse().unwrap(),
         by: "dan@example.com".into(),
         reason: reason.map(str::to_string),
-        expires_at: "2026-11-22T12:00:00Z".parse().unwrap(),
-        active: true,
+        stale_since: "2026-11-22T12:00:00Z".parse().unwrap(),
+        stale: false,
+        age_days: 0,
         done: false,
     });
     s
@@ -338,8 +339,8 @@ async fn mv(
     }
 }
 
-/// `POST` or `DELETE /stories/{key}/urgent`: records the request, then answers with the next held reply once it is
-/// released (500 when none is queued).
+/// Each urgency write (mark, clear, renew, promise): records the request, then answers with the next held reply once it
+/// is released (500 when none is queued).
 async fn urgent(State(s): State<Arc<Script>>, method: Method, uri: Uri, body: Bytes) -> Response {
     s.seen.lock().unwrap().urgent.push(Sent {
         method: method.to_string(),
@@ -447,6 +448,8 @@ pub async fn serve(s: Arc<Script>) -> String {
         )
         .route("/api/v1/stories/{key}/move", post(mv))
         .route("/api/v1/stories/{key}/urgent", post(urgent).delete(urgent))
+        .route("/api/v1/war-room/renew", post(urgent))
+        .route("/api/v1/war-room/promise", post(urgent))
         .route("/api/v1/events", get(events))
         .layer(axum::middleware::map_response_with_state(
             s.clone(),

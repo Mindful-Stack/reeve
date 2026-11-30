@@ -1,10 +1,12 @@
 //! The TUI's HTTP: requests through the CLI's `Client` with the TUI's timeout, and the event stream over a client with
 //! a connect timeout but no total timeout, which would end every stream after it.
 use crate::client::{Client, Outcome};
+use crate::commands::PromiseOn;
 use crate::tui::Options;
 use crate::tui::effect::{Completion, Ended, Failure, Reply, Request};
 use reeve_protocol::{
-    EpicDto, ErrorCode, InstanceConfigDto, MarkUrgent, Me, StoryDto, StoryWithReadiness,
+    EpicDto, ErrorCode, InstanceConfigDto, ItemRefDto, ItemType, MarkUrgent, Me, PromiseMark,
+    StoryDto, StoryWithReadiness, WarRoomEntryDto, WarRoomItems,
 };
 use std::sync::Arc;
 
@@ -119,6 +121,44 @@ impl Http {
                     .await,
                 Reply::Story,
             ),
+            Request::RenewUrgent { key } => {
+                let body = serde_json::to_value(WarRoomItems {
+                    items: vec![ItemRefDto {
+                        key,
+                        item: ItemType::Story,
+                    }],
+                })
+                .expect("request bodies serialise");
+                conv(
+                    self.api
+                        .post::<Vec<WarRoomEntryDto>>("/war-room/renew", body)
+                        .await,
+                    Reply::WarRoom,
+                )
+            }
+            Request::PromiseUrgent { key, on, mark_at } => {
+                let (on, shortcut) = match on {
+                    PromiseOn::Date(d) => (Some(d), None),
+                    PromiseOn::Shortcut(s) => (None, Some(s)),
+                };
+                let body = serde_json::to_value(PromiseMark {
+                    item: ItemRefDto {
+                        key,
+                        item: ItemType::Story,
+                    },
+                    on,
+                    shortcut,
+                    to: None,
+                    mark_at,
+                })
+                .expect("request bodies serialise");
+                conv(
+                    self.api
+                        .post::<Vec<WarRoomEntryDto>>("/war-room/promise", body)
+                        .await,
+                    Reply::WarRoom,
+                )
+            }
         }
     }
 

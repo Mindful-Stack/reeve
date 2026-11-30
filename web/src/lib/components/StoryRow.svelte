@@ -30,7 +30,7 @@
 	<span class="main">
 		<a class="title" data-sveltekit-reset="false" href={storyHref(page.url, s.key)}>{s.title}</a>
 		<span class="meta">
-			{#if s.urgent_sources.length > 0}<UrgentChip line={urgentLine(s.urgent_mark, s.urgent_sources, s.key, new Date(), () => undefined)} />{/if}
+			{#if s.urgent_sources.length > 0}<UrgentChip line={urgentLine(s.urgent_mark, s.urgent_sources, s.key, () => undefined)} />{/if}
 			<GoalChip goals={s.goals} />
 			{#if s.promise}<PromiseChip promise={s.promise} />{/if}
 			<span>{COLUMN_LABEL[s.delivery]}</span>

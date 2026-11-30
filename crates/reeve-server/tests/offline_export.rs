@@ -550,9 +550,9 @@ async fn export_snapshot_refuses_a_malformed_id_before_connecting() {
     }
 }
 
-/// `--at` is the document's `exported_at` and the instant urgency is computed at: before a mark's expiry it is active
-/// and spreads, after it the mark is still shown but inactive and makes nothing urgent. A time that is not RFC 3339 is
-/// refused before anything is read.
+/// `--at` is the document's `exported_at` and the instant urgency is computed at: before and after `stale_since` the
+/// mark spreads; only `stale` and `age_days` change with `--at`. A time that is not RFC 3339 is refused before anything
+/// is read.
 #[tokio::test]
 async fn export_at_computes_urgency_at_that_instant() {
     let h = harness().await;
@@ -575,7 +575,7 @@ async fn export_at_computes_urgency_at_that_instant() {
     )
     .await;
     assert_eq!(st, 200, "{b}");
-    let expires: chrono::DateTime<chrono::Utc> = b["value"]["urgent_mark"]["expires_at"]
+    let stale_since: chrono::DateTime<chrono::Utc> = b["value"]["urgent_mark"]["stale_since"]
         .as_str()
         .unwrap()
         .parse()
@@ -600,20 +600,36 @@ async fn export_at_computes_urgency_at_that_instant() {
             doc["stories"][0].clone()
         }
     };
-    let before = export_at(expires - chrono::Duration::seconds(1)).await;
-    assert_eq!(before["urgent_mark"]["active"], true);
+    let sources = json!([{"key": key, "item": "story"}]);
+    let before = export_at(stale_since).await;
+    assert_eq!(
+        before["urgent_mark"]["stale"], false,
+        "exactly at stale_since a mark is not yet stale"
+    );
     assert_eq!(before["urgent_mark"]["reason"], "hot");
     assert_eq!(
-        before["urgent_sources"],
-        json!([{"key": key, "item": "story"}])
+        before["urgent_mark"]["age_days"], 14,
+        "the harness's sprint length"
     );
-    let after = export_at(expires).await;
-    assert_eq!(after["urgent_mark"]["active"], false);
+    assert_eq!(before["urgent_sources"], sources);
+    let after = export_at(stale_since + chrono::Duration::seconds(1)).await;
+    assert_eq!(after["urgent_mark"]["stale"], true);
+    assert_eq!(after["urgent_mark"]["reason"], "hot");
     assert_eq!(
-        after["urgent_mark"]["reason"], "hot",
-        "an expired mark still shows"
+        after["urgent_mark"]["age_days"], 14,
+        "one second later is the same whole day"
     );
-    assert_eq!(after["urgent_sources"], json!([]));
+    assert_eq!(
+        after["urgent_sources"], sources,
+        "a stale mark still spreads (kb/ADR-0024 R3)"
+    );
+    let day_later = export_at(stale_since + chrono::Duration::days(1)).await;
+    assert_eq!(day_later["urgent_mark"]["stale"], true);
+    assert_eq!(
+        day_later["urgent_mark"]["age_days"], 15,
+        "the age is computed at --at"
+    );
+    assert_eq!(day_later["urgent_sources"], sources);
 
     let out = reeve_server(&cfg, &["export", "--at", "yesterday"]).await;
     assert_eq!(out.status.code(), Some(2), "clap refuses the value");

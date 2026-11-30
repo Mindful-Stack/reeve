@@ -17,7 +17,8 @@
 		busy = false,
 		onmove,
 		onmark,
-		onclear
+		onclear,
+		onrenew
 	}: {
 		initiative: Initiative;
 		/** The initiative's blocking decisions (`blockingByItem`), or undefined when none blocks it. */
@@ -31,6 +32,8 @@
 		onmark?: (key: string) => void;
 		/** Clears this initiative's own urgent mark. */
 		onclear?: (key: string) => void;
+		/** Renews this initiative's own stale mark (`POST /war-room/renew`, kb/ADR-0024 R4). */
+		onrenew?: (key: string) => void;
 	} = $props();
 
 	const id = $props.id();
@@ -47,6 +50,15 @@
 		...(onmark ? [{ label: 'Mark urgent…', onselect: () => onmark(initiative.key), disabled: busy }] : []),
 		...(onclear && initiative.urgent_mark
 			? [{ label: 'Clear urgent mark', onselect: () => onclear(initiative.key), disabled: busy }]
+			: []),
+		...(onrenew && initiative.urgent_mark?.stale && !initiative.urgent_mark.done
+			? [
+					{
+						label: `Renew urgent mark (stale, ${initiative.urgent_mark.age_days} d)`,
+						onselect: () => onrenew(initiative.key),
+						disabled: busy
+					}
+				]
 			: [])
 	]);
 
@@ -70,10 +82,8 @@
 		<a class="title" href="/initiatives/{encodeURIComponent(initiative.key)}">{initiative.title}</a>
 		{#if initiative.urgent_sources.length > 0}
 			<UrgentChip
-				line={urgentLine(initiative.urgent_mark, initiative.urgent_sources, initiative.key, new Date(), () => undefined)}
+				line={urgentLine(initiative.urgent_mark, initiative.urgent_sources, initiative.key, () => undefined)}
 			/>
-		{:else if initiative.urgent_mark && !initiative.urgent_mark.active}
-			<span class="expired-mark">Urgent mark expired</span>
 		{/if}
 		{#if items.length}<ActionsMenu label="Actions for {initiative.key}" {items} control="menu" />{/if}
 	</div>
@@ -146,11 +156,6 @@
 	}
 	.title:hover {
 		text-decoration: underline;
-	}
-	.expired-mark {
-		color: var(--muted);
-		font-size: 12px;
-		white-space: nowrap;
 	}
 	.meta {
 		display: flex;

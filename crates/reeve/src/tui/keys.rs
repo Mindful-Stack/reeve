@@ -20,6 +20,7 @@ pub enum Action {
     SetEpic,
     MarkUrgent,
     ClearUrgent,
+    PromiseUrgent,
     Yank,
     OpenWeb,
     OpenPr,
@@ -141,13 +142,19 @@ pub const BINDINGS: &[Binding] = &[
         pats: &[C('u')],
         action: A::MarkUrgent,
         keys: "u",
-        help: "mark urgent… (again: re-marks)",
+        help: "mark urgent… (stale: renews)",
     },
     Binding {
         pats: &[C('U')],
         action: A::ClearUrgent,
         keys: "U",
         help: "clear urgent mark",
+    },
+    Binding {
+        pats: &[C('p')],
+        action: A::PromiseUrgent,
+        keys: "p",
+        help: "turn a stale urgent mark into a promise…",
     },
     Binding {
         pats: &[C('y')],
@@ -221,6 +228,7 @@ pub const MENU: &[Action] = &[
     A::SetEpic,
     A::MarkUrgent,
     A::ClearUrgent,
+    A::PromiseUrgent,
     A::Yank,
     A::OpenWeb,
     A::OpenPr,
@@ -343,10 +351,19 @@ mod tests {
     }
 
     #[test]
-    fn the_mark_urgent_help_says_re_marks_never_renews() {
+    fn the_mark_urgent_help_says_a_stale_mark_renews() {
         let b = BINDINGS.iter().find(|b| b.action == A::MarkUrgent).unwrap();
-        assert_eq!(b.help, "mark urgent… (again: re-marks)");
-        assert!(help_lines().iter().all(|l| !l.contains("renew")));
+        assert_eq!(b.help, "mark urgent… (stale: renews)");
+    }
+
+    #[test]
+    fn p_turns_a_stale_mark_into_a_promise() {
+        assert!(
+            help_lines()
+                .iter()
+                .any(|l| l.contains("turn a stale urgent mark into a promise…"))
+        );
+        assert_eq!(binding(A::PromiseUrgent).keys, "p");
     }
 
     #[test]

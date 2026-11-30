@@ -34,6 +34,7 @@ type Props = {
 	epic?: { key: string; on: string } | null;
 	busy?: boolean;
 	error?: string | null;
+	convert?: boolean;
 };
 
 function open({ activeEnds = '2026-11-24', draftEnds = '2026-12-08', today = '2026-11-12', ...over }: Props = {}) {
@@ -365,6 +366,54 @@ describe('PromiseDialog', () => {
 		expect(dateInput().disabled).toBe(true);
 		expect(toInput().disabled).toBe(true);
 		expect(q('[role="alert"]')?.textContent).toBe('No.');
+	});
+
+	describe('convert mode (an urgent mark turned into a promise)', () => {
+		it('titles a conversion, names its button and says the mark is cleared', () => {
+			open({ convert: true });
+			expect(q('dialog h2')?.textContent).toBe('Turn the urgent mark on ABC-12 into a promise');
+			expect(submitButton().textContent).toBe('Promise and clear mark');
+			expect(q('dialog')?.textContent).toContain('The urgent mark is cleared.');
+		});
+
+		it('submits the current date in convert mode', () => {
+			const { saved } = open({ convert: true, current: fact('2026-11-20') });
+			expect(submitButton().disabled).toBe(false);
+			submit();
+			// The recipient equals the current one, so no `to`; the date is sent although it did not change.
+			expect(saved).toEqual([{ on: '2026-11-20' }]);
+		});
+
+		it('sends the date a picked shortcut shows, never the shortcut, in convert mode', () => {
+			// The server resolves a shortcut to the sprint's end when the write lands, which may have moved since the
+			// dialog showed it; a conversion clears the mark, so it saves exactly the date on screen.
+			const { saved } = open({ convert: true });
+			button('End of next sprint (8 Dec)')!.click();
+			flushSync();
+			submit();
+			expect(saved).toEqual([{ on: '2026-12-08' }]);
+		});
+
+		it('shows the recipient field in convert mode', () => {
+			const { saved } = open({ convert: true });
+			type(dateInput(), '2026-11-28');
+			type(toInput(), 'Acme');
+			submit();
+			expect(saved).toEqual([{ on: '2026-11-28', to: 'Acme' }]);
+		});
+
+		it('cannot submit a conversion without a date', () => {
+			const { saved } = open({ convert: true });
+			expect(submitButton().disabled).toBe(true);
+			submit();
+			expect(saved).toEqual([]);
+		});
+
+		it('says shortcuts are unavailable when the sprints failed', () => {
+			open({ convert: true, today: null, activeEnds: null, draftEnds: null, sprintsFailed: true });
+			expect(q('[data-testid="promise-shortcuts"]')).toBeNull();
+			expect(q('[data-testid="promise-shortcuts-unavailable"]')?.textContent).toBe('Sprint shortcuts are unavailable.');
+		});
 	});
 
 	it('Cancel reports onclose', () => {

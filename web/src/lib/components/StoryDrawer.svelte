@@ -29,7 +29,6 @@
 	import { PR_LABEL, safePrUrl } from '#lib/prs.ts';
 	import { age, errorMessage, short } from '#lib/format.ts';
 	import { decisionHref, storyHref } from '#lib/drawer.ts';
-	import { expiry } from '#lib/urgency.ts';
 	import { focusIsFree } from '#lib/focus.ts';
 	import ActivityList from '#lib/components/ActivityList.svelte';
 	import Brief from '#lib/components/Brief.svelte';
@@ -151,7 +150,6 @@
 			]);
 			if (seq !== latest) return;
 			story = s;
-			loadedAt = new Date();
 			if (editingDescription) descriptionBase = followBase(descriptionBase, { version: s.version, text: s.description });
 			readiness = r;
 			decisions = d;
@@ -366,8 +364,6 @@
 		}
 	}
 
-	/** When the drawer last loaded: the urgent line's "N d ago" counts from it. */
-	let loadedAt = $state(new Date());
 	/** Whether the "Mark urgent" dialog is open, and the reason a failed mark left in it. */
 	let marking = $state(false);
 	let markError = $state<string | null>(null);
@@ -389,6 +385,8 @@
 			notice = null;
 			return n;
 		},
+		convertible: () => !!story?.urgent_mark?.stale && !story.urgent_mark.done,
+		notify: (text) => (notice = text),
 		refocus: () => refocusActions()
 	});
 
@@ -432,7 +430,16 @@
 		}
 	}
 
-	/** The control that opened a write (a dialog, the expired or done line's buttons) is gone: focus goes to the drawer's actions menu, unless the user moved it. */
+	/** Renews the story's own stale mark through the war room, which logs it as a renewal (kb/ADR-0024 R4). */
+	async function renewUrgent() {
+		const k = story?.key;
+		if (!k) return;
+		if (await write(() => unwrap(api.POST('/api/v1/war-room/renew', { body: { items: [{ key: k, item: 'story' }] } })))) {
+			await refocusActions();
+		}
+	}
+
+	/** The control that opened a write (a dialog, the stale or done line's buttons) is gone: focus goes to the drawer's actions menu, unless the user moved it. */
 	async function refocusActions() {
 		await tick();
 		if (focusIsFree(null)) (panel?.querySelector<HTMLElement>('[data-control="story-actions"]') ?? heading)?.focus();
@@ -663,14 +670,14 @@
 			mark={s.urgent_mark?.done ? null : s.urgent_mark}
 			sources={s.urgent_sources}
 			{titleOf}
-			now={loadedAt}
 			{busy}
-			onremark={openMark}
+			onrenew={() => void renewUrgent()}
 			onclear={() => void clearUrgent()}
+			onpromise={() => s.urgent_mark && promise.startConvert(s.urgent_mark.at)}
 		/>
 		{#if s.urgent_mark?.done}
 			<p class="urgent-done muted" data-testid="urgent-done">
-				<span>Urgent mark · done · {expiry(s.urgent_mark, loadedAt)}</span>
+				<span>Urgent mark · done: makes nothing urgent</span>
 				<span aria-hidden="true">·</span>
 				<button type="button" class="ghost" aria-label="Clear urgent mark on {s.key}" onclick={() => void clearUrgent()} disabled={busy}>Clear</button>
 			</p>
@@ -1012,6 +1019,7 @@
 		sprintsFailed={sprints == null}
 		current={story.promise?.own ?? null}
 		epic={inheritedEpic(story.promise)}
+		convert={promise.converting}
 		{busy}
 		error={promise.error}
 		onsave={(body) => void promise.save(body)}

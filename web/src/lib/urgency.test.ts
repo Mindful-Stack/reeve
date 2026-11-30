@@ -1,69 +1,67 @@
 import { describe, expect, it } from 'vitest';
 import type { ItemRef, UrgentMark } from '#lib/api/types.ts';
-import { daysAgo, expiry, itemRoute, ownMarkText, urgentLine, via } from './urgency.ts';
+import { age, itemRoute, markedText, ownMarkText, urgentLine, via } from './urgency.ts';
 
-const now = new Date('2026-11-10T12:00:00Z');
-const day = 86_400_000;
-const iso = (offset: number) => new Date(now.getTime() + offset).toISOString();
+// The age and staleness are the server's (`age_days`, `stale`): no test here passes a clock.
 const mark = (over: Partial<UrgentMark> = {}): UrgentMark => ({
-	at: iso(-2 * day),
+	at: '2026-11-08T12:00:00Z',
 	by: 'dana@example.com',
 	reason: null,
-	expires_at: iso(5 * day),
-	active: true,
+	stale_since: '2026-11-22T12:00:00Z',
+	stale: false,
+	age_days: 2,
 	done: false,
 	...over
 });
 const ref = (key: string, item: ItemRef['item'] = 'initiative'): ItemRef => ({ key, item });
 
-describe('daysAgo', () => {
-	it('floors whole days and says today under a day', () => {
-		expect(daysAgo(iso(-2.9 * day), now)).toBe('2 d ago');
-		expect(daysAgo(iso(-3600_000), now)).toBe('today');
-	});
-	it('never goes negative', () => {
-		expect(daysAgo(iso(3 * day), now)).toBe('today');
+describe('age', () => {
+	it('says today or whole days, from the server', () => {
+		expect([age(0), age(1), age(16)]).toEqual(['today', '1 d ago', '16 d ago']);
 	});
 });
 
-describe('expiry', () => {
-	it('counts the days left of an active mark', () => {
-		expect(expiry(mark(), now)).toBe('expires in 5 d');
+describe('ownMarkText', () => {
+	it('says who, how long ago and why, then stale', () => {
+		expect(ownMarkText(mark({ reason: 'Customer X' }))).toBe("marked by dana, 2 d ago · 'Customer X'");
+		expect(ownMarkText(mark({ stale: true, age_days: 16 }))).toBe('marked by dana, 16 d ago · stale');
+		expect(ownMarkText(mark({ stale: true, done: true }))).not.toContain('stale');
 	});
-	it('says today within the last day', () => {
-		expect(expiry(mark({ expires_at: iso(3600_000) }), now)).toBe('expires today');
-	});
-	it('says how long ago an expired mark ran out', () => {
-		expect(expiry(mark({ active: false, expires_at: iso(-3 * day) }), now)).toBe('expired 3 d ago');
+});
+
+describe('markedText', () => {
+	it('who, how long ago and why, never stale', () => {
+		expect(markedText(mark({ stale: true, age_days: 16, reason: 'X' }))).toBe("marked by dana, 16 d ago · 'X'");
 	});
 });
 
 describe('urgentLine', () => {
 	const titles = (r: ItemRef) => (r.key === 'ABC-311' ? 'Payments outage' : undefined);
 	it('describes an own mark', () => {
-		expect(urgentLine(mark({ reason: 'Customer escalation' }), [ref('ABC-1')], 'ABC-1', now, titles)).toBe(
-			"Urgent · marked by dana, 2 d ago · 'Customer escalation' · expires in 5 d"
+		expect(urgentLine(mark(), [ref('ABC-1')], 'ABC-1', titles)).toBe('Urgent · marked by dana, 2 d ago');
+		expect(urgentLine(mark({ reason: 'Customer escalation' }), [ref('ABC-1')], 'ABC-1', titles)).toBe(
+			"Urgent · marked by dana, 2 d ago · 'Customer escalation'"
 		);
 	});
 	it('describes a derived urgency by its source', () => {
-		expect(urgentLine(null, [ref('ABC-311', 'story')], 'ABC-1', now, titles)).toBe('Urgent · via story ABC-311 Payments outage');
+		expect(urgentLine(null, [ref('ABC-311', 'story')], 'ABC-1', titles)).toBe('Urgent · via story ABC-311 Payments outage');
 	});
 	it('describes own plus others', () => {
-		expect(urgentLine(mark(), [ref('ABC-1'), ref('ABC-311', 'story'), ref('ABC-9', 'epic')], 'ABC-1', now, titles)).toBe(
-			'Urgent · marked by dana, 2 d ago · expires in 5 d · via story ABC-311 Payments outage and 1 more'
+		expect(urgentLine(mark(), [ref('ABC-1'), ref('ABC-311', 'story'), ref('ABC-9', 'epic')], 'ABC-1', titles)).toBe(
+			'Urgent · marked by dana, 2 d ago · via story ABC-311 Payments outage and 1 more'
 		);
 	});
-	it('ignores an expired own mark that is not among the sources', () => {
-		expect(urgentLine(mark({ active: false, expires_at: iso(-day) }), [ref('ABC-311', 'story')], 'ABC-1', now, titles)).toBe(
-			'Urgent · via story ABC-311 Payments outage'
-		);
+	it("keeps a stale own mark's staleness out of the chip line", () => {
+		const line = urgentLine(mark({ stale: true, age_days: 16 }), [ref('ABC-1')], 'ABC-1', titles);
+		expect(line).toBe('Urgent · marked by dana, 16 d ago');
+		expect(line).not.toContain('stale');
+	});
+	it('ignores an own mark that is not among the sources', () => {
+		expect(urgentLine(mark({ done: true }), [ref('ABC-311', 'story')], 'ABC-1', titles)).toBe('Urgent · via story ABC-311 Payments outage');
 	});
 });
 
-describe('ownMarkText, via, itemRoute', () => {
-	it('says who, when, why and the expiry', () => {
-		expect(ownMarkText(mark({ reason: 'Burning' }), now)).toBe("marked by dana, 2 d ago · 'Burning' · expires in 5 d");
-	});
+describe('via, itemRoute', () => {
 	it('finds the first other source and counts the rest', () => {
 		const t = (r: ItemRef) => (r.key === 'ABC-9' ? 'Nine' : undefined);
 		expect(via([ref('ABC-1'), ref('ABC-9', 'story'), ref('ABC-2', 'epic')], 'ABC-1', t)).toEqual({ ref: ref('ABC-9', 'story'), title: 'Nine', more: 1 });
@@ -76,6 +74,6 @@ describe('ownMarkText, via, itemRoute', () => {
 		expect(itemRoute(ref('ABC-1'), url)).toBe('/initiatives/ABC-1');
 	});
 	it('finds the own mark anywhere among the sources', () => {
-		expect(urgentLine(mark(), [ref('ABC-9', 'story'), ref('ABC-1')], 'ABC-1', now, () => undefined)).toContain('marked by dana');
+		expect(urgentLine(mark(), [ref('ABC-9', 'story'), ref('ABC-1')], 'ABC-1', () => undefined)).toContain('marked by dana');
 	});
 });

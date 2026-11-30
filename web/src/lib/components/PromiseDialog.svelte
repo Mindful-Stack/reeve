@@ -1,6 +1,8 @@
 <!-- The promise prompt every "Promise by…" and "Change promise…" shares (kb/ADR-0025 R2, R6). The parent owns the write,
      mounts this under an {#if}, and passes its failure back as `error`. Every date comes from the server: the sprints'
-     planned ends and `today`; this never reads the client's clock. -->
+     planned ends and `today`; this never reads the client's clock. In `convert` mode it turns an urgent mark into a
+     promise (kb/ADR-0024 R4): the date shown is always sent as the date (never a shortcut), so the saved date is the one
+     shown and choosing the current date still clears the mark. -->
 <script lang="ts">
 	import { tick } from 'svelte';
 	import type { PromiseFact, PromiseShortcut, SetPromise, Sprints } from '#lib/api/types.ts';
@@ -14,6 +16,7 @@
 		sprintsFailed = false,
 		current = null,
 		epic = null,
+		convert = false,
 		busy = false,
 		error = null,
 		onsave,
@@ -29,6 +32,8 @@
 		current?: PromiseFact | null;
 		/** The epic promise the story inherits, whichever date is earlier: the note says which one counts. */
 		epic?: { key: string; on: string } | null;
+		/** Turning the item's urgent mark into a promise: the date shown is always sent and the mark is cleared. */
+		convert?: boolean;
 		busy?: boolean;
 		error?: string | null;
 		onsave: (body: SetPromise) => void;
@@ -62,18 +67,20 @@
 	/** The end now offered for the picked shortcut. The host refetches the sprints while the dialog is open, so it can
 	 *  move (an edited end) or go (a closed sprint) after the pick. */
 	const offered = $derived(shortcut == null ? null : (shortcuts.find((x) => x.shortcut === shortcut)?.ends ?? null));
-	/** The shortcut is sent only while its end is still the date in the field; otherwise the date the person sees is. */
-	const sendShortcut = $derived(shortcut != null && offered === on);
+	/** The shortcut is sent only while its end is still the date in the field; otherwise the date the person sees is. A
+	 *  conversion never sends one: it clears the mark, so it saves exactly the date on screen, not the sprint's end when
+	 *  the write lands. */
+	const sendShortcut = $derived(!convert && shortcut != null && offered === on);
 
 	const body = $derived.by<SetPromise>(() => {
 		const b: SetPromise = {};
 		if (sendShortcut && shortcut) b.shortcut = shortcut;
-		else if (on !== startOn) b.on = on;
+		else if (convert || on !== startOn) b.on = on;
 		const t = to.trim();
 		if (t !== startTo) b.to = t;
 		return b;
 	});
-	const canSave = $derived(!busy && on !== '' && Object.keys(body).length > 0);
+	const canSave = $derived(!busy && on !== '' && (convert || Object.keys(body).length > 0));
 	/** A changed date before today: `min` allows it only to keep an overdue promise's own date. */
 	const past = $derived(today != null && on !== startOn && on !== '' && on < today);
 	$effect(() => {
@@ -110,7 +117,11 @@
 </script>
 
 <!-- The title follows the frozen base: a reload while the dialog is open must not retitle it. -->
-<Dialog title={startOn !== '' ? `Change the promise on ${key}` : `Promise ${key} by…`} {onclose} closable={!busy}>
+<Dialog
+	title={convert ? `Turn the urgent mark on ${key} into a promise` : startOn !== '' ? `Change the promise on ${key}` : `Promise ${key} by…`}
+	{onclose}
+	closable={!busy}
+>
 	<form class="promise" aria-label="Promise" onsubmit={submit}>
 		<label class="field"
 			>Date <input
@@ -141,10 +152,13 @@
 		<label class="field">To whom (optional) <input name="to" bind:this={toInput} bind:value={to} disabled={busy} /></label>
 		<!-- Polite: the note changes with the date being chosen, and says which date counts. -->
 		{#if note}<p class="note" id="{id}-note" aria-live="polite">{note}</p>{/if}
+		{#if convert}<p class="note">The urgent mark is cleared.</p>{/if}
 		{#if error}<p class="error" role="alert">{error}</p>{/if}
 		<div class="actions">
 			<button type="button" onclick={onclose} disabled={busy}>Cancel</button>
-			<button type="submit" class="primary" disabled={!canSave}>{startOn !== '' ? 'Save' : 'Promise'}</button>
+			<button type="submit" class="primary" disabled={!canSave}
+				>{convert ? 'Promise and clear mark' : startOn !== '' ? 'Save' : 'Promise'}</button
+			>
 		</div>
 	</form>
 </Dialog>

@@ -151,6 +151,8 @@
 			notice = null;
 			return n;
 		},
+		convertible: () => !!epic?.urgent_mark?.stale && !epic.urgent_mark.done,
+		notify: (text) => (notice = text),
 		refocus: () => refocusActions(),
 		fetchSprints: true
 	});
@@ -164,8 +166,6 @@
 		...promise.items(epic?.promise != null, false, busy)
 	]);
 
-	/** When the page last loaded: the urgent line's "N d ago" counts from it. */
-	let loadedAt = $state(new Date());
 	/** Whether the "Mark urgent" dialog is open, and the reason a failed mark left in it. */
 	let marking = $state(false);
 	let markError = $state<string | null>(null);
@@ -205,7 +205,16 @@
 		}
 	}
 
-	/** The control that opened a write (the expired line's buttons, a dialog) is gone: focus goes to the Actions menu, unless the user moved it. */
+	/** Renews the epic's own stale mark through the war room, which logs it as a renewal (kb/ADR-0024 R4). */
+	async function renewUrgent() {
+		const k = epic?.key;
+		if (!k) return;
+		if (await write(() => unwrap(api.POST('/api/v1/war-room/renew', { body: { items: [{ key: k, item: 'epic' }] } })))) {
+			await refocusActions();
+		}
+	}
+
+	/** The control that opened a write (the stale line's buttons, a dialog) is gone: focus goes to the Actions menu, unless the user moved it. */
 	async function refocusActions() {
 		await tick();
 		if (focusIsFree(null)) document.body.querySelector<HTMLElement>(`button[aria-label="Actions for ${epic?.key}"]`)?.focus();
@@ -231,7 +240,6 @@
 			]);
 			if (seq !== latest) return;
 			epic = e;
-			loadedAt = new Date();
 			if (editing) briefBase = followBase(briefBase, { version: e.version, text: e.brief ?? '' });
 			if (editingDetails) detailsBase = followBase(detailsBase, { version: e.version, text: fieldsText(epicDetails(e)) });
 			stories = s;
@@ -569,10 +577,10 @@
 				mark={ep.urgent_mark}
 				sources={ep.urgent_sources}
 				{titleOf}
-				now={loadedAt}
 				{busy}
-				onremark={openMark}
+				onrenew={() => void renewUrgent()}
 				onclear={() => void clearUrgent()}
+				onpromise={() => ep.urgent_mark && promise.startConvert(ep.urgent_mark.at)}
 			/>
 			{#if ep.promise}<PromiseLine promise={ep.promise} />{/if}
 			{#if editingDetails}
@@ -818,6 +826,7 @@
 			sprints={promise.sprints}
 			sprintsFailed={promise.sprintsFailed}
 			current={ep.promise?.fact ?? null}
+			convert={promise.converting}
 			{busy}
 			error={promise.error}
 			onsave={(body) => void promise.save(body)}

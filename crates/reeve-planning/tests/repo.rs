@@ -1785,7 +1785,7 @@ async fn promise_set_and_clear_touch_only_the_promise_columns() {
 }
 
 #[tokio::test]
-async fn lock_for_promise_returns_delivery_and_the_current_promise() {
+async fn lock_for_promise_returns_delivery_the_current_promise_and_the_mark_time() {
     let (_c, pool) = common::pg().await;
     let ports = make_planning_ports(pool.clone());
     promise_epic(&pool, "ABC-1").await;
@@ -1793,6 +1793,14 @@ async fn lock_for_promise_returns_delivery_and_the_current_promise() {
     promise_story(&pool, "ABC-3", None, "todo").await;
     let p = mk_promise(pday(11, 20), "dan@example.com", None);
     put_promise(&pool, "stories", "ABC-2", &p).await;
+    let marked = Utc.with_ymd_and_hms(2026, 11, 1, 9, 0, 0).unwrap();
+    sqlx::query(
+        "UPDATE stories SET urgent_at = $1, urgent_by = 'dan@example.com' WHERE key = 'ABC-3'",
+    )
+    .bind(marked)
+    .execute(&pool)
+    .await
+    .unwrap();
     let mut tx = pool.begin().await.unwrap();
     let done = ports
         .promises
@@ -1803,7 +1811,8 @@ async fn lock_for_promise_returns_delivery_and_the_current_promise() {
         done,
         Some(PromiseTarget {
             item: Promisable::Story(DeliveryState::Done),
-            promise: Some(p)
+            promise: Some(p),
+            urgent_at: None
         })
     );
     let todo = ports
@@ -1815,7 +1824,8 @@ async fn lock_for_promise_returns_delivery_and_the_current_promise() {
         todo,
         Some(PromiseTarget {
             item: Promisable::Story(DeliveryState::Todo),
-            promise: None
+            promise: None,
+            urgent_at: Some(marked)
         })
     );
     let epic = ports
@@ -1827,7 +1837,8 @@ async fn lock_for_promise_returns_delivery_and_the_current_promise() {
         epic,
         Some(PromiseTarget {
             item: Promisable::Epic,
-            promise: None
+            promise: None,
+            urgent_at: None
         })
     );
     assert_eq!(

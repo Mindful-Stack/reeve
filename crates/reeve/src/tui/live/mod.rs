@@ -166,6 +166,10 @@ impl State {
                 self.override_for = None;
                 format!("{k} urgent mark cleared · {who}")
             }
+            "urgent_renewed" => {
+                self.override_for = None;
+                format!("{k} urgent mark renewed · {who}")
+            }
             // A promise's words are the web's activity note's (`actionLabel`), the actor first, as `freshNote` reads.
             "promised" | "promise_cleared" => {
                 self.override_for = None;
@@ -1026,6 +1030,18 @@ mod tests {
                 "epic",
                 "ABC-40",
                 "epic ABC-40 urgent mark cleared · anna",
+            ),
+            (
+                "urgent_renewed",
+                "story",
+                "ABC-1",
+                "ABC-1 urgent mark renewed · anna",
+            ),
+            (
+                "urgent_renewed",
+                "initiative",
+                "ABC-2",
+                "initiative ABC-2 urgent mark renewed · anna",
             ),
         ] {
             assert_eq!(

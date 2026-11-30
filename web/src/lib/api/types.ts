@@ -65,6 +65,7 @@ export type PromiseShortcut = S['PromiseShortcut'];
 export type PromisedFilter = S['PromisedFilter'];
 export type SetPromise = S['SetPromise'];
 export type WarRoomEntry = S['WarRoomEntryDto'];
+export type PromiseMark = S['PromiseMark'];
 export type Access = S['AccessDto'];
 export type AccessEntry = S['AccessEntryDto'];
 export type AccessKind = S['AccessKind'];

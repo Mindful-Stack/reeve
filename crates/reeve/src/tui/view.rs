@@ -252,7 +252,7 @@ pub fn draw(f: &mut Frame, s: &State, now: Instant) {
     if let Some(scroll) = s.ui.drawer
         && let Some(e) = s.board.selected_entry()
     {
-        drawer::draw(f, drawer::area(area), &s.board, e, scroll, s.ui.wall);
+        drawer::draw(f, drawer::area(area), &s.board, e, scroll);
     }
     if let Some(row) = s.board.filter_menu() {
         board::view::filter_menu(f, body, &s.board, row);
@@ -828,7 +828,23 @@ mod tests {
         let right: String = rows[y as usize].chars().skip(60).collect();
         assert!(right.contains("The title"), "{rows:#?}");
         assert!(
-            rows[y as usize + 1].contains("urgent · marked by dana, 2 d ago · expires in 10 d"),
+            rows[y as usize + 1].contains("urgent · marked by dana, 2 d ago"),
+            "{rows:#?}"
+        );
+        assert!(!rows[y as usize + 1].contains("stale"), "{rows:#?}");
+    }
+
+    #[test]
+    fn the_drawer_says_a_stale_mark_is_stale_with_its_age() {
+        let mut s = urgent(owned(story("ABC-1", Todo, 1), "dan@example.com"));
+        s.story.urgent_mark = Some(stale_mark());
+        s.story.title = "The title".into();
+        let mut sim = Sim::loaded(TokenKind::Interactive, vec![s]);
+        sim.press(KeyCode::Enter, KeyModifiers::NONE);
+        let (rows, _) = sim.render(120, 30);
+        let (_, y) = at(&rows, "The title");
+        assert!(
+            rows[y as usize + 1].contains("urgent · marked by dana, 16 d ago · stale"),
             "{rows:#?}"
         );
     }
@@ -932,8 +948,8 @@ mod tests {
 
     #[test]
     fn the_drawer_scroll_cap_agrees_with_what_is_drawn() {
-        // The frame's wording ("2 d ago", "expires in 10 d") is longer than the mark's own date would give, so
-        // the urgent line wraps in the drawer and a cap counted with other wording would miss a line.
+        // The urgent line's wording (who, "2 d ago", the reason) is longer than the mark's own fields, so the urgent
+        // line wraps in the drawer and a cap counted with other wording would miss a line.
         let mut s = urgent(owned(story("ABC-1", Todo, 1), "dan@example.com"));
         s.story.urgent_mark.as_mut().unwrap().reason = Some("abcde".into());
         s.story.description = (1..=60)

@@ -1,6 +1,7 @@
-//! Mark urgent (`u`): a one-line reason prompt, then `POST /stories/{key}/urgent` (kb/ADR-0017). The slice owns the
-//! write from the prompt to its one `WriteFinished`, as `set_epic` does. A mark takes no version (kb/ADR-0017 R5), so
-//! nothing in the prompt can go stale while it is open.
+//! Mark urgent (`u`): a one-line reason prompt, then `POST /stories/{key}/urgent` (kb/ADR-0024), and turning a stale
+//! mark into a promise (`p`): a one-line date prompt, then `POST /war-room/promise` (kb/ADR-0024 R4). The slice owns
+//! each write from the prompt to its one `WriteFinished`, as `set_epic` does. Neither takes a version (kb/ADR-0024 R7,
+//! kb/ADR-0025 R2); what the prompt depends on (done, stale) is checked again at Enter.
 pub mod view;
 
 use crate::glyphs::Level;
@@ -10,6 +11,7 @@ use crate::tui::keys::Action;
 use crate::tui::line::{LineEditor, LineEvent};
 use crate::tui::note::{Note, Out, WriteOutcome};
 use crate::tui::words;
+use chrono::{DateTime, Utc};
 use crossterm::event::KeyEvent;
 use reeve_protocol::{DeliveryState, Key, StoryDto};
 
@@ -17,33 +19,67 @@ use reeve_protocol::{DeliveryState, Key, StoryDto};
 const NOT_WHEN_DONE: &str = "done stories cannot be urgent";
 /// Why `U` does nothing for a story with neither a mark of its own nor a source.
 const NO_MARK: &str = "no urgent mark";
+/// Why `p` does nothing for a mark that is not stale (the spec offers the promise on stale marks).
+const NOT_STALE: &str = "the urgent mark is not stale";
+/// Why `p` does nothing for a done story (kb/ADR-0025 R2).
+const PROMISE_NOT_WHEN_DONE: &str = "done stories cannot be promised";
+/// Why `u`, `U` or `p` does nothing right after a write on the story whose outcome the board learns only from its
+/// next read (a renewal or a conversion): the mark on the board may be the one that write replaced.
+pub const REFRESHING: &str = "the urgent mark is still refreshing";
+/// The read a pending mark waited for failed and none is out: `r` reads again.
+pub const NOT_REFRESHED: &str = "the urgent mark could not be refreshed; press r to retry";
 /// The server's cap on a reason, in characters; the prompt keeps a longer one, as the web's `maxlength` does.
 const REASON_MAX: usize = 200;
 
-/// Why `u` or `U` would do nothing for `story` (the token aside): the one place the done and no-mark conditions are
-/// written, for the core's shortcuts and menu alike. Presentation only; the server decides (kb/ADR-0011 R9).
+/// Why `u`, `U` or `p` would do nothing for `story` (the token aside): the one place the done, no-mark and not-stale
+/// conditions are written, for the core's shortcuts and menu alike. Presentation only; the server decides (kb/ADR-0011
+/// R9): staleness is the server's `stale`, never computed here.
 pub fn blocked(story: &StoryDto, a: Action) -> Option<String> {
     match a {
         Action::MarkUrgent if story.delivery == DeliveryState::Done => Some(NOT_WHEN_DONE.into()),
-        // Urgent through its lineage only: the card shows `!`, so say where it comes from.
-        Action::ClearUrgent if story.urgent_mark.is_none() => Some(
-            match story.urgent_sources.iter().find(|s| s.key != story.key) {
-                Some(src) => format!(
-                    "no own mark: urgent via {} {}",
-                    Level::of_item(src.item).name(),
-                    src.key
-                ),
-                None => NO_MARK.into(),
-            },
-        ),
+        Action::ClearUrgent if story.urgent_mark.is_none() => Some(no_own_mark(story)),
+        Action::PromiseUrgent => match &story.urgent_mark {
+            None => Some(no_own_mark(story)),
+            Some(m) if m.done || story.delivery == DeliveryState::Done => {
+                Some(PROMISE_NOT_WHEN_DONE.into())
+            }
+            Some(m) if !m.stale => Some(NOT_STALE.into()),
+            Some(_) => None,
+        },
         _ => None,
     }
+}
+
+/// Why an action on the story's own mark does nothing when it has none: urgent through its lineage only, the card
+/// shows `!`, so say where it comes from.
+fn no_own_mark(story: &StoryDto) -> String {
+    match story.urgent_sources.iter().find(|s| s.key != story.key) {
+        Some(src) => format!(
+            "no own mark: urgent via {} {}",
+            Level::of_item(src.item).name(),
+            src.key
+        ),
+        None => NO_MARK.into(),
+    }
+}
+
+/// What the open prompt asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// The reason for a mark (`u`).
+    Reason,
+    /// The date that turns the stale mark into a promise (`p`).
+    Promise,
 }
 
 #[derive(Debug)]
 struct Prompt {
     key: Key,
     line: LineEditor,
+    kind: Kind,
+    /// A promise prompt's: the `at` of the mark it was opened on, which the conversion names so a mark renewed
+    /// meanwhile is refused rather than converted.
+    mark_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Default)]
@@ -67,11 +103,16 @@ pub enum Msg {
         key: Key,
         reason: Option<String>,
     },
+    /// Opens the empty date prompt for turning `key`'s stale mark into a promise.
+    OpenPromise {
+        key: Key,
+    },
     Key(KeyEvent),
     Done {
         key: Key,
         stamp: Stamp,
         result: Completion,
+        kind: Kind,
     },
     /// Another overlay opened: close the prompt, saying so.
     Close,
@@ -85,10 +126,11 @@ impl State {
         self.prompt.as_ref().map(|p| &p.key)
     }
 
-    /// Enter: one mark with the trimmed reason (none when blank), unless writes became disabled, the story left the
-    /// board or became one `u` refuses (`blocked`, e.g. done by a live update), or another write on it started while
-    /// the prompt was open (a pending move); in each case the prompt closes. Otherwise a reason over the server's cap
-    /// keeps the prompt open and sends nothing (presentation, like the web's `maxlength`).
+    /// Enter: one mark with the trimmed reason (none when blank), or one conversion on the typed date, unless writes
+    /// became disabled, the story left the board or became one the prompt's key refuses (`blocked`, e.g. done or
+    /// renewed by a live update), or another write on it started while the prompt was open (a pending move); in each
+    /// case the prompt closes. Otherwise a reason over the server's cap, or a date that does not parse, keeps the
+    /// prompt open and sends nothing (presentation, like the web's `maxlength`).
     fn submit(&mut self, cx: &Ctx) -> Out<Msg> {
         let mut o = Out::none();
         let Some(p) = self.prompt.take() else {
@@ -102,13 +144,44 @@ impl State {
             o.status(format!("{} is no longer on the board", p.key));
             return o;
         };
-        if let Some(why) = blocked(story, Action::MarkUrgent) {
+        let action = match p.kind {
+            Kind::Reason => Action::MarkUrgent,
+            Kind::Promise => Action::PromiseUrgent,
+        };
+        if let Some(why) = blocked(story, action) {
             o.status(format!("{}: {why}", p.key));
             return o;
         }
         if cx.board.locked(&p.key) {
             o.status(format!("{}: a change is still saving", p.key));
             return o;
+        }
+        if p.kind == Kind::Promise {
+            return match crate::commands::parse_promise_on(p.line.text().trim()) {
+                Err(why) => {
+                    o.status(format!("{}: {why}", p.key));
+                    self.prompt = Some(p);
+                    o
+                }
+                Ok(on) => {
+                    o.tell(Note::WriteStarted(p.key.clone()));
+                    let key = p.key.clone();
+                    o.push(Effect::http(
+                        Request::PromiseUrgent {
+                            key: p.key,
+                            on,
+                            mark_at: p.mark_at,
+                        },
+                        move |stamp, result| Msg::Done {
+                            key,
+                            stamp,
+                            result,
+                            kind: Kind::Promise,
+                        },
+                    ));
+                    o
+                }
+            };
         }
         let text = p.line.text().trim();
         if text.chars().count() > REASON_MAX {
@@ -124,7 +197,12 @@ impl State {
         let key = p.key.clone();
         o.push(Effect::http(
             Request::MarkUrgent { key: p.key, reason },
-            move |stamp, result| Msg::Done { key, stamp, result },
+            move |stamp, result| Msg::Done {
+                key,
+                stamp,
+                result,
+                kind: Kind::Reason,
+            },
         ));
         o
     }
@@ -136,6 +214,21 @@ impl State {
                 self.prompt = Some(Prompt {
                     key,
                     line: LineEditor::with_text(reason.as_deref().unwrap_or_default()),
+                    kind: Kind::Reason,
+                    mark_at: None,
+                });
+            }
+            Msg::OpenPromise { key } => {
+                let mark_at = cx
+                    .board
+                    .story(&key)
+                    .and_then(|s| s.urgent_mark.as_ref())
+                    .map(|m| m.at);
+                self.prompt = Some(Prompt {
+                    key,
+                    line: LineEditor::with_text(""),
+                    kind: Kind::Promise,
+                    mark_at,
                 });
             }
             Msg::Key(k) => {
@@ -148,7 +241,12 @@ impl State {
                     LineEvent::Edited | LineEvent::Ignored => {}
                 }
             }
-            Msg::Done { key, stamp, result } => {
+            Msg::Done {
+                key,
+                stamp,
+                result,
+                kind,
+            } => {
                 o.tell(Note::WriteFinished {
                     key: key.clone(),
                     stamp,
@@ -156,7 +254,10 @@ impl State {
                 });
                 // Failures are the core's to word (`app::State::classify`, by the write's story).
                 match &result {
-                    Completion::Ok(_) => o.status(format!("{key} marked urgent")),
+                    Completion::Ok(_) => o.status(match kind {
+                        Kind::Reason => format!("{key} marked urgent"),
+                        Kind::Promise => format!("{key}: urgent mark turned into a promise"),
+                    }),
                     Completion::Refused { reasons, .. } => {
                         o.status(format!("{key}: {}", words::shorts(reasons)));
                     }
@@ -165,7 +266,11 @@ impl State {
             }
             Msg::Close => {
                 if let Some(p) = self.prompt.take() {
-                    o.status(format!("{}: mark cancelled", p.key));
+                    let what = match p.kind {
+                        Kind::Reason => "mark",
+                        Kind::Promise => "promise",
+                    };
+                    o.status(format!("{}: {what} cancelled", p.key));
                 }
             }
             Msg::Reset => self.prompt = None,
@@ -313,6 +418,7 @@ mod tests {
                     key: key("ABC-1"),
                     stamp: stamp(1, 1),
                     result: result.clone(),
+                    kind: Kind::Reason,
                 },
                 &cx(&b),
             );
@@ -327,6 +433,7 @@ mod tests {
                 key: key("ABC-1"),
                 stamp: stamp(2, 2),
                 result: Completion::Failed(Failure::Transport("t".into())),
+                kind: Kind::Reason,
             },
             &cx(&b),
         );
@@ -398,6 +505,216 @@ mod tests {
             None
         );
         assert_eq!(blocked(&plain, Action::Take), None);
+    }
+
+    #[test]
+    fn promise_is_blocked_with_its_reason() {
+        use crate::tui::keys::Action;
+        let fresh = urgent(story("ABC-1", Todo, 2)).story;
+        assert_eq!(
+            blocked(&fresh, Action::PromiseUrgent).as_deref(),
+            Some("the urgent mark is not stale")
+        );
+        let mut stale = fresh.clone();
+        stale.urgent_mark = Some(stale_mark());
+        assert_eq!(blocked(&stale, Action::PromiseUrgent), None);
+        let mut done = stale.clone();
+        done.delivery = Done;
+        done.urgent_mark.as_mut().unwrap().done = true;
+        assert_eq!(
+            blocked(&done, Action::PromiseUrgent).as_deref(),
+            Some("done stories cannot be promised")
+        );
+        let none = story("ABC-1", Todo, 2).story;
+        assert_eq!(
+            blocked(&none, Action::PromiseUrgent).as_deref(),
+            Some("no urgent mark")
+        );
+        let via = urgent_via_epic(story("ABC-1", Todo, 2)).story;
+        assert_eq!(
+            blocked(&via, Action::PromiseUrgent).as_deref(),
+            Some("no own mark: urgent via epic ABC-100")
+        );
+        let mut done_story = done_marked(story("ABC-1", Done, 2)).story;
+        done_story.urgent_mark.as_mut().unwrap().stale = true;
+        assert_eq!(
+            blocked(&done_story, Action::PromiseUrgent).as_deref(),
+            Some("done stories cannot be promised"),
+            "done wins over stale"
+        );
+    }
+
+    /// ABC-1 carrying its own stale mark.
+    fn stale_story() -> reeve_protocol::StoryWithReadiness {
+        let mut s = urgent(story("ABC-1", Todo, 2));
+        s.story.urgent_mark = Some(stale_mark());
+        s
+    }
+
+    fn promise_opened(b: &board::State) -> State {
+        let mut u = State::default();
+        let o = u.update(Msg::OpenPromise { key: key("ABC-1") }, &cx(b));
+        assert!(o.effects.is_empty(), "opening sends nothing");
+        assert!(o.notes.is_empty());
+        assert_eq!(u.open(), Some(&key("ABC-1")));
+        assert_eq!(u.prompt.as_ref().map(|p| p.kind), Some(Kind::Promise));
+        u
+    }
+
+    fn typed(u: &mut State, b: &board::State, text: &str) {
+        for c in text.chars() {
+            let _ = u.update(press(KeyCode::Char(c)), &cx(b));
+        }
+    }
+
+    #[test]
+    fn open_promise_opens_an_empty_prompt() {
+        let b = board_with(vec![stale_story()]);
+        let mut u = promise_opened(&b);
+        // Empty: Enter on it is a usage error that keeps the prompt.
+        let o = u.update(press(KeyCode::Enter), &cx(&b));
+        assert!(o.effects.is_empty());
+        assert_eq!(u.open(), Some(&key("ABC-1")));
+    }
+
+    #[test]
+    fn enter_sends_one_conversion_with_the_shortcut_and_closes() {
+        use crate::commands::PromiseOn;
+        use reeve_protocol::PromiseShortcut;
+        let b = board_with(vec![stale_story()]);
+        let mut u = promise_opened(&b);
+        typed(&mut u, &b, "next-sprint");
+        let o = u.update(press(KeyCode::Enter), &cx(&b));
+        assert!(
+            matches!(
+                o.effects.as_slice(),
+                [Effect::Http { req: Request::PromiseUrgent { key: k, on, mark_at }, .. }]
+                    if *k == key("ABC-1") && *on == PromiseOn::Shortcut(PromiseShortcut::NextSprint)
+                        && *mark_at == Some(stale_mark().at)
+            ),
+            "{:?}",
+            o.effects
+        );
+        assert_eq!(
+            o.notes
+                .iter()
+                .filter(|n| matches!(n, Note::WriteStarted(k) if *k == key("ABC-1")))
+                .count(),
+            1
+        );
+        assert!(u.open().is_none());
+    }
+
+    #[test]
+    fn a_date_that_does_not_parse_keeps_the_prompt_with_its_text() {
+        let b = board_with(vec![stale_story()]);
+        for (text, why) in [
+            ("2026-13-01", "ABC-1: `2026-13-01` is not a calendar date"),
+            (
+                "tomorrow",
+                "ABC-1: `tomorrow` is neither this-sprint, next-sprint nor a date (YYYY-MM-DD)",
+            ),
+        ] {
+            let mut u = promise_opened(&b);
+            typed(&mut u, &b, text);
+            let o = u.update(press(KeyCode::Enter), &cx(&b));
+            assert!(o.effects.is_empty(), "{text}");
+            assert!(!o.notes.iter().any(|n| matches!(n, Note::WriteStarted(_))));
+            assert_eq!(statuses(&o), [why]);
+            assert_eq!(u.open(), Some(&key("ABC-1")), "{text}: the prompt stays");
+            assert_eq!(u.prompt.as_ref().unwrap().line.text(), text);
+        }
+    }
+
+    #[test]
+    fn a_mark_turned_fresh_or_done_while_the_promise_prompt_is_open_refuses_enter() {
+        let mut done = done_marked(story("ABC-1", Todo, 3));
+        done.story.urgent_mark.as_mut().unwrap().stale = true;
+        for (now, why) in [
+            (
+                urgent(story("ABC-1", Todo, 3)),
+                "ABC-1: the urgent mark is not stale",
+            ),
+            (done, "ABC-1: done stories cannot be promised"),
+        ] {
+            let mut b = board_with(vec![stale_story()]);
+            let mut u = promise_opened(&b);
+            typed(&mut u, &b, "2026-12-24");
+            reload(&mut b, vec![now]);
+            let o = u.update(press(KeyCode::Enter), &cx(&b));
+            assert!(o.effects.is_empty(), "{why}");
+            assert!(!o.notes.iter().any(|n| matches!(n, Note::WriteStarted(_))));
+            assert_eq!(statuses(&o), [why]);
+            assert!(u.open().is_none());
+        }
+    }
+
+    #[test]
+    fn a_conversion_finishes_once_and_words_its_outcome() {
+        use crate::tui::effect::{Failure, Reply};
+        use reeve_protocol::Reason;
+        let b = board_with(vec![stale_story()]);
+        let cases: [(Completion, WriteOutcome, &[&str]); 3] = [
+            (
+                Completion::Ok(Reply::WarRoom(vec![])),
+                WriteOutcome::Unknown,
+                &["ABC-1: urgent mark turned into a promise"],
+            ),
+            (
+                refused(vec![Reason::InteractiveOnly]),
+                WriteOutcome::Unchanged,
+                &["ABC-1: interactive only"],
+            ),
+            // The core words a validation failure (`classify`), as for marks.
+            (
+                Completion::Failed(Failure::Validation(
+                    "the date 2026-11-01 is past: promise today or later".into(),
+                )),
+                WriteOutcome::Unchanged,
+                &[],
+            ),
+        ];
+        for (result, outcome, status) in cases {
+            let mut u = State::default();
+            let o = u.update(
+                Msg::Done {
+                    key: key("ABC-1"),
+                    stamp: stamp(1, 1),
+                    result: result.clone(),
+                    kind: Kind::Promise,
+                },
+                &cx(&b),
+            );
+            assert!(
+                matches!(
+                    o.notes.as_slice(),
+                    [Note::WriteFinished { key: k, outcome: got, .. }, ..]
+                        if *k == key("ABC-1") && *got == outcome
+                ),
+                "{result:?}: {:?}",
+                o.notes
+            );
+            assert_eq!(
+                o.notes
+                    .iter()
+                    .filter(|n| matches!(n, Note::WriteFinished { .. }))
+                    .count(),
+                1,
+                "{result:?}: exactly one completion (kb/ADR-0011 R8)"
+            );
+            assert_eq!(statuses(&o), status, "{result:?}");
+        }
+    }
+
+    #[test]
+    fn esc_cancels_the_promise_and_sends_nothing() {
+        let b = board_with(vec![stale_story()]);
+        let mut u = promise_opened(&b);
+        typed(&mut u, &b, "2026");
+        let o = u.update(press(KeyCode::Esc), &cx(&b));
+        assert!(o.effects.is_empty());
+        assert_eq!(statuses(&o), ["ABC-1: promise cancelled"]);
+        assert!(u.open().is_none());
     }
 
     #[test]

@@ -58,10 +58,27 @@ async fn war_room_renew(
         .map(Into::into)
         .collect()))
 }
+#[utoipa::path(post, path = "/war-room/promise", request_body = PromiseMark, responses((status = 200, body = Response<Vec<WarRoomEntryDto>>)))]
+async fn war_room_promise(
+    State(s): State<AppState>,
+    c: Caller,
+    ApiJson(b): ApiJson<PromiseMark>,
+) -> Result<Json<Response<Vec<WarRoomEntryDto>>>, AppError> {
+    let ctx = c.ctx();
+    s.handlers.promise_mark(&ctx, b).await?;
+    Ok(ok(s
+        .handlers
+        .war_room(ctx.now)
+        .await?
+        .iter()
+        .map(Into::into)
+        .collect()))
+}
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(war_room_list))
         .routes(routes!(war_room_clear))
         .routes(routes!(war_room_renew))
+        .routes(routes!(war_room_promise))
 }

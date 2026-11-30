@@ -1423,6 +1423,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/war-room/promise": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["war_room_promise"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/war-room/renew": {
         parameters: {
             query?: never;
@@ -2471,7 +2487,7 @@ export interface components {
             level: components["schemas"]["ItemType"];
             title: string;
         };
-        /** @description Mark (or renew) an item urgent; the reason is optional, at most 200 characters. */
+        /** @description Mark an item urgent, replacing any mark it had (its age restarts); the reason is optional, at most 200 characters. */
         MarkUrgent: {
             reason?: string | null;
         };
@@ -2722,6 +2738,26 @@ export interface components {
          * @enum {string}
          */
         PromiseHolder: "own" | "epic" | "unknown";
+        /**
+         * @description `POST /war-room/promise`: turn the urgent mark on a story or an epic into a promise in one action (kb/ADR-0024 R4):
+         *     the promise is set as `SetPromise` sets it, then the mark is cleared. A date or a sprint shortcut, exactly one;
+         *     `to` left out keeps the current recipient, `""` clears it. Any other field is refused.
+         */
+        PromiseMark: {
+            item: components["schemas"]["ItemRefDto"];
+            /**
+             * Format: date-time
+             * @description The `at` of the mark the caller showed (`UrgentMarkDto.at`, sent back as it was read). When sent, the
+             *     conversion is refused, and nothing is saved, unless the item's mark still has that `at` when its row is locked:
+             *     a mark renewed, replaced or cleared meanwhile is not converted. Left out, any mark is converted (the CLI's
+             *     explicit `war-room promise`).
+             */
+            mark_at?: string | null;
+            /** Format: date */
+            on?: string | null;
+            shortcut?: null | components["schemas"]["PromiseShortcut"];
+            to?: string | null;
+        };
         /**
          * @description A sprint whose planned end a promise takes (R6): the active sprint or the draft (next) one.
          * @enum {string}
@@ -5076,18 +5112,21 @@ export interface components {
         /** @enum {string} */
         TokenKind: "interactive" | "automation";
         /**
-         * @description The urgent mark stored on an item (kb/ADR-0017). `expires_at` and `active` are the server's answer; clients never
-         *     compute expiry. `done`: the marked item is a done story, so the mark makes nothing urgent.
+         * @description The urgent mark stored on an item (kb/ADR-0024). `stale_since` (one sprint length after `at`), `stale` and
+         *     `age_days` (whole days since `at`) are computed by the server on read; clients never derive them from their own
+         *     clock. `done`: the marked item is a done story, so the mark makes nothing urgent.
          */
         UrgentMarkDto: {
-            active: boolean;
+            /** Format: int32 */
+            age_days: number;
             /** Format: date-time */
             at: string;
             by: string;
             done: boolean;
-            /** Format: date-time */
-            expires_at: string;
             reason?: string | null;
+            stale: boolean;
+            /** Format: date-time */
+            stale_since: string;
         };
         UserDto: {
             /** Format: date-time */
@@ -5107,7 +5146,7 @@ export interface components {
         };
         /** @enum {string} */
         Via: "interactive" | "automation" | "system";
-        /** @description One row of the war room: a stored mark, active or expired. */
+        /** @description One row of the war room: a stored mark, fresh, stale or on a done story. */
         WarRoomEntryDto: {
             initiative?: null | components["schemas"]["WarRoomInitiativeDto"];
             item: components["schemas"]["ItemRefDto"];
@@ -12451,6 +12490,74 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["WarRoomItems"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Vec_WarRoomEntryDto"];
+                };
+            };
+            /** @description validation error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description version conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description refused with reasons */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+        };
+    };
+    war_room_promise: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PromiseMark"];
             };
         };
         responses: {

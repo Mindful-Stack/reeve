@@ -9,9 +9,6 @@ use reeve_protocol::{
 };
 use std::time::Instant;
 
-/// The wall clock `Sim` draws with.
-pub const WALL: &str = "2026-11-10T12:00:00Z";
-
 pub fn key(s: &str) -> Key {
     s.parse().unwrap()
 }
@@ -58,19 +55,29 @@ pub fn owned(mut s: StoryWithReadiness, email: &str) -> StoryWithReadiness {
     s
 }
 
-/// A mark made by dana two days before `WALL`, without a reason, expiring ten days after `WALL`.
+/// A fresh mark made by dana two days ago, without a reason.
 pub fn own_mark() -> reeve_protocol::UrgentMarkDto {
     reeve_protocol::UrgentMarkDto {
         at: "2026-11-08T12:00:00Z".parse().unwrap(),
         by: "dana@example.com".into(),
         reason: None,
-        expires_at: "2026-11-20T12:00:00Z".parse().unwrap(),
-        active: true,
+        stale_since: "2026-11-22T12:00:00Z".parse().unwrap(),
+        stale: false,
+        age_days: 2,
         done: false,
     }
 }
 
-/// The story as the server sends an urgent one: its own active mark, which makes it its own source.
+/// `own_mark`, sixteen days old and stale (the server's answer).
+pub fn stale_mark() -> reeve_protocol::UrgentMarkDto {
+    reeve_protocol::UrgentMarkDto {
+        stale: true,
+        age_days: 16,
+        ..own_mark()
+    }
+}
+
+/// The story as the server sends an urgent one: its own fresh mark, which makes it its own source.
 pub fn urgent(mut s: StoryWithReadiness) -> StoryWithReadiness {
     s.story.urgent_mark = Some(own_mark());
     s.story.urgent_sources = vec![reeve_protocol::ItemRefDto {
@@ -261,7 +268,6 @@ impl Sim {
             other: vec![],
             now,
         };
-        sim.s.set_wall(WALL.parse().unwrap());
         sim.absorb(fx);
         sim
     }
@@ -351,7 +357,6 @@ impl Sim {
     pub fn render(&mut self, w: u16, h: u16) -> (Vec<String>, ratatui::buffer::Buffer) {
         self.s.ui.width = w;
         self.s.ui.height = h;
-        self.s.set_wall(WALL.parse().unwrap());
         let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
         term.draw(|f| crate::tui::view::draw(f, &self.s, self.now))
             .unwrap();

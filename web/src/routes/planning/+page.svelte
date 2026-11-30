@@ -153,6 +153,26 @@
 		await refocus(key);
 	}
 
+	/** Renews the initiative's own stale mark through the war room, which logs it as a renewal (kb/ADR-0024 R4). */
+	async function renewUrgent(key: string) {
+		if (busy) return;
+		busy = true;
+		notice = null;
+		try {
+			await unwrap(api.POST('/api/v1/war-room/renew', { body: { items: [{ key, item: 'initiative' }] } }));
+		} catch (e) {
+			notice = show(e);
+		}
+		try {
+			await Promise.all([reload(), strip?.reload()]);
+		} catch (e) {
+			loadError = show(e);
+		} finally {
+			busy = false;
+		}
+		await refocus(key);
+	}
+
 	async function move(key: string, horizon: string) {
 		// Read the version from the latest load at drop time, never from a value captured at an earlier render.
 		const current = initiatives?.find((i) => i.key === key);
@@ -378,6 +398,7 @@
 						onmove={move}
 						onmark={(key) => ((markError = null), (marking = key))}
 						onclear={clearUrgent}
+						onrenew={renewUrgent}
 					/>
 				{:else}
 					<p class="muted">No initiatives</p>

@@ -2,6 +2,7 @@
 use crate::tui::sse::Frame;
 use reeve_protocol::{
     EditItem, EpicDto, InstanceConfigDto, Key, Me, MoveStory, Reason, StoryDto, StoryWithReadiness,
+    WarRoomEntryDto,
 };
 use std::{fmt, sync::Arc, time::Duration};
 
@@ -45,6 +46,18 @@ pub enum Request {
     ClearUrgent {
         key: Key,
     },
+    /// `POST /war-room/renew` with the story alone: renew its own stale mark, keeping its reason (kb/ADR-0024 R4).
+    /// No version.
+    RenewUrgent {
+        key: Key,
+    },
+    /// `POST /war-room/promise`: turn the story's own mark into a promise on `on` (kb/ADR-0024 R4). No version.
+    PromiseUrgent {
+        key: Key,
+        on: crate::commands::PromiseOn,
+        /// The `at` of the mark the prompt was opened on (`PromiseMark::mark_at`).
+        mark_at: Option<chrono::DateTime<chrono::Utc>>,
+    },
 }
 
 impl Request {
@@ -54,7 +67,9 @@ impl Request {
             Request::Move { key, .. }
             | Request::Edit { key, .. }
             | Request::MarkUrgent { key, .. }
-            | Request::ClearUrgent { key } => Some(key),
+            | Request::ClearUrgent { key }
+            | Request::RenewUrgent { key }
+            | Request::PromiseUrgent { key, .. } => Some(key),
             Request::Me | Request::Config | Request::Stories | Request::Epics => None,
         }
     }
@@ -71,6 +86,8 @@ pub enum Reply {
     Stories(Vec<StoryWithReadiness>),
     Epics(Vec<EpicDto>),
     Story(StoryDto),
+    /// The war room's answer to a renewal or a conversion: every mark, no story the board can apply.
+    WarRoom(Vec<WarRoomEntryDto>),
 }
 
 #[expect(

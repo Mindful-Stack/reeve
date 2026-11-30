@@ -1,21 +1,23 @@
-<!-- web/src/routes/+page.svelte: Home, the landing page. What waits on me (the decisions I decide), what I have started,
-     what to pick next (ready work nobody owns, with Start) and the active sprint. Everything comes from four reads the
-     server already answers; Home only partitions them (#lib/home.ts) and stores nothing. -->
+<!-- web/src/routes/+page.svelte: Home, the landing page. What waits on me (the decisions I decide, my stale urgent
+     marks), what I have started, what to pick next (ready work nobody owns, with Start) and the active sprint. Everything
+     comes from four reads the server already answers, plus the war room, read on its own by `WarRoom` (not in the four,
+     so a failed read hides only "Your stale marks"); Home only partitions them (#lib/home.ts) and stores nothing. -->
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { api, Conflict, unwrap } from '#lib/api/client.ts';
-	import type { DecisionQueue, DecisionQueueEntry, Reason, Sprints, StoryWithReadiness } from '#lib/api/types.ts';
+	import type { DecisionQueue, DecisionQueueEntry, Reason, Sprints, StoryWithReadiness, WarRoomEntry } from '#lib/api/types.ts';
 	import { COLUMN_LABEL } from '#lib/board.ts';
 	import DecisionList from '#lib/components/DecisionList.svelte';
 	import GoalsStrip from '#lib/components/GoalsStrip.svelte';
 	import OverridePrompt from '#lib/components/OverridePrompt.svelte';
 	import StoryRow from '#lib/components/StoryRow.svelte';
+	import WarRoom from '#lib/components/WarRoom.svelte';
 	import { today } from '#lib/decisions.ts';
 	import { decisionHref } from '#lib/drawer.ts';
 	import { minuteClock, onLive } from '#lib/events.svelte.ts';
-	import { errorMessage, plural } from '#lib/format.ts';
+	import { errorMessage, plural, sameEmail } from '#lib/format.ts';
 	import { myDecisions, pickNext, sprintLine, underWay } from '#lib/home.ts';
 	import { session } from '#lib/me.svelte.ts';
 	import { postMove } from '#lib/moves.ts';
@@ -45,6 +47,14 @@
 	const pick = $derived(pickNext(data?.ready ?? []));
 	/** Todo stories a decision holds, each counted once (the queue's own count). */
 	const held = $derived(data?.queue.summary.blocked_stories ?? 0);
+
+	/** The viewer's own stale marks on unfinished items: the question kb/ADR-0024 asks the person who set them. */
+	const mineStale = (e: WarRoomEntry) => e.mark.stale && !e.mark.done && sameEmail(e.mark.by, session.me!.email);
+
+	/** The strip's last row went with the focused button: focus moves to the next stable heading, never to <body>. */
+	function focusAfterStrip() {
+		document.getElementById('home-under-way')?.focus();
+	}
 
 	// A write's own reload and a live refetch can overlap; only the latest request's answer (or failure) lands, and a
 	// failed reload keeps the last good page.
@@ -124,6 +134,17 @@
 		<Notice tone={notice.tone} ondismiss={() => (notice = null)}>{notice.text}</Notice>
 	{/if}
 
+	<WarRoom
+		filter={mineStale}
+		heading="Your stale marks"
+		label="Your stale marks"
+		bulk={false}
+		keepOnFailure={false}
+		sprints={data?.sprints ?? null}
+		onchange={reload}
+		onempty={focusAfterStrip}
+	/>
+
 	{#if data}
 		{#if decided.listed.length + decided.review + decided.later > 0}
 			<section aria-labelledby="home-decisions">
@@ -165,7 +186,7 @@
 		{/if}
 
 		<section aria-labelledby="home-under-way">
-			<div class="head"><h2 id="home-under-way">Under way</h2></div>
+			<div class="head"><h2 id="home-under-way" tabindex="-1">Under way</h2></div>
 			{#if work.started.length > 0}
 				<ul class="stories">
 					{#each work.started as row (row.story.key)}<StoryRow {row} />{/each}
