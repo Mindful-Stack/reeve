@@ -941,6 +941,13 @@ describe('gates, the first bucket and its "+ goal"', () => {
 			await settle(() => expect(document.activeElement).toBe(q('input[name="outcome"]', row)));
 			button('Cancel', row)!.click();
 			await settle(() => expect(document.activeElement).toBe(button('Finish discovery for ABC-7', row)));
+			// The Finish form's prefill does not carry over: "+ goal" opens empty again after it.
+			button('+ goal for ABC-7', row)!.click();
+			flushSync();
+			expect(q<HTMLInputElement>('input[name="outcome"]', row)!.value).toBe('');
+			expect(q<HTMLInputElement>('input[name="check"]', row)!.value).toBe('');
+			button('Cancel', row)!.click();
+			await settle(() => expect(document.activeElement).toBe(button('+ goal for ABC-7', row)));
 		});
 	});
 });
