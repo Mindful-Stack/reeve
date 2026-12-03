@@ -174,7 +174,7 @@ jobs:
           cargo test --locked -p reeve --test print_sites
           cargo test --locked -p reeve --test renderer_tests
           cargo test --locked -p reeve --lib terminal::
-      - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
         if: runner.os == 'Windows'
         with:
           install_args: aqua:nextest-rs/nextest/cargo-nextest
@@ -218,7 +218,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: cli-*
           merge-multiple: true
@@ -281,7 +281,7 @@ jobs:
           missing) ;;
           *) echo "unexpected lookup answer: $answer" >&2; exit 1 ;;
           esac
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: steps.recheck.outputs.digest == ''
         with:
           name: bundle
