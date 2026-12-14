@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # scripts/cli-bundle-lookup.sh <cli-version> — whether ghcr.io/mindful-stack/reeve-cli:<cli-version> is published
-# (kb/ADR-0030 R1), for cli.yml. Asks the registry with `docker buildx imagetools inspect` (logged in beforehand) and
+# (kb/ADR-0033 R1), for cli.yml. Asks the registry with `docker buildx imagetools inspect` (logged in beforehand) and
 # classifies the answer conservatively:
 #
 #   published <digest>   the tag exists (exit 0)

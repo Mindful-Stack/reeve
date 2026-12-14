@@ -4,7 +4,7 @@
 //! one. Everything a registered client says of itself is self-asserted: only its redirect addresses are checked,
 //! against the instance's list. Nothing here reads the clock (kb/ADR-0010 R4).
 use crate::{
-    clients::{ClientPolicy, MAX_CLIENT_NAME_CHARS, host_of},
+    clients::{ClientPolicy, MAX_CLIENT_NAME_CHARS, host_of, is_loopback_address},
     connections::CONNECTION_DAYS,
     domain::random_secret,
 };
@@ -106,11 +106,14 @@ pub trait RegisteredClients: Send + Sync {
 /// except the host and the path of a redirect address the instance does not list.
 #[derive(Debug, thiserror::Error)]
 pub enum RegistrationRefusal {
-    /// RFC 7591's `invalid_redirect_uri`: the first address that is not in `[mcp] redirect_uris`.
+    /// RFC 7591's `invalid_redirect_uri`: the first address that is not in `[mcp] redirect_uris`. `local` says
+    /// that address points at the person's own computer (`is_loopback_address`), so the answer can send them to
+    /// the CLI.
     #[error("a redirect address is not in [mcp] redirect_uris")]
     InvalidRedirectUri {
         host: Option<String>,
         path: Option<String>,
+        local: bool,
     },
     /// RFC 7591's `invalid_client_metadata`.
     #[error("the client metadata is not acceptable: {0}")]
@@ -183,7 +186,8 @@ fn parse(policy: &ClientPolicy, body: &[u8]) -> Result<(String, Vec<String>), Re
         .find(|uri| !policy.redirect_uris.iter().any(|listed| listed == *uri))
     {
         let (host, path) = host_and_path(unlisted);
-        return Err(RegistrationRefusal::InvalidRedirectUri { host, path });
+        let local = is_loopback_address(unlisted);
+        return Err(RegistrationRefusal::InvalidRedirectUri { host, path, local });
     }
     // An app that gives itself no name is called by the host of its first redirect address, which the instance
     // lists (and `[mcp] redirect_uris` holds addresses with a host only).
@@ -210,7 +214,7 @@ pub async fn register_client(
     match &outcome {
         Ok(client) => tracing::info!(client_id = %client.client_id, "mcp client registered"),
         // The line an operator reads to learn which address an app wants listed.
-        Err(RegistrationRefusal::InvalidRedirectUri { host, path }) => tracing::warn!(
+        Err(RegistrationRefusal::InvalidRedirectUri { host, path, .. }) => tracing::warn!(
             redirect_host = ?host,
             redirect_path = ?path,
             "mcp client registration refused: a redirect address is not in [mcp] redirect_uris"
@@ -308,7 +312,7 @@ mod tests {
         outcome: Result<(String, Vec<String>), RegistrationRefusal>,
     ) -> (Option<String>, Option<String>) {
         match outcome {
-            Err(RegistrationRefusal::InvalidRedirectUri { host, path }) => (host, path),
+            Err(RegistrationRefusal::InvalidRedirectUri { host, path, .. }) => (host, path),
             other => panic!("not InvalidRedirectUri: {other:?}"),
         }
     }
@@ -466,6 +470,21 @@ mod tests {
             v["redirect_uris"] = json!([format!("https://{}example/cb", "abcdefghi.".repeat(30))])
         }));
         assert_eq!(host.unwrap().chars().count(), 253, "the host is cut too");
+        // An unlisted address on the person's own computer is marked local, so the answer can point at the CLI;
+        // one elsewhere is not. Only the first unlisted address is judged.
+        let local = |uris: Value| match parsed(|v| v["redirect_uris"] = uris) {
+            Err(RegistrationRefusal::InvalidRedirectUri { local, .. }) => local,
+            other => panic!("not InvalidRedirectUri: {other:?}"),
+        };
+        assert!(local(json!(["http://localhost:33418/callback"])));
+        assert!(local(json!(["http://127.0.0.1:8080/cb"])));
+        assert!(local(json!(["http://[::1]:8080/cb"])));
+        assert!(local(json!([CALLBACK, "http://localhost/cb"])));
+        assert!(!local(json!(["https://wanted.example/cb"])));
+        assert!(!local(json!([
+            "https://wanted.example/cb",
+            "http://localhost/cb"
+        ])));
         // The addresses are judged last: a request with a bad name and an unlisted address is refused for the
         // name.
         assert_eq!(

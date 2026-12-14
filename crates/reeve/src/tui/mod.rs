@@ -286,7 +286,7 @@ fn first_me(answer: anyhow::Result<Outcome<Me>>) -> Result<Option<Me>, String> {
 
 /// Runs `reeve tui` and returns its exit status.
 ///
-/// Its five messages are printed before the terminal is entered or after it is left, never between (kb/ADR-0030 R6,
+/// Its five messages are printed before the terminal is entered or after it is left, never between (kb/ADR-0033 R6,
 /// kb/ADR-0011 R7).
 pub async fn main() -> i32 {
     let login = match login::resolve() {
@@ -312,7 +312,7 @@ pub async fn main() -> i32 {
             return 1;
         }
     };
-    // Decided once, before the terminal is taken over (kb/ADR-0030 R6), from the build the probe's answer offered (the
+    // Decided once, before the terminal is taken over (kb/ADR-0033 R6), from the build the probe's answer offered (the
     // probe is this process's first request, so the one store holds exactly that). Later answers change nothing shown.
     let update_note = crate::cli_version::tui_note(
         crate::cli_version::current().as_deref(),

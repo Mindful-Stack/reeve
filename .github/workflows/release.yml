@@ -4,7 +4,7 @@ name: release
 # Once it is published, `notify` tells every subscriber: each repository with the release App installed gets its
 # reeve-release.yml started (scripts/release-dispatch.sh; inert unless the App's two secrets are set).
 # Before the image, `cli` (.github/workflows/cli.yml) makes sure the bundle of this commit's CLI version is published;
-# the image carries it in /srv/cli, checked before the push (kb/ADR-0030).
+# the image carries it in /srv/cli, checked before the push (kb/ADR-0033).
 on:
   push:
     branches: [main]
@@ -35,7 +35,7 @@ jobs:
           [[ "$version" =~ ^[0-9a-f]{40}$ ]] || { echo "scripts/cli-version.sh printed '$version'" >&2; exit 1; }
           echo "version=$version" >>"$GITHUB_OUTPUT"
 
-  # The CLI bundle of this commit's CLI version (kb/ADR-0030 R1): built and published only when that version is new,
+  # The CLI bundle of this commit's CLI version (kb/ADR-0033 R1): built and published only when that version is new,
   # one run per version at a time. The lock is this job's: a job-level concurrency group on a job that calls a reusable
   # workflow holds for the whole called workflow, so cli.yml's registry lookup, its builds, the assembly and the push
   # all run inside it, and a run that waited behind one that published the version finds it published and builds

@@ -1,4 +1,4 @@
-//! `reeve update` (kb/ADR-0030 R5, R7): replaces this executable with the build the server offers, verified against the
+//! `reeve update` (kb/ADR-0033 R5, R7): replaces this executable with the build the server offers, verified against the
 //! single SHA-256 line for this platform's file, over HTTPS, with no credentials and no redirects.
 use crate::cli_version::{self, short};
 use reeve_protocol::{
@@ -14,7 +14,7 @@ pub struct Update {}
 
 /// A known way `reeve update` fails: an envelope code, a stable `reason` when an agent acts on it, and the message.
 /// The `reason` values (`not_distributed`, `checksum_mismatch`, `cannot_replace`) are a contract agents match on
-/// (kb/ADR-0030 R6): change them only through a record.
+/// (kb/ADR-0033 R6): change them only through a record.
 struct Failure {
     code: ErrorCode,
     reason: Option<&'static str>,
@@ -227,7 +227,7 @@ fn install_line(base: &url::Url, windows: bool) -> String {
              [Net.SecurityProtocolType]::Tls12; irm {b}{CLI_PATH}{CLI_INSTALL_PS1} | iex"
         )
     } else if base.scheme() == "http" {
-        // Plain http is allowed only to loopback, and then never through a proxy (kb/ADR-0030.R5).
+        // Plain http is allowed only to loopback, and then never through a proxy (kb/ADR-0033.R5).
         format!("curl -q --noproxy '*' -fsS {b}{CLI_PATH}{CLI_INSTALL_SH} | sh")
     } else {
         format!("curl -q --proto '=https' --tlsv1.2 -fsS {b}{CLI_PATH}{CLI_INSTALL_SH} | sh")
@@ -363,7 +363,7 @@ pub async fn run(_u: Update, json: bool) -> anyhow::Result<i32> {
 }
 
 async fn attempt(json: bool) -> Result<i32, Failure> {
-    // The url only: no token is read, from REEVE_TOKEN or the stored login (kb/ADR-0030 R5).
+    // The url only: no token is read, from REEVE_TOKEN or the stored login (kb/ADR-0033 R5).
     let base = crate::config::env_nonempty("REEVE_URL")
         .or(crate::config::load().url)
         .ok_or_else(|| fail(ErrorCode::Validation, crate::config::NO_SERVER_URL))?;
@@ -388,7 +388,7 @@ async fn attempt(json: bool) -> Result<i32, Failure> {
         .timeout(std::time::Duration::from_secs(30 * 60))
         .read_timeout(std::time::Duration::from_secs(60));
     if base.scheme() == "http" {
-        // Plain http is allowed to loopback only; HTTP_PROXY must not carry it anywhere else (kb/ADR-0030 R5).
+        // Plain http is allowed to loopback only; HTTP_PROXY must not carry it anywhere else (kb/ADR-0033 R5).
         builder = builder.no_proxy();
     }
     let http = builder
@@ -451,7 +451,7 @@ async fn attempt(json: bool) -> Result<i32, Failure> {
         .as_deref()
         .map_or("dev build".to_string(), |c| format!("build {}", short(c)));
     // The binary is replaced: the update succeeded, and no stream may turn that into a failure. The answer's write
-    // result is ignored on purpose (the one write to standard output whose failure is not a status, kb/ADR-0030 R6).
+    // result is ignored on purpose (the one write to standard output whose failure is not a status, kb/ADR-0033 R6).
     let _ = if json {
         crate::terminal::exact(
             &serde_json::json!({"outcome":"ok","value":{"from":current,"to":offered,"updated":true}})

@@ -190,7 +190,7 @@ impl Client {
         let res = req.send().await?;
         let status = res.status().as_u16();
         let headers = res.headers().clone();
-        // The build the server offers (kb/ADR-0030), from any answer that names one: `cli_version` holds the one store.
+        // The build the server offers (kb/ADR-0033), from any answer that names one: `cli_version` holds the one store.
         crate::cli_version::observe(&headers);
         Ok((status, headers, res.bytes().await?.to_vec()))
     }

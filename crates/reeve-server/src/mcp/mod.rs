@@ -71,9 +71,11 @@ pub(crate) enum McpError {
     MethodNotAllowed,
     /// Step 3.
     OriginNotAllowed,
-    /// Step 4. `challenge` is the whole `WWW-Authenticate` value, built by `challenge()`.
+    /// Step 4. `challenge` is the whole `WWW-Authenticate` value, built by `challenge()`; `hint` is the body's
+    /// advice to a tool on the person's own computer (`cli_dist::local_tool_hint`).
     Unauthenticated {
         challenge: String,
+        hint: String,
     },
     /// Step 5.
     UnsupportedMediaType,
@@ -101,11 +103,16 @@ impl IntoResponse for McpError {
             McpError::OriginNotAllowed => {
                 (StatusCode::FORBIDDEN, "origin not allowed").into_response()
             }
-            // Claude starts sign-in only on this 401 and reads where to go from its header (kb/ADR-0029 R2).
-            McpError::Unauthenticated { challenge } => (
+            // Claude starts sign-in only on this 401 and reads where to go from its header (kb/ADR-0029 R2). The
+            // body is for whoever reads it instead: an agent that added this endpoint to a tool on its own computer,
+            // which sign-in will refuse.
+            McpError::Unauthenticated { challenge, hint } => (
                 StatusCode::UNAUTHORIZED,
                 [(header::WWW_AUTHENTICATE, challenge)],
-                "unauthenticated",
+                format!(
+                    "unauthenticated\n\nHosted apps such as claude.ai and ChatGPT sign in through OAuth (see the \
+                     WWW-Authenticate header). {hint}\n"
+                ),
             )
                 .into_response(),
             McpError::UnsupportedMediaType => (
@@ -295,6 +302,7 @@ async fn admit(
             // identity.
             _ => McpError::Unauthenticated {
                 challenge: challenge(&s.config, presented),
+                hint: crate::cli_dist::local_tool_hint(&s.config.issuer(), s.cli_dist.is_some()),
             },
         })?;
     // 5. A JSON body of at most 1 MiB.

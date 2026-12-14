@@ -598,7 +598,7 @@ impl ServerConfig {
             .expect("public_url is validated when the configuration loads")
     }
     /// The configured `public_url`, parsed; `None` when the configuration sets none, in which case `public_url()` is a
-    /// loopback default that must never be handed to a remote installer (kb/ADR-0030 R4).
+    /// loopback default that must never be handed to a remote installer (kb/ADR-0033 R4).
     pub fn configured_public_url(&self) -> Option<url::Url> {
         self.public_url.as_ref().map(|_| self.public_url())
     }
@@ -846,7 +846,7 @@ mod tests {
     }
 
     /// Distinguishes `configured_public_url` from `public_url()`, which falls back to loopback: a remote installer
-    /// handed the fallback would download from its own machine (kb/ADR-0030 R4).
+    /// handed the fallback would download from its own machine (kb/ADR-0033 R4).
     #[test]
     fn only_a_configured_public_url_counts() {
         assert_eq!(cfg("").unwrap().configured_public_url(), None);

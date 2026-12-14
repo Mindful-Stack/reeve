@@ -1,0 +1,43 @@
+# Reeve at @REEVE_URL@: use the `reeve` command-line tool
+
+Reeve is a planner. This page is for people and AI agents working on their own computer: Claude Code, Cursor,
+Codex, another coding agent, or a terminal.
+
+## MCP or the command line
+
+- **A hosted chat app** (a custom connector in claude.ai or the Claude apps, or in ChatGPT) connects through MCP at
+  `@REEVE_URL@/mcp`. A person adds the connector in the app and approves it in the browser.
+- **Anything that runs on your own computer and can run commands** uses the `reeve` command-line tool. Reeve's MCP
+  endpoint refuses such tools, and no admin setting changes that. Do not add `@REEVE_URL@/mcp` as an MCP server in
+  Claude Code, Cursor or another local tool. If you already did, remove it.
+
+## 1. Install
+
+Linux and macOS:
+
+    curl -q --proto '=https' --tlsv1.2 -fsS @REEVE_URL@/cli/install.sh | sh
+
+Windows (PowerShell):
+
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; irm @REEVE_URL@/cli/install.ps1 | iex
+
+Check: `reeve --version` prints `reeve-planner` and a version. The installer says where it put `reeve` and how to
+add that folder to your PATH.
+
+## 2. Sign in
+
+- **A person at a terminal:** run `reeve auth login --url @REEVE_URL@`. It sends you to `@REEVE_URL@/tokens?for=cli`;
+  create the token there and paste it back into the terminal.
+- **An AI agent:** the person creates a token of the kind **automation** on `@REEVE_URL@/tokens` and puts it in the
+  agent's environment as `REEVE_TOKEN`, with `REEVE_URL=@REEVE_URL@`. In Claude Code that is the `"env"` block of
+  `~/.claude/settings.json`, followed by a restart. The agent's changes are recorded as the person's, made through
+  automation, and the person can revoke the token on the same page. An agent never asks for the token to be pasted
+  into a chat.
+
+Check: `reeve auth status --json`.
+
+## 3. Use
+
+`reeve --help` lists the commands, and every command an agent needs takes `--json`. When a line starting
+`note: this reeve is build` appears on standard error, run `reeve update` between two commands, at most once per
+session.

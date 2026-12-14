@@ -211,7 +211,7 @@ async fn main() -> anyhow::Result<()> {
             let bind = config.bind.clone();
             let mut state = build_state(config, pool).await?;
             tracing::info!("{}", mcp_startup_line(&state));
-            // The CLI bundle (kb/ADR-0030): REEVE_CLI_DIR, default /srv/cli, where the published image puts it. Only
+            // The CLI bundle (kb/ADR-0033): REEVE_CLI_DIR, default /srv/cli, where the published image puts it. Only
             // here: build_state and the test harnesses never read the environment for it.
             state.cli_dist = cli_dist::startup(
                 &state.config,

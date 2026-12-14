@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs the reeve CLI from the Reeve server that served this script (kb/ADR-0030). The server replaces the quoted
+# Installs the reeve CLI from the Reeve server that served this script (kb/ADR-0033). The server replaces the quoted
 # placeholder below with its public_url when it starts; everything else is the same on every instance.
 #
 #   curl -q --proto '=https' --tlsv1.2 -fsS https://<server>/cli/install.sh | sh
@@ -206,7 +206,8 @@ main() {
 	echo
 	printf 'next: reeve auth login --url %s\n' "$REEVE_URL"
 	printf '  (or: %s auth login --url %s)\n' "$target" "$REEVE_URL"
-	echo "then: reeve tui"
+	echo "then: reeve --help"
+	printf 'An AI agent on this computer (Claude Code, Cursor) signs in with an automation token instead: %s/cli/README.md\n' "$REEVE_URL"
 }
 
 main "$@"

@@ -215,7 +215,7 @@ describe('the approval page', () => {
 	// The three problems authorize reports, and an address with neither parameter: a message, and no API call at all.
 	it.each([
 		['/connect?problem=app_not_enabled', 'This app is not enabled on localhost. Ask an admin.'],
-		['/connect?problem=local_app', 'This app runs on your own computer, and localhost connects only to hosted apps. Use the reeve command-line tool on your computer instead.'],
+		['/connect?problem=local_app', 'This app runs on your own computer, and localhost connects only to hosted apps. No admin can enable it. Use the reeve command-line tool on your computer instead.'],
 		['/connect?problem=invalid_request', 'This connection request was not valid. Nothing was shared.'],
 		['/connect?problem=something_else', 'This connection request was not valid. Nothing was shared.'],
 		['/connect', 'This connection request was not valid. Nothing was shared.'],
@@ -225,5 +225,12 @@ describe('the approval page', () => {
 		expect(text()).toContain(message);
 		expect(net.calls).toHaveLength(0);
 		expect(button('Approve')).toBeUndefined();
+	});
+
+	// A local tool's person is sent to the install page, and its agent to the guide the server serves.
+	it('points a local app at the CLI', async () => {
+		await open('/connect?problem=local_app');
+		const hrefs = [...document.body.querySelectorAll('a')].map((a) => a.getAttribute('href'));
+		expect(hrefs).toEqual(['/install', '/cli/README.md']);
 	});
 });

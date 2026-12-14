@@ -1,4 +1,4 @@
-# Installs the reeve CLI on Windows from the Reeve server that served this script (kb/ADR-0030). The server replaces
+# Installs the reeve CLI on Windows from the Reeve server that served this script (kb/ADR-0033). The server replaces
 # the quoted placeholder below with its public_url when it starts.
 #
 #   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; irm https://<server>/cli/install.ps1 | iex
@@ -13,7 +13,7 @@
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
     # A local, empty copy: the session's $PSDefaultParameterValues could otherwise give Invoke-WebRequest -Headers,
-    # -Credential, -UseDefaultCredentials or -WebSession (kb/ADR-0030 R5: no credentials).
+    # -Credential, -UseDefaultCredentials or -WebSession (kb/ADR-0033 R5: no credentials).
     $PSDefaultParameterValues = @{}
     $ReeveUrl = '@REEVE_URL@'
     $Rerun = "[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; irm $ReeveUrl/cli/install.ps1 | iex"
@@ -50,7 +50,7 @@
     try {
         # <server>/cli/<name> into $tmp. No credentials are sent; a redirect is either an error or a non-200 answer,
         # and both fail. A loopback download never goes through a proxy: a configured one would carry plain http off
-        # the machine, where the binary and its checksum could both be replaced (kb/ADR-0030 R5). PowerShell 6 and
+        # the machine, where the binary and its checksum could both be replaced (kb/ADR-0033 R5). PowerShell 6 and
         # later have -NoProxy; Windows PowerShell 5.1 has not, and takes the proxy from [Net.WebRequest]::DefaultWebProxy
         # when the request is made, so that is emptied for the one call and put back after it.
         function Get-CliFile([string] $Name) {
@@ -211,7 +211,8 @@
         Write-Host ''
         Write-Host "next: reeve auth login --url $ReeveUrl"
         Write-Host "  (or: & '$target' auth login --url $ReeveUrl)"
-        Write-Host 'then: reeve tui'
+        Write-Host 'then: reeve --help'
+        Write-Host "An AI agent on this computer (Claude Code, Cursor) signs in with an automation token instead: $ReeveUrl/cli/README.md"
     } finally {
         if ($staged) { Remove-Item -Force -LiteralPath $staged -ErrorAction SilentlyContinue }
         Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue

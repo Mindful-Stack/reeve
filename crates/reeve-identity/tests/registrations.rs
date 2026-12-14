@@ -336,7 +336,7 @@ async fn registering_stores_only_listed_addresses_and_makes_a_new_id_each_time()
     assert!(
         matches!(
             &refused,
-            Err(RegistrationRefusal::InvalidRedirectUri { host: Some(host), path: Some(path) })
+            Err(RegistrationRefusal::InvalidRedirectUri { host: Some(host), path: Some(path), .. })
                 if host == "other.example" && path == "/cb"
         ),
         "{refused:?}"

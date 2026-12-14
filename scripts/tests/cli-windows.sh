@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/tests/cli-windows.sh <exe-a> <version-a> <exe-b> <version-b> — the Windows leg of cli.yml (kb/ADR-0030 R2,
+# scripts/tests/cli-windows.sh <exe-a> <version-a> <exe-b> <version-b> — the Windows leg of cli.yml (kb/ADR-0033 R2,
 # R5, R7), with two stamped builds the leg just made. install.ps1 under Windows PowerShell and PowerShell 7: an install
 # that runs in the same session, an install over an existing reeve.exe ([IO.File]::Replace), one over a reeve.exe that
 # is running, poisoned PowerShell defaults that must not reach a download, a configured proxy (environment, and on 5.1

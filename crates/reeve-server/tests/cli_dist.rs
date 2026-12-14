@@ -1,4 +1,4 @@
-//! CLI distribution (kb/ADR-0030 R3): `/cli/{name}` without sign-in for the bundle's names and the two scripts, 404
+//! CLI distribution (kb/ADR-0033 R3): `/cli/{name}` without sign-in for the bundle's names and the two scripts, 404
 //! for anything else or while distribution is off, credentials ignored, the `/cli/` headers on every answer.
 mod common;
 use axum::{body::Body, http::Request};

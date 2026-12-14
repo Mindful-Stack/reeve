@@ -1,5 +1,5 @@
 name: cli
-# The reeve CLI bundle (kb/ADR-0030): every supported target built on its own runner, run, and checked end to end
+# The reeve CLI bundle (kb/ADR-0033): every supported target built on its own runner, run, and checked end to end
 # (scripts/tests/cli-unix.sh, cli-windows.sh), assembled into the bundle image for linux/amd64 and linux/arm64, then, on
 # a push to main only, published once per CLI version as ghcr.io/mindful-stack/reeve-cli:<version>. The CLI version
 # comes from scripts/cli-version.sh alone (R1); this file is not a CLI input, so a pin bump here asks nobody to update.

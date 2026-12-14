@@ -43,7 +43,7 @@ struct Cli {
 }
 
 /// Parses the arguments, runs the command and returns the exit status. After the command's own output, whatever its
-/// outcome, prints the update notice (kb/ADR-0030 R6) -- the one call of `cli_version::notify`, so at most once per
+/// outcome, prints the update notice (kb/ADR-0033 R6) -- the one call of `cli_version::notify`, so at most once per
 /// process -- except for `reeve tui`, which shows a header note instead.
 pub async fn cli() -> i32 {
     // Exit 2 means "refused" only, so usage errors exit 1 (clap would use 2).

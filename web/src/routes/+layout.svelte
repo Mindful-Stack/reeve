@@ -34,6 +34,7 @@
 
 	const accountItems = $derived([
 		{ label: 'Tokens', onselect: () => goto('/tokens') },
+		{ label: 'Install the CLI', onselect: () => goto('/install') },
 		{ label: 'Activity', onselect: () => goto('/activity') },
 		{ label: 'Templates', onselect: () => goto('/templates') },
 		...(isAdmin() ? [{ label: 'Users', onselect: () => goto('/users') }, { label: 'Access', onselect: () => goto('/access') }] : []),

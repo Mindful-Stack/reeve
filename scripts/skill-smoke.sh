@@ -329,7 +329,7 @@ main() {
 	export REEVE_CONFIG="$config"
 
 	log "starting reeve-server on $url"
-	# An empty CLI bundle directory: the smoke never serves a CLI, whatever the host has in /srv/cli (kb/ADR-0030), so
+	# An empty CLI bundle directory: the smoke never serves a CLI, whatever the host has in /srv/cli (kb/ADR-0033), so
 	# no response carries X-Reeve-Cli and the CLI under test prints no update notice.
 	bundle_dir="$(mktemp -d)"
 	REEVE_CLI_DIR="$bundle_dir" RUST_LOG="${RUST_LOG:-info,reeve_server=debug,reeve_identity=debug}" "$server" serve >"$work/server.log" 2>&1 &

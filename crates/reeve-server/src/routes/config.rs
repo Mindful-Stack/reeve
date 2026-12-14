@@ -22,6 +22,7 @@ async fn instance_config(
         sign_in_configured: s.oidc.is_some(),
         import_enabled: s.config.import.enabled,
         done_window_days: s.config.board.done_window_days,
+        cli_offered: s.cli_dist.is_some(),
     }))
 }
 

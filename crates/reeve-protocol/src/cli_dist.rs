@@ -1,6 +1,6 @@
-//! The CLI distribution contract between the server and the CLI (kb/ADR-0030): where a bundle is served, the names of
-//! its files, how its two text files are served, the response header that carries the build a server offers, and the
-//! CLI-version format. Not an `/api/v1` type; the OpenAPI document does not carry it. Shell copies of the names live in
+//! The CLI distribution contract between the server and the CLI (kb/ADR-0033): where a bundle is served, the names of
+//! its files and of the guide served beside them, how its text files are served, the response header that carries the
+//! build a server offers, and the CLI-version format. Not an `/api/v1` type; the OpenAPI document does not carry it. Shell copies of the names live in
 //! `deploy/cli/install.sh` (its platform map), `deploy/cli/install.ps1` (its one file) and `scripts/cli-build.sh`.
 
 /// The response header carrying the CLI version of the bundle a server offers, while distribution is on. Lower case,
@@ -21,6 +21,10 @@ pub const CLI_INSTALL_SH: &str = "install.sh";
 
 /// The PowerShell installer, served at `/cli/install.ps1`.
 pub const CLI_INSTALL_PS1: &str = "install.ps1";
+
+/// The guide for people and agents on their own computer (MCP or the CLI, install, sign in), served at
+/// `/cli/README.md` with the instance's URL filled in.
+pub const CLI_README: &str = "README.md";
 
 /// The media type `CLI_VERSION_FILE` and `CLI_SUMS_FILE` are served with (a `charset` parameter may follow). A `VERSION` served
 /// as anything else is not a bundle's: an older server answers unknown paths with its web page.
