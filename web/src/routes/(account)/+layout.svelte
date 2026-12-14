@@ -7,6 +7,7 @@
 	let { children }: { children: Snippet } = $props();
 	const items = $derived([
 		{ href: '/tokens', label: 'Tokens' },
+		{ href: '/install', label: 'Install the CLI' },
 		{ href: '/activity', label: 'Activity' },
 		{ href: '/templates', label: 'Templates' },
 		...(isAdmin() ? [{ href: '/users', label: 'Users' }, { href: '/access', label: 'Access' }] : [])

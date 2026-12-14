@@ -1,4 +1,4 @@
-# The CLI bundle the server serves under /cli/ (kb/ADR-0030). release.yml replaces this empty stage with the published
+# The CLI bundle the server serves under /cli/ (kb/ADR-0033). release.yml replaces this empty stage with the published
 # bundle (`--build-context cli=docker-image://ghcr.io/mindful-stack/reeve-cli@<digest>`) and checks the image's
 # /srv/cli/VERSION before pushing it; any other build keeps it empty, and the image serves no CLI.
 FROM scratch AS cli

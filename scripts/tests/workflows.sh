@@ -38,7 +38,7 @@ for i in "${inputs[@]}"; do
 	done
 	[ -n "$hit" ] || die "the CLI input $i is not in .github/workflows/cli.yml's pull_request.paths: a change to it would run no CLI build before main"
 done
-# One build-and-publish run per CLI version at a time (kb/ADR-0030 R1): release.yml's job that calls cli.yml holds a
+# One build-and-publish run per CLI version at a time (kb/ADR-0033 R1): release.yml's job that calls cli.yml holds a
 # concurrency group named for the CLI version and never cancels the run holding it, and it hands cli.yml that version;
 # cli.yml takes no job-level group of its own, which would wait on the caller's group forever.
 job_block() { # <file> <job>: the job's lines, up to the next job

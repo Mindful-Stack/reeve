@@ -383,7 +383,7 @@ mod tests {
         assert_eq!(String::from_utf8(doc).unwrap(), hostile);
     }
 
-    /// The notice line is what agents match on (kb/ADR-0030 R6): the guard writes it byte for byte, the dash
+    /// The notice line is what agents match on (kb/ADR-0033 R6): the guard writes it byte for byte, the dash
     /// included. `reeve update`'s `reason` values travel only in an envelope, which never passes the guard;
     /// `tests/update.rs` pins them end to end.
     #[test]

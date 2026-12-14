@@ -30,7 +30,7 @@ pub struct Session {
     pub signed_out: bool,
     pub reeve_token_set: bool,
     /// The build the server offers differs from this stamped binary's, as the startup probe saw it, and the notice is
-    /// not switched off (kb/ADR-0030 R6). Final: decided before the TUI starts; no message changes it.
+    /// not switched off (kb/ADR-0033 R6). Final: decided before the TUI starts; no message changes it.
     pub update_note: bool,
     me_attempt: usize,
     me_gen: Gen,

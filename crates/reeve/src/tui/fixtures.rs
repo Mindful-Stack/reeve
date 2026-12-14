@@ -194,6 +194,7 @@ pub fn config() -> Completion {
         sign_in_configured: false,
         import_enabled: false,
         done_window_days: 14,
+        cli_offered: false,
     }))
 }
 

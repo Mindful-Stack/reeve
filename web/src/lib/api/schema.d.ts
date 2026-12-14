@@ -2403,6 +2403,11 @@ export interface components {
         /** @description What the client needs from instance configuration (kb/ADR-0016 R2): never hardcoded in the client. */
         InstanceConfigDto: {
             /**
+             * @description Whether this instance serves the CLI and its guide at `/cli/` (kb/ADR-0033: distribution is on). Absent from
+             *     servers before this field existed (deserialises as false).
+             */
+            cli_offered?: boolean;
+            /**
              * Format: int32
              * @description `[board] done_window_days`: how far back `done=recent` reaches. Absent from servers before this field existed (deserialises as 0, meaning unknown).
              */
@@ -3585,6 +3590,11 @@ export interface components {
             outcome: "ok";
             /** @description What the client needs from instance configuration (kb/ADR-0016 R2): never hardcoded in the client. */
             value: {
+                /**
+                 * @description Whether this instance serves the CLI and its guide at `/cli/` (kb/ADR-0033: distribution is on). Absent from
+                 *     servers before this field existed (deserialises as false).
+                 */
+                cli_offered?: boolean;
                 /**
                  * Format: int32
                  * @description `[board] done_window_days`: how far back `done=recent` reaches. Absent from servers before this field existed (deserialises as 0, meaning unknown).

@@ -754,6 +754,8 @@ async fn config_returns_the_instance_settings_and_is_gated() {
     assert_eq!(b["value"]["sign_in_configured"], true);
     assert_eq!(b["value"]["import_enabled"], false);
     assert_eq!(b["value"]["done_window_days"], 14);
+    // The harness serves no CLI bundle.
+    assert_eq!(b["value"]["cli_offered"], false);
 }
 
 #[tokio::test]

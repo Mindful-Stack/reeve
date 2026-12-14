@@ -5717,7 +5717,7 @@ fn me_ok() -> serde_json::Value {
     ok(serde_json::json!({"email":"dan@example.com","role":"member","token_kind":"automation"}))
 }
 
-/// kb/ADR-0030 R6: `cli.current` and `cli.server` are a contract agents match on; this test fails if either is renamed,
+/// kb/ADR-0033 R6: `cli.current` and `cli.server` are a contract agents match on; this test fails if either is renamed,
 /// moved or dropped.
 #[test]
 fn auth_status_reports_this_build_and_the_offered_one() {
@@ -5778,7 +5778,7 @@ fn auth_status_of_an_unstamped_build_against_a_server_without_a_bundle() {
     );
 }
 
-/// kb/ADR-0030 R6: the notice never changes the exit status, even when standard error's reader is gone (a write to it
+/// kb/ADR-0033 R6: the notice never changes the exit status, even when standard error's reader is gone (a write to it
 /// would otherwise panic and exit 101).
 #[test]
 fn the_notice_to_a_closed_stderr_pipe_keeps_exit_0() {

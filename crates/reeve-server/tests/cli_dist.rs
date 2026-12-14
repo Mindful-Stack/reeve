@@ -1,4 +1,4 @@
-//! CLI distribution (kb/ADR-0030 R3): `/cli/{name}` without sign-in for the bundle's names and the two scripts, 404
+//! CLI distribution (kb/ADR-0033 R3): `/cli/{name}` without sign-in for the bundle's names and the two scripts, 404
 //! for anything else or while distribution is off, credentials ignored, the `/cli/` headers on every answer.
 mod common;
 use axum::{body::Body, http::Request};
@@ -68,6 +68,10 @@ async fn the_bundle_and_scripts_are_served_to_anyone() {
     for (name, line) in [
         ("install.sh", "REEVE_URL='http://127.0.0.1:7474'"),
         ("install.ps1", "$ReeveUrl = 'http://127.0.0.1:7474'"),
+        (
+            "README.md",
+            "curl -q --noproxy '*' -fsS http://127.0.0.1:7474/cli/install.sh | sh",
+        ),
     ] {
         let res = call_raw(&app, get(&format!("/cli/{name}"))).await;
         assert_eq!(res.status(), 200, "{name}");
@@ -160,7 +164,7 @@ async fn anything_else_under_cli_is_a_hardened_404() {
             );
         }
     }
-    for name in ["VERSION", "install.sh", "reeve-linux-x86_64"] {
+    for name in ["VERSION", "install.sh", "README.md", "reeve-linux-x86_64"] {
         let res = call_raw(&off, get(&format!("/cli/{name}"))).await;
         assert_eq!(res.status(), 404, "off: {name}");
         assert!(!res.headers().contains_key("x-reeve-cli"), "off: {name}");
@@ -229,7 +233,25 @@ async fn a_token_or_cookie_is_ignored_and_none_is_set() {
             String::from_utf8(bytes_of(res).await).unwrap(),
             format!("{CLI_VERSION}\n")
         );
+        // The guide too: text rendered at startup, like the scripts.
+        let res = call_raw(
+            &app,
+            Request::get("/cli/README.md")
+                .header(k, v)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(res.status(), 200, "README.md, {k}: {v}");
+        assert!(
+            cookies_of(&res).is_empty(),
+            "README.md, {k}: {v} set a cookie"
+        );
     }
+    // The web client's Install the CLI page learns from the config whether the CLI is served.
+    let (st, b) = call(&app, Some(&h.admin_token), "GET", "/api/v1/config", None).await;
+    assert_eq!(st, 200);
+    assert_eq!(b["value"]["cli_offered"], true);
     assert_eq!(
         call_raw(&app, get("/api/v1/me")).await.status(),
         401,

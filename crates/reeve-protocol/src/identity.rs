@@ -41,6 +41,10 @@ pub struct InstanceConfigDto {
     /// `[board] done_window_days`: how far back `done=recent` reaches. Absent from servers before this field existed (deserialises as 0, meaning unknown).
     #[serde(default)]
     pub done_window_days: u32,
+    /// Whether this instance serves the CLI and its guide at `/cli/` (kb/ADR-0033: distribution is on). Absent from
+    /// servers before this field existed (deserialises as false).
+    #[serde(default)]
+    pub cli_offered: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]

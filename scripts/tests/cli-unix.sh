@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # scripts/tests/cli-unix.sh <binary-a> <version-a> <binary-b> <version-b> <target> — one end-to-end smoke on a Linux or
-# macOS leg of cli.yml (kb/ADR-0030 R2, R5, R7), with two stamped builds the leg just made: install.sh from a loopback
+# macOS leg of cli.yml (kb/ADR-0033 R2, R5, R7), with two stamped builds the leg just made: install.sh from a loopback
 # stand-in (scripts/tests/cli-serve.py) with the runner's real curl and checksum tools, under umask 077 and with a proxy
 # that does not answer configured and no exemption (a loopback download must bypass it), then
 # `reeve update` from build A to build B with a poisoned REEVE_TOKEN, a poisoned stored login and a proxy that does not

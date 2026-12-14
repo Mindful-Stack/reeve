@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/tests/install.sh — deploy/cli/install.sh (kb/ADR-0030 R5) under POSIX sh, against a fake curl and uname and
+# scripts/tests/install.sh — deploy/cli/install.sh (kb/ADR-0033 R5) under POSIX sh, against a fake curl and uname and
 # the real checksum tools: the platform map, the build check, the single checksum line, the foreign-binary refusal,
 # PATH guidance (another reeve earlier on PATH included), an existing installation surviving every failure, a refusal
 # before any download, and that a download sends no credentials, follows no redirect and goes over https (plain http
@@ -266,6 +266,7 @@ done <"$work/log"
 no_credentials "curl"
 [ "$(head -n 1 "$work/out")" = "installed reeve build abcdef0 at $installed" ] || fail "the first line does not name the build"
 grep -q 'next: reeve auth login --url https://reeve.test' "$work/out" || fail "no next step printed"
+grep -q 'automation token instead: https://reeve.test/cli/README.md' "$work/out" || fail "no pointer to the agent guide"
 
 # shasum when there is no sha256sum.
 if command -v shasum >/dev/null 2>&1; then

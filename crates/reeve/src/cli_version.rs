@@ -1,11 +1,11 @@
-//! The CLI version this binary was built with (kb/ADR-0030): the 40-character commit id of the last change to the CLI's
+//! The CLI version this binary was built with (kb/ADR-0033): the 40-character commit id of the last change to the CLI's
 //! build inputs, compiled in as `REEVE_CLI_VERSION` by CI, and shown to people as a "build". A binary built without it
 //! is unstamped (people see `dev build`): it never shows the update notice. `reeve --version` is unrelated and unchanged
 //! (`reeve-planner <semver>`, kb/ADR-0005 R1).
 use reeve_protocol::is_cli_version;
 use std::sync::Mutex;
 
-/// The start of the notice. A contract agents match on (kb/ADR-0030 R6): change it only through a record.
+/// The start of the notice. A contract agents match on (kb/ADR-0033 R6): change it only through a record.
 pub const PREFIX: &str = "note: this reeve is build";
 
 /// This binary's CLI version; `None` when unstamped.
@@ -31,7 +31,7 @@ pub fn short(v: &str) -> &str {
 
 /// The notice for a stamped CLI whose build differs from the one the server offers; `None` when unstamped, when the
 /// server sent no (or a garbled) CLI version, or when the builds are equal. Neutral wording: after a rollback the offered
-/// build is the older one; "between commands" tells an agent when to update (kb/ADR-0030 R8).
+/// build is the older one; "between commands" tells an agent when to update (kb/ADR-0033 R8).
 pub fn notice(current: Option<&str>, offered: Option<&str>, ascii: bool) -> Option<String> {
     let (c, s) = (current?, offered?);
     (is_cli_version(c) && is_cli_version(s) && c != s).then(|| {
@@ -102,7 +102,7 @@ pub fn offered() -> Option<String> {
     OFFERED.get()
 }
 
-/// Prints the notice on standard error when it applies (kb/ADR-0030 R6), with or without a terminal or `--json`.
+/// Prints the notice on standard error when it applies (kb/ADR-0033 R6), with or without a terminal or `--json`.
 /// `lib.rs::cli()` is its only caller, once per process, after the command's output and whatever its outcome, and never
 /// for `reeve tui`.
 pub fn notify() {
@@ -115,7 +115,7 @@ pub fn notify() {
         crate::glyphs::ascii(),
     ) {
         // `terminal::err` cannot panic on a closed stream, and the notice must never change the exit status
-        // (kb/ADR-0030 R6). The line passes the guard; `terminal`'s tests pin that it comes out byte for byte.
+        // (kb/ADR-0033 R6). The line passes the guard; `terminal`'s tests pin that it comes out byte for byte.
         crate::terminal::err(&n);
     }
 }
@@ -162,7 +162,7 @@ mod tests {
 
     #[test]
     fn the_notice_starts_with_the_prefix_agents_match_on() {
-        // kb/ADR-0030 R6: this prefix is a contract; changing it needs a record.
+        // kb/ADR-0033 R6: this prefix is a contract; changing it needs a record.
         assert!(notice(Some(A), Some(B), false).unwrap().starts_with(PREFIX));
         assert_eq!(PREFIX, "note: this reeve is build");
     }

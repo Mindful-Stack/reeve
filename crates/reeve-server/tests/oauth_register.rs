@@ -266,6 +266,35 @@ async fn off_the_route_answers_404_before_it_reads_anything() {
     assert_eq!(registrations(&f.h).await, 0);
 }
 
+/// A tool on the person's own computer (Claude Code registers with a loopback address) is told to use the CLI, in
+/// RFC 7591's `error_description`; an unlisted hosted address gets the bare error. Catches a hint that is lost, or
+/// one sent to a hosted app an admin could enable.
+#[tokio::test]
+async fn a_local_tool_is_told_to_use_the_cli() {
+    let f = registering_flow().await;
+    let (status, _, body) = register(
+        &f,
+        json!({"client_name": "Claude Code", "redirect_uris": ["http://localhost:33418/callback"]}),
+    )
+    .await;
+    assert_eq!(
+        (status, &body["error"]),
+        (400, &json!("invalid_redirect_uri"))
+    );
+    let hint = body["error_description"].as_str().unwrap_or_default();
+    assert!(hint.contains("reeve command-line tool"), "{body}");
+    assert!(hint.contains("no admin can enable it"), "{body}");
+    let (status, _, body) = register(
+        &f,
+        json!({"client_name": "x", "redirect_uris": ["https://wanted.example/cb"]}),
+    )
+    .await;
+    assert_eq!(
+        (status, body),
+        (400, json!({"error": "invalid_redirect_uri"}))
+    );
+}
+
 /// The line an operator reads to learn which address an app wants listed. Catches a line with the address's
 /// query, user information or fragment, a line with the name the app gave itself, and a refusal logged twice.
 #[tokio::test]

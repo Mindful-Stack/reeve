@@ -222,7 +222,7 @@ impl Harness {
         app(state)
     }
 
-    /// The router rebuilt from this harness's state with the CLI bundle read from `dir` (kb/ADR-0030), rendered with
+    /// The router rebuilt from this harness's state with the CLI bundle read from `dir` (kb/ADR-0033), rendered with
     /// the harness's explicit `public_url`. Panics when the bundle does not load.
     pub fn app_with_cli(&self, dir: &std::path::Path) -> axum::Router {
         let mut state = self.state.clone();

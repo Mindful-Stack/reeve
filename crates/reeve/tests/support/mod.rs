@@ -434,6 +434,7 @@ pub async fn serve(s: Arc<Script>) -> String {
         sign_in_configured: false,
         import_enabled: false,
         done_window_days: 14,
+        cli_offered: false,
     };
     let app = Router::new()
         .route("/api/v1/me", get(move || async move { Json(ok(me)) }))

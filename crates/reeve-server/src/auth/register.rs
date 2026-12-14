@@ -94,7 +94,21 @@ async fn answer(s: &AppState, req: Request) -> Response {
         )
             .into_response(),
         // Each already logged by `register_client`.
-        Err(RegistrationRefusal::InvalidRedirectUri { .. }) => {
+        // An app that asks to be answered on the person's own computer runs there (Claude Code, a desktop editor):
+        // RFC 7591's `error_description` tells it, and the agent that set it up, to use the CLI instead, since no
+        // admin can enable it.
+        Err(RegistrationRefusal::InvalidRedirectUri { local: true, .. }) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "invalid_redirect_uri",
+                "error_description": crate::cli_dist::local_tool_hint(
+                    &s.config.issuer(),
+                    s.cli_dist.is_some(),
+                ),
+            })),
+        )
+            .into_response(),
+        Err(RegistrationRefusal::InvalidRedirectUri { local: false, .. }) => {
             refused(StatusCode::BAD_REQUEST, "invalid_redirect_uri")
         }
         Err(RegistrationRefusal::InvalidMetadata(_)) => {

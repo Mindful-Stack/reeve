@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # scripts/cli-version.sh — prints the CLI version: the full id of the last commit that changed one of the reeve CLI's
-# build inputs (kb/ADR-0030 R1). This list is the only place the inputs are named: an include_str!/include_bytes! (or
+# build inputs (kb/ADR-0033 R1). This list is the only place the inputs are named: an include_str!/include_bytes! (or
 # a build script reading a file) in the CLI's non-test code that reaches outside it must add that path here. Not
 # inputs, on purpose: rust-toolchain.toml (each CLI version is published once, so its floating channel cannot make two
 # published builds of one version; to ship a compiler or standard-library fix, change an input, e.g. bump the

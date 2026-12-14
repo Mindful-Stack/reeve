@@ -1,5 +1,5 @@
 //! `reeve_protocol::CLI_BINARIES` (what the server serves and the CLI downloads) and `scripts/cli-build.sh` (what the
-//! release builds) are two copies of one list of file names; this keeps them equal (kb/ADR-0030 R3).
+//! release builds) are two copies of one list of file names; this keeps them equal (kb/ADR-0033 R3).
 use std::{path::Path, process::Command};
 
 #[test]

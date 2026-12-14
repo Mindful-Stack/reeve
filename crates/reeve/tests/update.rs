@@ -1,5 +1,5 @@
 //! `reeve update` end to end: a copy of the real binary, run as one build against an in-test server that offers another,
-//! replaces itself only with a complete, verified file and never sends a credential (kb/ADR-0030 R5, R7).
+//! replaces itself only with a complete, verified file and never sends a credential (kb/ADR-0033 R5, R7).
 #[path = "isolation/mod.rs"]
 mod isolation;
 use axum::{
@@ -351,7 +351,7 @@ async fn a_stamped_cli_takes_the_offered_build_without_sending_a_credential() {
 
 #[tokio::test]
 async fn an_older_offered_build_is_installed_too() {
-    // B running, A offered: no order between builds, only equality (kb/ADR-0030 R7).
+    // B running, A offered: no order between builds, only equality (kb/ADR-0033 R7).
     let f = Arc::new(fake(A));
     let dir = tmp();
     let exe = installed(dir.path());

@@ -164,6 +164,7 @@ export function config(over: Partial<InstanceConfig> = {}): InstanceConfig {
 		sign_in_configured: true,
 		done_window_days: 14,
 		import_enabled: false,
+		cli_offered: false,
 		...over
 	};
 }

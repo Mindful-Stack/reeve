@@ -314,9 +314,11 @@ To turn it off again, set `enabled = false` and restart: `/mcp`, the two documen
 
 ## CLI distribution
 
-Every published image carries the `reeve` CLI built for its release (kb/ADR-0030): the binaries for every supported
+Every published image carries the `reeve` CLI built for its release (kb/ADR-0033): the binaries for every supported
 target, `SHA256SUMS` and `VERSION` (the CLI version) in `/srv/cli`. Once `public_url` is configured, the server
-serves them, and two install scripts rendered with that URL, at `/cli/` without sign-in:
+serves them, two install scripts rendered with that URL, and `README.md`, a guide for people and agents on their own
+computer (MCP or the CLI, install, sign in), at `/cli/` without sign-in. The web client's **Install the CLI** page
+shows the same lines:
 
     curl -q --proto '=https' --tlsv1.2 -fsS https://<host>/cli/install.sh | sh     # Linux, macOS
 
@@ -368,7 +370,7 @@ Size the burst at about four times the people and agents that install or update 
 behind one NAT, a CI runner pool): 40 lets ten through together. The burst admits one larger spike per address; it
 does not raise what an address can download over time, which the rate (one request every two seconds) still caps. Set
 it too low and the cost is real: a `reeve update` that gets a 429 fails, and an agent that was told to update stops
-trying for the rest of its session (kb/ADR-0030 R8), running the old build until someone updates it. `nodelay` serves
+trying for the rest of its session (kb/ADR-0033 R8), running the old build until someone updates it. `nodelay` serves
 the burst at once rather than spacing it out, so no client waits on the proxy; nginx 1.15.7 and later can instead
 serve the first few at once and delay the rest (`burst=40 delay=10`), which is kinder to bandwidth but makes a large
 office's updates slow rather than refused.
@@ -422,10 +424,10 @@ the server does not distribute the CLI. Upgrade the instance first.
    above, on every build from now on), or run the published image.
 4. Restart, and run the checks above: the log line says `on`, `/cli/VERSION` and `X-Reeve-Cli` name the same CLI
    version.
-5. Tell everyone to run the install line once. A `reeve` built with `cargo install` (or `cargo build`) is unstamped:
-   it never shows the update notice, so it never learns that the server offers a different build. The first install
-   is the one step that cannot happen by itself; after it, `reeve update` keeps each CLI on the build the server
-   offers.
+5. Tell everyone to run the install line once (the **Install the CLI** page in the account menu shows it). A `reeve`
+   built with `cargo install` (or `cargo build`) is unstamped: it never shows the update notice, so it never learns
+   that the server offers a different build. The first install is the one step that cannot happen by itself; after it,
+   `reeve update` keeps each CLI on the build the server offers.
 
 ## GitHub webhook
 
@@ -629,7 +631,7 @@ Release 0.10.0 replaces the urgent mark's `expires_at` and `active` with `stale_
 (kb/ADR-0024): a mark no longer expires, it turns stale. Every answer that holds a marked item changes, so a `reeve`
 CLI older than 0.10.0 fails to read `story ls|show|context`, `epic show`, `initiative show`, the board, the TUI and
 `war-room ls` (and the Lorekeeper skills that run them) once any item carries a mark, until `reeve update` (the CLI
-says so, kb/ADR-0030 R6); a web tab opened before the deploy shows the new fields after its next page load. No
+says so, kb/ADR-0033 R6); a web tab opened before the deploy shows the new fields after its next page load. No
 migration: the stored columns are unchanged, so a rollback needs no restore; it breaks the other way round, though:
 after a rollback past 0.10.0, a CLI already at 0.10.0 fails on the same commands until `reeve update` installs the
 older build the server offers, and an open web tab needs a reload. Restoring is unchanged (restore with the

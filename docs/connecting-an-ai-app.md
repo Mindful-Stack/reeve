@@ -91,12 +91,16 @@ makes is recorded as yours, together with the app it was made through: the activ
 
 Connecting is for hosted apps. A tool that runs on your own computer (Claude Code, a desktop editor, another coding
 agent) is not connected this way, and asking your admin to enable it does not help. If you try, the tool reports
-that it could not connect, or Reeve answers "This app runs on your own computer". Either way nothing is shared.
+that it could not connect, or Reeve answers "This app runs on your own computer". Either way nothing is shared. If
+you added your instance's `/mcp` address to such a tool, remove it.
 
 Use the `reeve` command-line tool there instead: such a tool can run commands. The CLI reads everything the
 connection reads, and changes more: epics, initiatives, decisions and sprints, not only stories and comments.
 
-1. Install `reeve`; your admin can say how for your instance.
+1. Install `reeve`: the **Install the CLI** page of your instance (in the account menu) shows the line to run. An agent
+   can read the same instructions at `/cli/README.md` on an instance that serves the CLI (for example
+   `https://reeve.example.com/cli/README.md`). If your instance does not serve the CLI, the page says so; then ask
+   your admin.
 2. On the Tokens page of your instance, create a token of the kind **automation**. It works as you, its changes are
    recorded as made by you through automation, and like a connected app it cannot override the readiness check. You
    can revoke it on the same page.

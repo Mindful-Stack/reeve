@@ -2801,6 +2801,10 @@
       "InstanceConfigDto": {
         "description": "What the client needs from instance configuration (kb/ADR-0016 R2): never hardcoded in the client.",
         "properties": {
+          "cli_offered": {
+            "description": "Whether this instance serves the CLI and its guide at `/cli/` (kb/ADR-0033: distribution is on). Absent from\nservers before this field existed (deserialises as false).",
+            "type": "boolean"
+          },
           "done_window_days": {
             "description": "`[board] done_window_days`: how far back `done=recent` reaches. Absent from servers before this field existed (deserialises as 0, meaning unknown).",
             "format": "int32",
@@ -6596,6 +6600,10 @@
               "value": {
                 "description": "What the client needs from instance configuration (kb/ADR-0016 R2): never hardcoded in the client.",
                 "properties": {
+                  "cli_offered": {
+                    "description": "Whether this instance serves the CLI and its guide at `/cli/` (kb/ADR-0033: distribution is on). Absent from\nservers before this field existed (deserialises as false).",
+                    "type": "boolean"
+                  },
                   "done_window_days": {
                     "description": "`[board] done_window_days`: how far back `done=recent` reaches. Absent from servers before this field existed (deserialises as 0, meaning unknown).",
                     "format": "int32",

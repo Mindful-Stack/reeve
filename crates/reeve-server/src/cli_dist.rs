@@ -1,4 +1,4 @@
-//! CLI distribution (kb/ADR-0030): the bundle the image carries in `REEVE_CLI_DIR` (default `/srv/cli`), loaded once
+//! CLI distribution (kb/ADR-0033): the bundle the image carries in `REEVE_CLI_DIR` (default `/srv/cli`), loaded once
 //! at startup, served at `/cli/{name}` (`routes/cli_dist.rs`) without sign-in, and the `X-Reeve-Cli` header on every
 //! response. File serving in the composition root, not a context (kb/ADR-0010 R1). The wire contract (the header
 //! name, the bundle's file names, the CLI-version format) is `reeve_protocol`'s.
@@ -8,8 +8,8 @@ use axum::{
     response::Response,
 };
 use reeve_protocol::{
-    CLI_BINARIES, CLI_INSTALL_PS1, CLI_INSTALL_SH, CLI_SUMS_FILE, CLI_VERSION_FILE,
-    CLI_VERSION_HEADER, is_cli_version,
+    CLI_BINARIES, CLI_INSTALL_PS1, CLI_INSTALL_SH, CLI_PATH, CLI_README, CLI_SUMS_FILE,
+    CLI_VERSION_FILE, CLI_VERSION_HEADER, is_cli_version,
 };
 use sha2::{Digest, Sha256};
 use std::io::Read;
@@ -24,9 +24,17 @@ pub const URL_PLACEHOLDER: &str = "'@REEVE_URL@'";
 pub const TEXT_FILE_LIMIT: u64 = 64 * 1024;
 const INSTALL_SH: &str = include_str!("../../../deploy/cli/install.sh");
 const INSTALL_PS1: &str = include_str!("../../../deploy/cli/install.ps1");
+/// The guide served as `README.md`. Named `.in` so that a change to it is not a Markdown-only push, which publishes no
+/// image (`release.yml`'s `paths-ignore`).
+const README: &str = include_str!("../../../deploy/cli/README.md.in");
+/// What the server replaces, everywhere, in the guide: the instance's origin, unquoted (Markdown, not a script).
+const README_URL_PLACEHOLDER: &str = "@REEVE_URL@";
+/// What the server replaces in the guide's sh install line: curl's flags, which depend on the scheme as in
+/// `reeve update`'s own install line (`crates/reeve/src/commands/update.rs`, `install_line`).
+const README_CURL_PLACEHOLDER: &str = "@CURL_FLAGS@";
 
-/// Distribution, on: a loaded, valid bundle, the install scripts rendered for the configured `public_url`, and the
-/// header value every response carries.
+/// Distribution, on: a loaded, valid bundle, the install scripts and the guide rendered for the configured
+/// `public_url`, and the header value every response carries.
 pub struct CliDist {
     version: String,
     header: HeaderValue,
@@ -35,9 +43,10 @@ pub struct CliDist {
     dir: PathBuf,
     install_sh: String,
     install_ps1: String,
+    readme: String,
 }
 
-/// Why distribution is off, as the one startup line says it (kb/ADR-0030 R4).
+/// Why distribution is off, as the one startup line says it (kb/ADR-0033 R4).
 #[derive(Debug, PartialEq)]
 pub enum Off {
     /// No `public_url` configured: the loopback default would point a remote installer at its own machine.
@@ -116,6 +125,7 @@ impl CliDist {
             dir: dir.to_owned(),
             install_sh: render_install_sh(url),
             install_ps1: render_install_ps1(url),
+            readme: render_readme(url),
         })
     }
 
@@ -123,13 +133,15 @@ impl CliDist {
     pub fn build(&self) -> &str {
         &self.version[..7]
     }
-    /// What `name` serves: `VERSION`, `SHA256SUMS`, one of `CLI_BINARIES`, or an install script; `None` otherwise.
+    /// What `name` serves: `VERSION`, `SHA256SUMS`, one of `CLI_BINARIES`, an install script or the guide; `None`
+    /// otherwise.
     pub fn entry(&self, name: &str) -> Option<Entry<'_>> {
         match name {
             CLI_VERSION_FILE => Some(Entry::Text(&self.version_file)),
             CLI_SUMS_FILE => Some(Entry::Text(&self.sums)),
             CLI_INSTALL_SH => Some(Entry::Text(&self.install_sh)),
             CLI_INSTALL_PS1 => Some(Entry::Text(&self.install_ps1)),
+            CLI_README => Some(Entry::Text(&self.readme)),
             // Joined from the constant, never from the request: only the bundle's own paths are ever opened.
             _ => CLI_BINARIES
                 .into_iter()
@@ -189,7 +201,7 @@ fn check_bundle(dir: &Path, version: &str) -> Result<String, String> {
             return Err(format!("{name} does not match its {CLI_SUMS_FILE} line"));
         }
         // A stamped build carries its CLI version in its bytes (`option_env!`): one that does not would offer a
-        // build it is not, and `reeve update` would replace it forever (kb/ADR-0030 R1).
+        // build it is not, and `reeve update` would replace it forever (kb/ADR-0033 R1).
         if !stamped {
             return Err(format!(
                 "{name} does not carry the build {CLI_VERSION_FILE} names"
@@ -294,6 +306,35 @@ fn ps_quote(s: &str) -> String {
     out
 }
 
+/// The guide with the public URL's origin. `check_host` has already accepted it, so it holds nothing Markdown would
+/// read as markup.
+pub(crate) fn render_readme(url: &url::Url) -> String {
+    // Plain http is allowed only to loopback, and then never through a proxy (kb/ADR-0033 R5).
+    let curl = if url.scheme() == "http" {
+        "-q --noproxy '*'"
+    } else {
+        "-q --proto '=https' --tlsv1.2"
+    };
+    README
+        .replace(README_CURL_PLACEHOLDER, curl)
+        .replace(README_URL_PLACEHOLDER, &origin(url))
+}
+
+/// What a tool on the person's own computer is told when it tries to connect as an MCP app (a refused registration,
+/// a call to `/mcp` without a token): such tools use the CLI, and no admin can enable them. `origin` is the
+/// instance's (`ServerConfig::issuer`); `offered` says whether distribution is on, so the guide is there to point at.
+pub fn local_tool_hint(origin: &str, offered: bool) -> String {
+    let how = if offered {
+        format!("{origin}{CLI_PATH}{CLI_README} says how to install it and sign in.")
+    } else {
+        "Ask your admin how to install it.".to_owned()
+    };
+    format!(
+        "A tool on your own computer (Claude Code, a desktop editor, a terminal) cannot connect to {origin} as an MCP app, and \
+         no admin can enable it: use the reeve command-line tool instead. {how}"
+    )
+}
+
 /// `install.sh` with the public URL quoted for POSIX sh.
 pub(crate) fn render_install_sh(url: &url::Url) -> String {
     INSTALL_SH.replacen(URL_PLACEHOLDER, &sh_quote(&origin(url)), 1)
@@ -303,7 +344,7 @@ pub(crate) fn render_install_ps1(url: &url::Url) -> String {
     INSTALL_PS1.replacen(URL_PLACEHOLDER, &ps_quote(&origin(url)), 1)
 }
 
-/// The one startup line, either way (kb/ADR-0030 R4: the log says why it is off).
+/// The one startup line, either way (kb/ADR-0033 R4: the log says why it is off).
 pub fn status_line(r: &Result<CliDist, Off>) -> String {
     match r {
         Ok(c) => format!("cli distribution: on, offering build {}", c.build()),
@@ -333,7 +374,7 @@ pub async fn startup(config: &ServerConfig, dir: PathBuf) -> Option<Arc<CliDist>
     r.ok().map(Arc::new)
 }
 
-/// The headers every `/cli/` answer carries, success or failure (kb/ADR-0030 R3): those of every served file
+/// The headers every `/cli/` answer carries, success or failure (kb/ADR-0033 R3): those of every served file
 /// (`assets::hardened`: `nosniff`, `no-referrer`) and `Cache-Control: no-cache`.
 pub fn cli_headers(res: Response) -> Response {
     let mut res = crate::assets::hardened(res);
@@ -442,7 +483,7 @@ mod tests {
     }
 
     /// Every reason distribution is off, each from a valid bundle with exactly one thing broken, and the startup line
-    /// that names it (kb/ADR-0030 R4). Distinguishes a lenient loader, and a line that drops the reason.
+    /// that names it (kb/ADR-0033 R4). Distinguishes a lenient loader, and a line that drops the reason.
     #[test]
     fn each_reason_for_off_is_named() {
         type Break = fn(&Path);
@@ -744,6 +785,15 @@ mod tests {
         assert!(
             matches!(c.entry("install.ps1"), Some(Entry::Text(t)) if t.contains("$ReeveUrl = 'https://reeve.example.com'"))
         );
+        // The guide carries the origin wherever the template names it, and no placeholder survives.
+        let Some(Entry::Text(readme)) = c.entry("README.md") else {
+            panic!("no README.md")
+        };
+        assert!(readme.contains(
+            "curl -q --proto '=https' --tlsv1.2 -fsS https://reeve.example.com/cli/install.sh | sh"
+        ));
+        assert!(readme.contains("REEVE_URL=https://reeve.example.com`"));
+        assert!(!readme.contains('@'), "a placeholder is left");
         for bad in [
             "",
             "extra",
@@ -754,9 +804,25 @@ mod tests {
             "VERSION.bak",
             "install.SH",
             "Version",
+            "readme.md",
+            "README",
         ] {
             assert_eq!(c.entry(bad), None, "{bad:?}");
         }
+    }
+
+    /// Catches a hint that points at a guide the instance does not serve, or none at all when it does.
+    #[test]
+    fn the_local_tool_hint_points_at_the_guide_only_while_distribution_is_on() {
+        let on = local_tool_hint("https://reeve.example.com", true);
+        assert!(on.contains("no admin can enable it"), "{on}");
+        assert!(
+            on.contains("https://reeve.example.com/cli/README.md"),
+            "{on}"
+        );
+        let off = local_tool_hint("https://reeve.example.com", false);
+        assert!(!off.contains("/cli/"), "{off}");
+        assert!(off.contains("Ask your admin how to install it."), "{off}");
     }
 
     /// Each template holds the placeholder exactly once, so rendering replaces the whole quoted value with the public

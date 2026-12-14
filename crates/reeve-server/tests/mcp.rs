@@ -281,7 +281,10 @@ async fn a_notification_gets_no_body_once_it_has_been_parsed() {
     let mut unauthenticated = notification();
     unauthenticated.headers_mut().remove("authorization");
     let (status, headers, body) = send(&h.app, unauthenticated).await;
-    assert_eq!((status, body.as_str()), (401, "unauthenticated"));
+    assert_eq!(status, 401);
+    // The first line says what happened; the rest tells a tool on the person's own computer to use the CLI.
+    assert_eq!(body.lines().next(), Some("unauthenticated"), "{body}");
+    assert!(body.contains("no admin can enable it"), "{body}");
     assert!(names_the_metadata(&headers));
     // Step 6: a body without an id that is not a JSON-RPC message; the ordinary JSON-RPC error, without an id.
     let mut malformed = notification();
