@@ -29,9 +29,12 @@ const INSTALL_PS1: &str = include_str!("../../../deploy/cli/install.ps1");
 const README: &str = include_str!("../../../deploy/cli/README.md.in");
 /// What the server replaces, everywhere, in the guide: the instance's origin, unquoted (Markdown, not a script).
 const README_URL_PLACEHOLDER: &str = "@REEVE_URL@";
+/// What the server replaces in the guide's sh install line: curl's flags, which depend on the scheme as in
+/// `reeve update`'s own install line (`crates/reeve/src/commands/update.rs`, `install_line`).
+const README_CURL_PLACEHOLDER: &str = "@CURL_FLAGS@";
 
-/// Distribution, on: a loaded, valid bundle, the install scripts rendered for the configured `public_url`, and the
-/// header value every response carries.
+/// Distribution, on: a loaded, valid bundle, the install scripts and the guide rendered for the configured
+/// `public_url`, and the header value every response carries.
 pub struct CliDist {
     version: String,
     header: HeaderValue,
@@ -306,7 +309,15 @@ fn ps_quote(s: &str) -> String {
 /// The guide with the public URL's origin. `check_host` has already accepted it, so it holds nothing Markdown would
 /// read as markup.
 pub(crate) fn render_readme(url: &url::Url) -> String {
-    README.replace(README_URL_PLACEHOLDER, &origin(url))
+    // Plain http is allowed only to loopback, and then never through a proxy (kb/ADR-0033 R5).
+    let curl = if url.scheme() == "http" {
+        "-q --noproxy '*'"
+    } else {
+        "-q --proto '=https' --tlsv1.2"
+    };
+    README
+        .replace(README_CURL_PLACEHOLDER, curl)
+        .replace(README_URL_PLACEHOLDER, &origin(url))
 }
 
 /// What a tool on the person's own computer is told when it tries to connect as an MCP app (a refused registration,
@@ -319,7 +330,7 @@ pub fn local_tool_hint(origin: &str, offered: bool) -> String {
         "Ask your admin how to install it.".to_owned()
     };
     format!(
-        "A tool on your own computer (Claude Code, Cursor, a terminal) cannot connect to {origin} as an MCP app, and \
+        "A tool on your own computer (Claude Code, a desktop editor, a terminal) cannot connect to {origin} as an MCP app, and \
          no admin can enable it: use the reeve command-line tool instead. {how}"
     )
 }
@@ -778,7 +789,9 @@ mod tests {
         let Some(Entry::Text(readme)) = c.entry("README.md") else {
             panic!("no README.md")
         };
-        assert!(readme.contains("https://reeve.example.com/cli/install.sh | sh"));
+        assert!(readme.contains(
+            "curl -q --proto '=https' --tlsv1.2 -fsS https://reeve.example.com/cli/install.sh | sh"
+        ));
         assert!(readme.contains("REEVE_URL=https://reeve.example.com`"));
         assert!(!readme.contains('@'), "a placeholder is left");
         for bad in [

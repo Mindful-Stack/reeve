@@ -98,7 +98,7 @@ Use the `reeve` command-line tool there instead: such a tool can run commands. T
 connection reads, and changes more: epics, initiatives, decisions and sprints, not only stories and comments.
 
 1. Install `reeve`: the **Install the CLI** page of your instance (in the account menu) shows the line to run. An agent
-   can read the same instructions at `/cli/README.md` on your instance (for example
+   can read the same instructions at `/cli/README.md` on an instance that serves the CLI (for example
    `https://reeve.example.com/cli/README.md`). If your instance does not serve the CLI, the page says so; then ask
    your admin.
 2. On the Tokens page of your instance, create a token of the kind **automation**. It works as you, its changes are

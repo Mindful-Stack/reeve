@@ -76,7 +76,7 @@
 			<p role="alert">This app is not enabled on {instance}. Ask an admin.</p>
 		{:else if problem === 'local_app'}
 			<p role="alert">This app runs on your own computer, and {instance} connects only to hosted apps. No admin can enable it. Use the <code>reeve</code> command-line tool on your computer instead.</p>
-			<p><a href="/install">Install the CLI</a> shows how to install it and give it to an AI agent. An agent can read <a href="/cli/README.md" rel="external">{instance}/cli/README.md</a> instead.</p>
+			<p><a href="/install">Install the CLI</a> shows how to install it and give it to an AI agent. An agent can read <a href="/cli/README.md" rel="external">{instance}/cli/README.md</a> instead, when this instance serves the CLI.</p>
 		{:else if problem || view === 'invalid'}
 			<p role="alert">This connection request was not valid. Nothing was shared.</p>
 		{:else if view === 'loading'}

@@ -1,4 +1,4 @@
-<!-- web/src/routes/(account)/install/+page.svelte: how to install the `reeve` CLI from this instance (kb/ADR-0030), and
+<!-- web/src/routes/(account)/install/+page.svelte: how to install the `reeve` CLI from this instance (kb/ADR-0033), and
      which way a person or an AI agent on their own computer connects: the CLI, never MCP. The instance's own guide,
      `/cli/README.md`, says the same for agents that cannot run this page. -->
 <script lang="ts">
@@ -6,9 +6,17 @@
 	import { session } from '#lib/me.svelte.ts';
 	import PageHeader from '#lib/ui/PageHeader.svelte';
 
-	// The URL people use to reach this instance; the scripts and the CLI use the same one.
+	// The URL people use to reach this instance; the scripts and the CLI use the same one. The lines are pasted into a
+	// shell, so they are shown only for a host of letters, digits, hyphens and dots or an IP literal, as the server
+	// itself accepts for the scripts (`cli_dist::check_host`).
 	const origin = $derived(page.url.origin);
-	const unix = $derived(`curl -q --proto '=https' --tlsv1.2 -fsS ${origin}/cli/install.sh | sh`);
+	const plainHost = $derived(/^https?:\/\/([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:\d+)?$/.test(origin));
+	// Plain http is served only to loopback, and then never through a proxy, as `reeve update` prints it.
+	const unix = $derived(
+		page.url.protocol === 'http:'
+			? `curl -q --noproxy '*' -fsS ${origin}/cli/install.sh | sh`
+			: `curl -q --proto '=https' --tlsv1.2 -fsS ${origin}/cli/install.sh | sh`
+	);
 	const windows = $derived(
 		`[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; irm ${origin}/cli/install.ps1 | iex`
 	);
@@ -43,7 +51,7 @@
 
 {#if !session.config}
 	<p class="muted">Loading…</p>
-{:else if !session.config.cli_offered}
+{:else if !session.config.cli_offered || !plainHost}
 	<p role="status">This instance does not serve the CLI. Ask your admin how to install it.</p>
 {:else}
 	<h2>1. Install</h2>

@@ -7,11 +7,11 @@ import type { InstanceConfig } from '#lib/api/types.ts';
 import { config } from '#lib/test/fixtures.ts';
 import Page from './+page.svelte';
 
-const state = vi.hoisted(() => ({ config: null as InstanceConfig | null }));
+const state = vi.hoisted(() => ({ config: null as InstanceConfig | null, url: 'https://reeve.example.com/install' }));
 vi.mock('$app/state', () => ({
 	page: {
 		get url() {
-			return new URL('https://reeve.example.com/install');
+			return new URL(state.url);
 		}
 	}
 }));
@@ -28,6 +28,7 @@ afterEach(() => {
 	if (app) unmount(app);
 	app = null;
 	state.config = null;
+	state.url = 'https://reeve.example.com/install';
 	document.body.innerHTML = '';
 });
 
@@ -58,6 +59,25 @@ describe('install page', () => {
 		expect(code()).toEqual([]);
 		expect(text()).toContain('This instance does not serve the CLI. Ask your admin how to install it.');
 		expect(document.body.querySelector('a[href="/cli/README.md"]')).toBeNull();
+	});
+
+	it('waits for the instance config before saying anything about the CLI', () => {
+		open(null);
+		expect(text()).toContain('Loading…');
+		expect(code()).toEqual([]);
+		expect(text()).not.toContain('does not serve the CLI');
+	});
+
+	it('installs over plain http, without a proxy, on a loopback instance', () => {
+		state.url = 'http://127.0.0.1:7474/install';
+		open(config({ cli_offered: true }));
+		expect(code()[0]).toBe("curl -q --noproxy '*' -fsS http://127.0.0.1:7474/cli/install.sh | sh");
+	});
+
+	it('shows no line to paste for a host the shell could misread', () => {
+		state.url = "https://a$(id).example.com/install";
+		open(config({ cli_offered: true }));
+		expect(code()).toEqual([]);
 	});
 
 	it('says that agents on your computer use the CLI, not MCP, whether or not it is served', () => {

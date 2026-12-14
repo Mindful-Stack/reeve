@@ -15,7 +15,7 @@ Codex, another coding agent, or a terminal.
 
 Linux and macOS:
 
-    curl -q --proto '=https' --tlsv1.2 -fsS @REEVE_URL@/cli/install.sh | sh
+    curl @CURL_FLAGS@ -fsS @REEVE_URL@/cli/install.sh | sh
 
 Windows (PowerShell):
 
@@ -38,6 +38,9 @@ Check: `reeve auth status --json`.
 
 ## 3. Use
 
-`reeve --help` lists the commands, and every command an agent needs takes `--json`. When a line starting
-`note: this reeve is build` appears on standard error, run `reeve update` between two commands, at most once per
-session.
+`reeve --help` lists the commands, and every command an agent needs takes `--json`.
+
+**Updating.** When a line starting `note: this reeve is build` appears on standard error, or the `cli.current` and
+`cli.server` builds in `reeve auth status --json` differ, run `reeve update` between two commands (never while one is
+running), at most once per session. Say that you updated, then go on with the updated CLI. If the note appears again
+after an update, or `reeve update` fails, stop updating: say how to update, and go on with the CLI you have.

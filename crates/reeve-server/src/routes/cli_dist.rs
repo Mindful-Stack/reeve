@@ -1,4 +1,4 @@
-//! `GET|HEAD /cli/{name}` (kb/ADR-0033 R3): the CLI bundle and the install scripts, without sign-in.
+//! `GET|HEAD /cli/{name}` (kb/ADR-0033 R3): the CLI bundle, the install scripts and the guide, without sign-in.
 use crate::{cli_dist::Entry, error::AppError, state::AppState};
 use axum::{
     Router,
