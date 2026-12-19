@@ -1104,6 +1104,28 @@ async fn conversation_writes_change_nothing_the_gate_reads() {
         .unwrap()
         .key()
         .clone();
+    let other = h
+        .create_story(
+            &dan,
+            "t",
+            "T",
+            Kind::Story,
+            Some(e.clone()),
+            "",
+            vec!["ok".into()],
+            vec![],
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .key()
+        .clone();
+    // A decision required on `s` blocks it; commenting on it must not change what the gate reads.
+    let d = h
+        .require_decision(&dan, "d", &s, "Pick", "dan@example.com", None, None)
+        .await
+        .unwrap();
     let snapshot = || async {
         let board: Vec<_> = h
             .list_stories(
@@ -1147,6 +1169,7 @@ async fn conversation_writes_change_nothing_the_gate_reads() {
     };
     let before = snapshot().await;
     let ask = ask_eva(&h, &dan, &s).await;
+    let _open = ask_eva(&h, &dan, &s).await; // stays open while the snapshots are compared
     let root = h.comments_for_story(&s).await.unwrap()[0].id;
     let mention = Conversation {
         reply_to: Some(root),
@@ -1178,26 +1201,18 @@ async fn conversation_writes_change_nothing_the_gate_reads() {
     )
     .await
     .unwrap();
-    let other = h
-        .create_story(
-            &dan,
-            "t",
-            "T",
-            Kind::Story,
-            Some(e.clone()),
-            "",
-            vec!["ok".into()],
-            vec![],
-            None,
-            None,
-        )
-        .await
-        .unwrap()
-        .key()
-        .clone();
+    h.comment_on(
+        &eva,
+        &CommentTarget::Decision(d.id()),
+        "leaning to A",
+        None,
+        &Conversation::default(),
+        &[],
+    )
+    .await
+    .unwrap();
     let ask2 = ask_eva(&h, &dan, &other).await;
     h.withdraw_ask(&dan, ask2, false).await.unwrap();
-    let mut after = snapshot().await;
-    after.0.retain(|row| row.0 != other);
+    let after = snapshot().await;
     assert_eq!(before, after);
 }

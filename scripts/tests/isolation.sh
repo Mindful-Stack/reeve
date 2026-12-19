@@ -112,6 +112,8 @@ fail_at reeve-planning/src/handler/moves.rs $'let repo = &self.ports.cm;\nCommen
 fail_at reeve-planning/src/handler/moves.rs 'let r: &dyn CommentRepo = &*c;'
 fail_at reeve-planning/src/handler/moves.rs 'self.comment_on(c, &on, body, None, &conv, &[])'
 fail_at reeve-planning/src/handler/moves.rs 'self.waiting_on(&key)'
+fail_at reeve-planning/src/handler/moves.rs 'self.comment_story(c, &k, b, None)'
+fail_at reeve-planning/src/handler/moves.rs 'self.withdraw_ask(c, ask, false)'
 fail_at reeve-planning/src/handler/moves.rs 'self.story_context(&key, now)'
 fail_at reeve-planning/src/handler/moves.rs 'let f = Self::lock_thread;'
 fail_at reeve-planning/src/handler/moves.rs 'repo.insert_ask(tx, id, who)'
