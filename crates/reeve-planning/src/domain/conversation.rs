@@ -23,6 +23,8 @@ pub struct NewComment<'a> {
 
 /// A comment's body is at most this many characters (spec §1; there was no cap before).
 pub const BODY_MAX_CHARS: usize = 8_000;
+/// A local agent session label is at most this many characters, after trimming.
+pub const SESSION_MAX_CHARS: usize = 200;
 /// At most this many people across a comment's mentions and asks together (spec §1).
 pub const PEOPLE_MAX: usize = 20;
 
@@ -38,26 +40,31 @@ pub struct Conversation {
     pub local_agent_session: Option<String>,
 }
 
+/// A handler calls this and `Conversation::check` before any write. Counts the trimmed body, in characters.
 pub fn check_body(body: &str) -> Result<(), String> {
     if body.trim().is_empty() {
         return Err("empty comment".into());
     }
-    if body.chars().count() > BODY_MAX_CHARS {
+    if body.trim().chars().count() > BODY_MAX_CHARS {
         return Err(format!("a comment is at most {BODY_MAX_CHARS} characters"));
     }
     Ok(())
 }
 
 impl Conversation {
-    /// The checks that need nothing but the input.
+    /// The checks that need nothing but the input. A handler calls this and `check_body` before any write.
     pub fn check(&self) -> Result<(), String> {
         if self.reply_to.is_some() && self.split_from.is_some() {
             return Err("a split starts a thread: it cannot also be a reply".into());
         }
         if let Some(s) = &self.local_agent_session {
             let s = s.trim();
-            if s.is_empty() || s.chars().count() > 200 || s.chars().any(char::is_control) {
-                return Err("a local agent session is 1 to 200 characters on one line".into());
+            let off_the_line = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+            if s.is_empty() || s.chars().count() > SESSION_MAX_CHARS || s.chars().any(off_the_line)
+            {
+                return Err(format!(
+                    "a local agent session is 1 to {SESSION_MAX_CHARS} characters on one line"
+                ));
             }
         }
         Ok(())
@@ -111,17 +118,35 @@ mod tests {
     /// Catches: a session label that is empty, too long, or carries control characters (it reaches terminals).
     #[test]
     fn a_local_agent_session_is_one_short_line() {
-        for bad in ["", "   ", "a\nb", &"x".repeat(201)] {
+        for bad in [
+            "".to_string(),
+            "   ".into(),
+            "a\nb".into(),
+            "å".repeat(SESSION_MAX_CHARS + 1),
+            "a\u{2028}b".into(),
+        ] {
             let c = Conversation {
-                local_agent_session: Some(bad.into()),
+                local_agent_session: Some(bad.clone()),
                 ..conv()
             };
             assert!(c.check().is_err(), "{bad:?}");
         }
-        let c = Conversation {
-            local_agent_session: Some("2f1c-uuid".into()),
-            ..conv()
-        };
-        assert!(c.check().is_ok());
+        for good in [
+            "2f1c-uuid".to_string(),
+            "å".repeat(SESSION_MAX_CHARS),
+            format!(" {} ", "å".repeat(SESSION_MAX_CHARS)),
+        ] {
+            let c = Conversation {
+                local_agent_session: Some(good),
+                ..conv()
+            };
+            assert!(c.check().is_ok());
+        }
+    }
+
+    /// Catches: counting the untrimmed body, when the trimmed one is stored.
+    #[test]
+    fn the_trimmed_body_is_what_is_counted() {
+        assert!(check_body(&format!("{}\n", "å".repeat(BODY_MAX_CHARS))).is_ok());
     }
 }
