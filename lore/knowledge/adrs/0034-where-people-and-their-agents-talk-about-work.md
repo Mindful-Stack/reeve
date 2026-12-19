@@ -3,7 +3,7 @@ id: kb/ADR-0034
 title: "ADR-0034: The conversation about an item lives in its comments, as one-level threads with asks"
 description: "We decided that people and their agents talk about work in the item's own comments, as one-level threads that carry asks to named people and are answered explicitly, because a conversation kept on the item stays visible to the team and needs no second place to talk."
 tags: [adr, reeve, planning, domain, cli, agents]
-status: proposed
+status: accepted
 date: 2026-12-19
 decided_by: [Daniel Thyselius]
 consulted: []
@@ -24,6 +24,7 @@ rfc:
 
 ## Status
 Proposed 2026-12-19.
+Accepted 2026-12-19 by Daniel Thyselius.
 
 ## Context
 Each person on the team runs coding agents on their own machine. When an agent needs something from a teammate's

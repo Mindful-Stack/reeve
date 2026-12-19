@@ -3,7 +3,7 @@ id: kb/ADR-0035
 title: "ADR-0035: A notification context tells people and their bound agents about conversations, written with the comment"
 description: "We decided that a new notification context owns follows, the inbox and agent bindings, and writes each recipient's inbox entry in the comment's own transaction through a planning port, because delivery changes for other reasons than the conversation and R5 forbids an asynchronous projection."
 tags: [adr, reeve, architecture, domain, cli, agents]
-status: proposed
+status: accepted
 date: 2026-12-19
 decided_by: [Daniel Thyselius]
 consulted: []
@@ -24,6 +24,7 @@ rfc:
 
 ## Status
 Proposed 2026-12-19.
+Accepted 2026-12-19 by Daniel Thyselius.
 
 ## Context
 kb/ADR-0034 puts the conversation about an item in its comments, with asks and mentions. Nobody can yet follow an item
