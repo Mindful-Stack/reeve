@@ -68,8 +68,7 @@ impl Handlers {
         .await
     }
 
-    /// A comment on any item by its key: a story's goes through `comment_story`, an initiative's or an epic's
-    /// is logged on that item. `idem` as for `comment_story`.
+    /// A comment on any item by its key; every target goes through `comment_on`. `idem` as for `comment_story`.
     pub async fn comment_item(
         &self,
         c: &Ctx,
@@ -104,7 +103,7 @@ impl Handlers {
         .await
     }
 
-    /// The one way a comment is written (kb/ADR-0034). Validates, locks the thread a reply joins before inserting
+    /// The one way a person or agent writes a comment (imports use `import_comment`) (kb/ADR-0034). Validates, locks the thread a reply joins before inserting
     /// (R1), inserts, then claims attachments and records the activity entry last, all in one transaction.
     /// Answers the comment's id and whether this call inserted it; a replayed key writes nothing.
     pub async fn comment_on(
@@ -174,7 +173,7 @@ impl Handlers {
                 .await?
                 .is_none()
         {
-            return Err(HandlerError::NotFound);
+            return Err(HandlerError::Validation(format!("{from} is not a comment")));
         }
         let (id, inserted) = self
             .ports

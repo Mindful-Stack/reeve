@@ -386,7 +386,7 @@ fn on_story(k: &Key) -> CommentTarget {
 #[tokio::test]
 async fn a_reply_joins_a_thread_on_its_own_target_only() {
     let (_db, pool) = common::pg().await;
-    let (h, _) = mk(pool);
+    let (h, sink) = mk(pool);
     let dan = ctx("dan@example.com");
     let (a, b) = (story(&h, &dan).await, story(&h, &dan).await);
     let (root, _) = h
@@ -408,6 +408,20 @@ async fn a_reply_joins_a_thread_on_its_own_target_only() {
         .comment_on(&dan, &on_story(&a), "yes", None, &reply, &[])
         .await
         .unwrap();
+    let last = sink
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .rfind(|r| r.action == "commented")
+        .unwrap()
+        .payload
+        .clone();
+    assert_eq!(
+        last["thread_id"], root,
+        "the reply's activity names its thread"
+    );
+    assert_eq!(last["comment_id"], r);
     assert!(matches!(
         h.comment_on(&dan, &on_story(&b), "elsewhere", None, &reply, &[]).await,
         Err(HandlerError::Validation(m)) if m.contains("same item")
@@ -448,7 +462,6 @@ async fn a_split_names_an_existing_comment_on_any_item() {
         .comment_on(&dan, &on_story(&b), "deploy order", None, &split, &[])
         .await
         .unwrap();
-    // The DTO carries split_from only after Task 5, so read the column.
     let stored: Option<i64> = sqlx::query_scalar("SELECT split_from FROM comments WHERE id = $1")
         .bind(s)
         .fetch_one(&pool)
@@ -462,7 +475,7 @@ async fn a_split_names_an_existing_comment_on_any_item() {
     assert!(matches!(
         h.comment_on(&dan, &on_story(&b), "x", None, &gone, &[])
             .await,
-        Err(HandlerError::NotFound)
+        Err(HandlerError::Validation(m)) if m == "999999 is not a comment"
     ));
 }
 
