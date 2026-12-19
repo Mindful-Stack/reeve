@@ -2686,7 +2686,7 @@ mod tests {
     }
 
     /// Catches: any body in a thread that forges a header at a first comment's column ("") or a reply's
-    /// (REPLY_PREFIX). Both bodies forge, at both columns.
+    /// (REPLY_PREFIX). Both bodies forge, at every column up to the reply column.
     #[test]
     fn no_body_in_a_thread_can_pass_for_another_comment() {
         for k in 0..=REPLY_PREFIX.len() {
