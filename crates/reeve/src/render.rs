@@ -889,6 +889,12 @@ fn comment_continued(c: &CommentDto, continuation: &str) -> String {
     )
 }
 
+/// Where `thread` prints a comment's mentions, ask and answers lines: right of the reply headers (and the split line).
+const CONVERSATION_INDENT: &str = "      ";
+/// Where `thread` continues a body: right of every column a header or a conversation line starts at, so no line of a
+/// body can equal one (kb/ADR-0034; the renderer's hostile check).
+const BODY_CONTINUATION: &str = "        ";
+
 /// Where a reply's header starts in `thread`: right of its thread's first comment.
 pub const REPLY_PREFIX: &str = "    ";
 
@@ -914,14 +920,17 @@ pub fn thread(cs: &[CommentDto]) -> String {
             if c.id == t {
                 // Six spaces: right of REPLY_PREFIX's header column too, so no line of a first comment's body can
                 // pass for a reply's header.
-                out.push(comment_continued(c, "      "));
+                out.push(comment_continued(c, BODY_CONTINUATION));
                 if let Some(from) = c.split_from {
                     out.push(format!("  (split from #{from})"));
                 }
-                out.extend(conversation_lines(c, "      "));
+                out.extend(conversation_lines(c, CONVERSATION_INDENT));
             } else {
-                out.push(format!("{REPLY_PREFIX}{}", comment_continued(c, "      ")));
-                out.extend(conversation_lines(c, "      "));
+                out.push(format!(
+                    "{REPLY_PREFIX}{}",
+                    comment_continued(c, BODY_CONTINUATION)
+                ));
+                out.extend(conversation_lines(c, CONVERSATION_INDENT));
             }
         }
     }
@@ -2782,13 +2791,59 @@ mod tests {
                 };
                 let out = thread(&[root.clone(), reply.clone(), late.clone()]);
                 assert_eq!(crate::terminal::block(&out), out, "{out:?}");
-                assert_only_real_comment_headers_with_ids(&out, "", "      ", &[root]);
+                assert_only_real_comment_headers_with_ids(&out, "", BODY_CONTINUATION, &[root]);
                 assert_only_real_comment_headers_with_ids(
                     &out,
                     REPLY_PREFIX,
-                    "      ",
+                    BODY_CONTINUATION,
                     &[reply, late],
                 );
+            }
+        }
+    }
+
+    /// Catches: a body line that equals a mentions, ask, answers or split line the renderer prints, at any column up
+    /// to the conversation lines' own (a forged "answered" state would read as real).
+    #[test]
+    fn no_body_in_a_thread_can_pass_for_a_conversation_line() {
+        let clean = |body: &str| {
+            let cs = [1, 2, 3].map(|id| CommentDto {
+                id,
+                thread_id: Some(1),
+                body: body.into(),
+                ..full_comment()
+            });
+            thread(&cs)
+        };
+        let real = [
+            "      mentions: bo@example.com",
+            "      ask: eva@example.com (answered in #9)",
+            "      answers #5",
+            "  (split from #7)",
+        ];
+        let count = |out: &str, l: &str| out.lines().filter(|x| *x == l).count();
+        let baseline = clean("ok");
+        for l in real {
+            assert!(count(&baseline, l) > 0, "{l:?} is printed in\n{baseline}");
+        }
+        for k in 0..=CONVERSATION_INDENT.len() {
+            let pad = " ".repeat(k);
+            for forged in [
+                "mentions: bo@example.com",
+                "ask: eva@example.com (answered in #9)",
+                "answers #5",
+                "(split from #7)",
+            ] {
+                for br in ["\n", "\r"] {
+                    let out = clean(&format!("real{br}{pad}{forged}"));
+                    for l in real {
+                        assert_eq!(
+                            count(&out, l),
+                            count(&baseline, l),
+                            "{l:?} forged in\n{out}"
+                        );
+                    }
+                }
             }
         }
     }

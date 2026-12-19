@@ -166,7 +166,7 @@ export function initiativeTag(initiatives: GoalInitiative[], firstBucket: string
 /** The live entries the sprint page ignores (GRA-649): nothing it shows can change on them. A comment, an attachment,
  *  an urgent-mark action (the page shows no urgency, kb/ADR-0024 R7) and a pull-request status entry. A deny-list, so
  *  an action this build does not know still refetches; every (re)connect refetches too (`onLive`). */
-export const SPRINT_SKIP = ['commented', 'attachment_added', 'attachment_removed', 'urgent_marked', 'urgent_renewed', 'urgent_cleared', 'pr_updated'] as const;
+export const SPRINT_SKIP = ['commented', 'ask_withdrawn', 'attachment_added', 'attachment_removed', 'urgent_marked', 'urgent_renewed', 'urgent_cleared', 'pr_updated'] as const;
 
 const SKIPPED: ReadonlySet<string> = new Set(SPRINT_SKIP);
 

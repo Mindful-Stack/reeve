@@ -177,7 +177,7 @@ impl Handlers {
         // The thread is locked above, the ask here: every path takes them in that order, so two answers cannot deadlock.
         if let Some(ask) = conv.answers {
             let Some((facts, _)) = self.ports.comments.lock_ask(&mut tx, ask).await? else {
-                return Err(HandlerError::NotFound);
+                return Err(HandlerError::Validation(format!("{ask} is not an ask")));
             };
             check_answer(
                 &facts,
@@ -233,17 +233,12 @@ impl Handlers {
                 .await?;
         }
         let thread = conv.reply_to.unwrap_or(id);
+        let mut payload = serde_json::json!({"comment_id": id, "thread_id": thread});
+        if let Some(ask) = conv.answers {
+            payload["answers"] = ask.into();
+        }
         self.activity
-            .record(
-                &mut tx,
-                self.rec(
-                    c,
-                    entity,
-                    &key,
-                    "commented",
-                    serde_json::json!({"comment_id": id, "thread_id": thread, "answers": conv.answers}),
-                ),
-            )
+            .record(&mut tx, self.rec(c, entity, &key, "commented", payload))
             .await?;
         tx.commit().await?;
         Ok((id, true))

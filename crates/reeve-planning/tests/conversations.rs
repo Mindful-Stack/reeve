@@ -682,6 +682,15 @@ async fn a_withdrawn_ask_is_closed() {
     tx.commit().await.unwrap();
 }
 
+fn commented(sink: &MemSink) -> usize {
+    sink.0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.action == "commented")
+        .count()
+}
+
 async fn ask_eva(h: &Handlers, dan: &Ctx, s: &Key) -> i64 {
     let (root, _) = h
         .comment_on(
@@ -781,10 +790,11 @@ async fn a_reply_that_names_no_ask_answers_nothing() {
 #[tokio::test]
 async fn an_answer_through_mcp_or_automation_is_refused_and_writes_nothing() {
     let (_db, pool) = common::pg().await;
-    let (h, _) = mk(pool);
+    let (h, sink) = mk(pool);
     let dan = ctx("dan@example.com");
     let s = story(&h, &dan).await;
     let ask = ask_eva(&h, &dan, &s).await;
+    let before = commented(&sink);
     let root = h.comments_for_story(&s).await.unwrap()[0].id;
     let answer = Conversation {
         reply_to: Some(root),
@@ -795,16 +805,20 @@ async fn an_answer_through_mcp_or_automation_is_refused_and_writes_nothing() {
         ctx_via("eva@example.com", Via::Interactive, Some("claude.ai")),
         ctx_via("eva@example.com", Via::Automation, None),
     ] {
-        assert!(
-            h.comment_on(&c, &on_story(&s), "yes", None, &answer, &[])
-                .await
-                .is_err()
-        );
+        assert!(matches!(
+            h.comment_on(&c, &on_story(&s), "yes", None, &answer, &[]).await,
+            Err(HandlerError::Validation(m)) if m.contains("interactively")
+        ));
     }
     assert_eq!(
         h.comments_for_story(&s).await.unwrap().len(),
         2,
         "a refused answer writes no comment"
+    );
+    assert_eq!(
+        commented(&sink),
+        before,
+        "a refused answer records no activity"
     );
 }
 
@@ -822,6 +836,12 @@ async fn only_the_asker_or_an_admin_withdraws() {
     ));
     h.withdraw_ask(&eva, ask, true).await.unwrap();
     assert!(h.waiting_on("eva@example.com").await.unwrap().is_empty());
+    // The asker withdraws without admin; the upper case checks the emails are compared normalised.
+    let ask2 = ask_eva(&h, &dan, &s).await;
+    h.withdraw_ask(&ctx("DAN@example.com"), ask2, false)
+        .await
+        .unwrap();
+    assert!(h.waiting_on("eva@example.com").await.unwrap().is_empty());
     assert_eq!(
         sink.0
             .lock()
@@ -829,8 +849,69 @@ async fn only_the_asker_or_an_admin_withdraws() {
             .iter()
             .filter(|r| r.action == "ask_withdrawn")
             .count(),
-        1
+        2
     );
+}
+
+/// Catches: a withdrawal of an ask that is already answered or withdrawn accepted, or refused with a bare error.
+#[tokio::test]
+async fn withdrawing_a_closed_ask_is_refused() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool);
+    let (dan, eva) = (ctx("dan@example.com"), ctx("eva@example.com"));
+    let s = story(&h, &dan).await;
+    let ask = ask_eva(&h, &dan, &s).await;
+    let root = h.comments_for_story(&s).await.unwrap()[0].id;
+    let answer = Conversation {
+        reply_to: Some(root),
+        answers: Some(ask),
+        ..Default::default()
+    };
+    h.comment_on(&eva, &on_story(&s), "slug", None, &answer, &[])
+        .await
+        .unwrap();
+    assert!(matches!(
+        h.withdraw_ask(&dan, ask, false).await,
+        Err(HandlerError::Validation(m)) if m.contains("already answered or withdrawn")
+    ));
+}
+
+/// Catches: `answers` naming a comment that is no ask reported as a missing resource, and a "commented" entry that
+/// carries `answers: null` when nothing was answered.
+#[tokio::test]
+async fn answering_a_comment_that_is_no_ask_is_a_validation_error() {
+    let (_db, pool) = common::pg().await;
+    let (h, sink) = mk(pool);
+    let (dan, eva) = (ctx("dan@example.com"), ctx("eva@example.com"));
+    let s = story(&h, &dan).await;
+    let ask = ask_eva(&h, &dan, &s).await;
+    let root = h.comments_for_story(&s).await.unwrap()[0].id;
+    let bad = Conversation {
+        reply_to: Some(root),
+        answers: Some(root),
+        ..Default::default()
+    };
+    assert!(matches!(
+        h.comment_on(&eva, &on_story(&s), "x", None, &bad, &[]).await,
+        Err(HandlerError::Validation(m)) if m == format!("{root} is not an ask")
+    ));
+    let good = Conversation {
+        reply_to: Some(root),
+        answers: Some(ask),
+        ..Default::default()
+    };
+    h.comment_on(&eva, &on_story(&s), "y", None, &good, &[])
+        .await
+        .unwrap();
+    let log = sink.0.lock().unwrap();
+    let payloads: Vec<_> = log
+        .iter()
+        .filter(|r| r.action == "commented")
+        .map(|r| r.payload.clone())
+        .collect();
+    assert_eq!(payloads.len(), 3);
+    assert!(payloads[..2].iter().all(|p| p.get("answers").is_none()));
+    assert_eq!(payloads[2]["answers"], ask);
 }
 
 /// Catches: mentions, ask state or the answered link lost between the write and the read.
