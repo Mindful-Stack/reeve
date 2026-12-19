@@ -918,8 +918,8 @@ pub fn thread(cs: &[CommentDto]) -> String {
     for t in order {
         for c in &by[&t] {
             if c.id == t {
-                // Six spaces: right of REPLY_PREFIX's header column too, so no line of a first comment's body can
-                // pass for a reply's header.
+                // BODY_CONTINUATION (eight spaces): right of the reply headers (4) and the conversation lines (6),
+                // so no line of a body can pass for either.
                 out.push(comment_continued(c, BODY_CONTINUATION));
                 if let Some(from) = c.split_from {
                     out.push(format!("  (split from #{from})"));
