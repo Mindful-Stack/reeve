@@ -107,6 +107,7 @@ pub struct Answerer {
 
 /// kb/ADR-0034 R3: answered only by a comment in its thread, from a person asked, through an interactive token,
 /// carrying no local agent session and not through MCP, while it is open.
+/// Refusals are Validation (exit 1) so the reason reaches the caller; HandlerError::Forbidden carries none.
 pub fn check_answer(ask: &AskFacts, by: &Answerer) -> Result<(), String> {
     if !ask.open {
         return Err("this ask is already answered or withdrawn".into());

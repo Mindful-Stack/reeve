@@ -868,7 +868,7 @@ pub fn comments(cs: &[CommentDto]) -> String {
     out
 }
 
-/// One comment: its header (`<time> <author> #<id>: `) and its body, whose lines after the first
+/// One comment: its header (`<time> <author>[ (agent)] #<id>: `) and its body, whose lines after the first
 /// continue two spaces right of the header's column, so none can pass for another comment.
 #[cfg(test)]
 pub fn comment(c: &CommentDto) -> String {
@@ -2967,8 +2967,8 @@ mod tests {
         assert!(!five.contains("(agent)"), "{out}");
     }
 
-    /// As `assert_only_real_comment_headers`, for headers that carry the comment's id (`<time> <author> #<id>: `),
-    /// with the same guard that a body's continuation sits right of the header column.
+    /// As `assert_only_real_comment_headers`, for output that holds no forged line to place: it checks the headers
+    /// alone, while that one also checks the exact placement of the one forged line.
     fn assert_only_real_comment_headers_with_ids(
         out: &str,
         prefix: &str,

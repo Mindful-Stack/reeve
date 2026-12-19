@@ -767,6 +767,82 @@ async fn a_retried_answer_returns_the_first() {
     assert_eq!(first, again);
 }
 
+/// Catches: a retry of an answer that overlaps its first attempt refused as "already answered" instead of
+/// replayed (kb/ADR-0005 R3). The retry passes the first replay check before the first attempt commits, then waits
+/// on the thread lock; it fails if `comment_on` does not repeat the replay check after taking the lock.
+#[tokio::test]
+async fn a_concurrent_retry_of_an_answer_is_replayed() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool.clone());
+    let (dan, eva) = (ctx("dan@example.com"), ctx("eva@example.com"));
+    let s = story(&h, &dan).await;
+    let ask = ask_eva(&h, &dan, &s).await;
+    let root = h.comments_for_story(&s).await.unwrap()[0].id;
+    let ports = make_planning_ports(pool.clone());
+    let on = on_story(&s);
+
+    let mut t1 = pool.begin().await.unwrap();
+    ports.comments.lock_thread(&mut t1, root).await.unwrap();
+    let first = ports
+        .comments
+        .insert_comment(
+            &mut t1,
+            &on,
+            &NewComment {
+                idempotency_key: Some("K"),
+                ..new("eva@example.com", Some(root))
+            },
+        )
+        .await
+        .unwrap()
+        .0;
+    ports
+        .comments
+        .set_answered(&mut t1, ask, first)
+        .await
+        .unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *t1)
+        .await
+        .unwrap();
+
+    let h = Arc::new(h);
+    let (h2, on2) = (h.clone(), on.clone());
+    let second = tokio::spawn(async move {
+        let answer = Conversation {
+            reply_to: Some(root),
+            answers: Some(ask),
+            ..Default::default()
+        };
+        h2.comment_on(&eva, &on2, "slug", Some("K"), &answer, &[])
+            .await
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        assert!(
+            !second.is_finished(),
+            "the retry must wait for the thread lock"
+        );
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) AND query LIKE '%FOR UPDATE%')",
+        )
+        .bind(pid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        if waiting {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the retry never blocked on the thread lock"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    t1.commit().await.unwrap();
+    assert_eq!(second.await.unwrap().unwrap(), (first, false));
+}
+
 /// Catches: a plain reply from the person asked that answers by accident (a clarifying question must not).
 #[tokio::test]
 async fn a_reply_that_names_no_ask_answers_nothing() {
@@ -786,7 +862,8 @@ async fn a_reply_that_names_no_ask_answers_nothing() {
     assert_eq!(h.waiting_on("eva@example.com").await.unwrap().len(), 1);
 }
 
-/// Catches: an answer through MCP or with an automation token that gets past the handler (kb/ADR-0034 R3).
+/// Catches: an answer through MCP, with an automation token, or carrying a local agent session that gets past the
+/// handler (kb/ADR-0034 R3), (refused as Validation, so the reason reaches the caller).
 #[tokio::test]
 async fn an_answer_through_mcp_or_automation_is_refused_and_writes_nothing() {
     let (_db, pool) = common::pg().await;
@@ -801,12 +878,21 @@ async fn an_answer_through_mcp_or_automation_is_refused_and_writes_nothing() {
         answers: Some(ask),
         ..Default::default()
     };
-    for c in [
-        ctx_via("eva@example.com", Via::Interactive, Some("claude.ai")),
-        ctx_via("eva@example.com", Via::Automation, None),
+    let with_session = Conversation {
+        local_agent_session: Some("s1".into()),
+        ..answer.clone()
+    };
+    for (c, conv) in [
+        (
+            ctx_via("eva@example.com", Via::Interactive, Some("claude.ai")),
+            &answer,
+        ),
+        (ctx_via("eva@example.com", Via::Automation, None), &answer),
+        (ctx("eva@example.com"), &with_session),
     ] {
         assert!(matches!(
-            h.comment_on(&c, &on_story(&s), "yes", None, &answer, &[]).await,
+            h.comment_on(&c, &on_story(&s), "yes", None, conv, &[])
+                .await,
             Err(HandlerError::Validation(m)) if m.contains("interactively")
         ));
     }
@@ -820,6 +906,27 @@ async fn an_answer_through_mcp_or_automation_is_refused_and_writes_nothing() {
         before,
         "a refused answer records no activity"
     );
+}
+
+/// Catches: an answer from someone who was not asked (kb/ADR-0034 R3), accepted or refused without its reason.
+#[tokio::test]
+async fn an_answer_from_someone_not_asked_is_refused() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool);
+    let dan = ctx("dan@example.com");
+    let s = story(&h, &dan).await;
+    let ask = ask_eva(&h, &dan, &s).await;
+    let root = h.comments_for_story(&s).await.unwrap()[0].id;
+    let answer = Conversation {
+        reply_to: Some(root),
+        answers: Some(ask),
+        ..Default::default()
+    };
+    assert!(matches!(
+        h.comment_on(&ctx("bo@example.com"), &on_story(&s), "yes", None, &answer, &[]).await,
+        Err(HandlerError::Validation(m)) if m.contains("only a person asked")
+    ));
+    assert_eq!(h.waiting_on("eva@example.com").await.unwrap().len(), 1);
 }
 
 /// Catches: a withdraw by someone other than the asker or an admin.

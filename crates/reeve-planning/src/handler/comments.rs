@@ -5,6 +5,8 @@ use reeve_protocol::{CommentDto, Key};
 
 impl Handlers {
     /// `idem` is the caller's idempotency key: a repeat returns the first comment's id and writes nothing.
+    /// This and the other `comment_*` wrappers are kept for tests and old call sites; production goes through
+    /// `comment_on`.
     pub async fn comment_story(
         &self,
         c: &Ctx,
@@ -69,21 +71,8 @@ impl Handlers {
         .await
     }
 
-    /// A comment on any item by its key; every target goes through `comment_on`. `idem` as for `comment_story`.
-    pub async fn comment_item(
-        &self,
-        c: &Ctx,
-        item: ItemType,
-        on: &Key,
-        body: &str,
-        idem: Option<&str>,
-    ) -> Result<i64, HandlerError> {
-        self.comment_item_attaching(c, item, on, body, idem, &[])
-            .await
-            .map(|(id, _)| id)
-    }
-
-    /// `comment_item` claiming `attachments` for the item (see `comment_on`).
+    /// A comment on any item by its key, claiming `attachments` (see `comment_on`). Kept for tests and old call
+    /// sites; production goes through `comment_on`.
     pub async fn comment_item_attaching(
         &self,
         c: &Ctx,
@@ -163,6 +152,13 @@ impl Handlers {
                 }
                 Some(_) => {}
             }
+        }
+        // A retry that overlapped its first attempt waited on the lock above: replay it, as above.
+        if let Some(k) = idem
+            && let Some(id) = self.ports.comments.comment_by_key(&mut tx, k).await?
+        {
+            tx.rollback().await?;
+            return Ok((id, false));
         }
         if let Some(from) = conv.split_from
             && self
