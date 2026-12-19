@@ -75,6 +75,10 @@ pub(crate) struct Acting<'a> {
 }
 
 impl<'a> Acting<'a> {
+    pub(crate) fn policy(&self) -> &AccessPolicy {
+        self.policy
+    }
+
     /// The one constructor: `Caller::acting` and `McpCaller::acting` both call it, so the two cannot differ.
     pub(crate) fn new(
         email: &str,
@@ -155,7 +159,7 @@ impl Acting<'_> {
 /// An owner (a story's, an initiative's) must be an allowed user (allowed by the floor or a database entry): an
 /// owner nobody can sign in as would hold work no one can pick up. The refusal repeats the owner bounded
 /// (`text::echo`), so however long it is, the words after it are still said.
-pub(super) fn allowed_owner(
+pub(crate) fn allowed_owner(
     policy: &AccessPolicy,
     owner: Option<String>,
 ) -> Result<Option<String>, AppError> {

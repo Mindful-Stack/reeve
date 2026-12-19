@@ -3,7 +3,6 @@ use common::*;
 use serde_json::json;
 
 /// An interactive token for `email` (allowed by domain), issued as tests/api.rs does for its extra accounts.
-#[allow(dead_code)]
 async fn token(h: &Harness, email: &str) -> String {
     let log = reeve_activity::make_activity_store(h.state.pool.clone());
     reeve_identity::issue_token(
@@ -150,4 +149,125 @@ async fn the_story_route_accepts_a_reply() {
     )
     .await;
     assert_eq!(after.as_array().unwrap().last().unwrap()["thread_id"], root);
+}
+
+/// Catches: an ask of someone not on the allowlist (kb/ADR-0034 R2: the owner check).
+#[tokio::test]
+async fn an_ask_names_allowed_people_only() {
+    let h = harness().await;
+    let s = new_story(&h, "a1").await;
+    let (st, body) = call(
+        &h.app,
+        Some(&h.victim_token),
+        "POST",
+        &format!("/api/v1/items/{s}/comments"),
+        Some(json!({"body": "q", "ask": ["stranger@elsewhere.org"]})),
+    )
+    .await;
+    assert_eq!(st, 400, "{body}");
+    assert_eq!(rows(&h, "asks").await, 0);
+}
+
+/// Catches: a withdraw that lets the person asked close someone else's ask, or that refuses an admin who is not
+/// the asker.
+#[tokio::test]
+async fn withdraw_is_the_askers_or_an_admins() {
+    let h = harness().await;
+    let eva = token(&h, "eva@example.com").await;
+    let s = new_story(&h, "a2").await;
+    let (_, cs) = call(
+        &h.app,
+        Some(&h.victim_token),
+        "POST",
+        &format!("/api/v1/items/{s}/comments"),
+        Some(json!({"body": "q", "ask": ["eva@example.com"]})),
+    )
+    .await;
+    let ask = cs["value"][0]["id"].as_i64().unwrap();
+    let path = format!("/api/v1/asks/{ask}/withdraw");
+    assert_eq!(
+        call(&h.app, Some(&eva), "POST", &path, Some(json!({})))
+            .await
+            .0,
+        403
+    );
+    assert_eq!(
+        call(&h.app, Some(&h.admin_token), "POST", &path, Some(json!({})))
+            .await
+            .0,
+        200
+    );
+}
+
+/// Catches: /waiting that lists asks waiting on someone else, or that defaults to anyone but the caller.
+#[tokio::test]
+async fn waiting_defaults_to_the_caller() {
+    let h = harness().await;
+    let eva = token(&h, "eva@example.com").await;
+    let s = new_story(&h, "a3").await;
+    let (st, _) = call(
+        &h.app,
+        Some(&h.victim_token),
+        "POST",
+        &format!("/api/v1/items/{s}/comments"),
+        Some(json!({"body": "q", "ask": ["eva@example.com"]})),
+    )
+    .await;
+    assert_eq!(st, 200);
+    assert_eq!(
+        api(&h, &eva, "/api/v1/waiting")
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        api(&h, &h.victim_token, "/api/v1/waiting")
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        api(&h, &h.victim_token, "/api/v1/waiting?on=eva@example.com")
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+/// Catches: an answer that gets through MCP's `add_comment` (kb/ADR-0034 R3). The ask must stay open.
+#[tokio::test]
+async fn an_mcp_reply_never_answers() {
+    let h = mcp_harness().await;
+    let eva_mcp = issue_mcp_token(&h, "eva@example.com").await.secret;
+    let s = new_story(&h, "a4").await;
+    let (st, _) = call(
+        &h.app,
+        Some(&h.victim_token),
+        "POST",
+        &format!("/api/v1/items/{s}/comments"),
+        Some(json!({"body": "q", "ask": ["eva@example.com"]})),
+    )
+    .await;
+    assert_eq!(st, 200);
+    answer(
+        &h,
+        &eva_mcp,
+        "add_comment",
+        json!({"idempotency_key": "m1", "item": s, "body": "yes"}),
+    )
+    .await;
+    let eva = token(&h, "eva@example.com").await;
+    assert_eq!(
+        api(&h, &eva, "/api/v1/waiting")
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }

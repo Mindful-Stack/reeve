@@ -139,6 +139,7 @@ pub async fn run(c: &Client, cmd: Comment, json: bool) -> anyhow::Result<i32> {
                         } else {
                             crate::herdr::local_agent_session().await
                         },
+                        ..Default::default()
                     })?,
                 )
                 .await?;

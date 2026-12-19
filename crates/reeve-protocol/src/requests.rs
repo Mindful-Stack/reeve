@@ -242,6 +242,15 @@ pub struct AddComment {
     /// The local agent session writing this comment (the CLI sends it inside herdr).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_agent_session: Option<String>,
+    /// People mentioned: told, not waited on (kb/ADR-0034 R2).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mention: Vec<String>,
+    /// People asked: the comment waits on them until one answers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ask: Vec<String>,
+    /// The ask this comment answers (its comment id); the comment must reply in the ask's thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
