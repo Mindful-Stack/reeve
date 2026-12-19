@@ -1,4 +1,5 @@
 pub mod apply;
+pub mod ask;
 pub mod attachment;
 pub mod auth;
 pub mod comment;
@@ -14,6 +15,7 @@ pub mod sprint;
 pub mod story;
 pub mod template;
 pub mod update;
+pub mod waiting;
 pub mod war_room;
 use crate::client::{Client, Outcome};
 use crate::glyphs::Level;
@@ -92,6 +94,15 @@ pub enum Cmd {
     /// Comments on stories and decisions.
     #[command(subcommand)]
     Comment(comment::Comment),
+    /// Asks: a comment that waits on a person until one answers.
+    #[command(subcommand)]
+    Ask(ask::Ask),
+    /// Open asks waiting on a person (you by default).
+    Waiting {
+        /// The person's email; defaults to the caller.
+        #[arg(long)]
+        on: Option<String>,
+    },
     /// Attachments (screenshots) on initiatives, epics and stories: download one to a file.
     #[command(subcommand)]
     Attachment(attachment::Attachment),
@@ -137,6 +148,8 @@ pub async fn run(cmd: Cmd, json: bool) -> anyhow::Result<i32> {
                 Cmd::Link(x) => link::run(&c, x, json).await,
                 Cmd::Template(x) => template::run(&c, x, json).await,
                 Cmd::Comment(x) => comment::run(&c, x, json).await,
+                Cmd::Ask(x) => ask::run(&c, x, json).await,
+                Cmd::Waiting { on } => waiting::run(&c, on, json).await,
                 Cmd::Attachment(x) => attachment::run(&c, x, json).await,
                 Cmd::Apply(x) => apply::run(&c, x, json).await,
                 Cmd::Search(x) => search::run(&c, x, json).await,

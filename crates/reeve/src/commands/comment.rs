@@ -31,6 +31,15 @@ pub enum Comment {
         /// Start a new thread that continues the conversation of this comment (any item's).
         #[arg(long)]
         split_from: Option<i64>,
+        /// Mention a person (an allowed user's email); repeat for more.
+        #[arg(long)]
+        mention: Vec<String>,
+        /// Ask a person (they are waited on until one answers); repeat for more.
+        #[arg(long)]
+        ask: Vec<String>,
+        /// This comment answers that ask (its id); use with --reply on the ask's thread.
+        #[arg(long, requires = "reply")]
+        answers: Option<i64>,
         /// Do not mark this comment as the herdr pane's agent's, when a person types it in an agent's pane.
         #[arg(long)]
         no_agent: bool,
@@ -119,6 +128,9 @@ pub async fn run(c: &Client, cmd: Comment, json: bool) -> anyhow::Result<i32> {
             body,
             reply,
             split_from,
+            mention,
+            ask,
+            answers,
             no_agent,
         } => {
             let asked = Asked {
@@ -134,12 +146,14 @@ pub async fn run(c: &Client, cmd: Comment, json: bool) -> anyhow::Result<i32> {
                         attachments: vec![],
                         reply_to: reply,
                         split_from,
+                        mention,
+                        ask,
+                        answers,
                         local_agent_session: if no_agent {
                             None
                         } else {
                             crate::herdr::local_agent_session().await
                         },
-                        ..Default::default()
                     })?,
                 )
                 .await?;

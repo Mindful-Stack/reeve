@@ -889,6 +889,34 @@ fn comment_continued(c: &CommentDto, continuation: &str) -> String {
     )
 }
 
+/// Open asks waiting on a person, one line each: `#<ask> <item key or decision #id> <asked by> <time>: <excerpt> -> <whom>`.
+/// The DTO does not say a key's level, so the key is printed without a glyph.
+pub fn waiting(ws: &[WaitingDto]) -> String {
+    ws.iter()
+        .map(|w| {
+            let on = match (&w.on_item, w.on_decision) {
+                (Some(k), _) => k.to_string(),
+                (None, Some(d)) => format!("decision #{d}"),
+                (None, None) => "?".to_string(),
+            };
+            let whom = w
+                .waiting_on
+                .iter()
+                .map(|p| line(p).into_owned())
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "#{} {on} {} {}: {} \u{2192} {whom}",
+                w.ask,
+                line(&w.asked_by),
+                w.at.format("%Y-%m-%d %H:%M"),
+                line(&w.excerpt)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Where `thread` prints a comment's mentions, ask and answers lines: right of the reply headers (and the split line).
 const CONVERSATION_INDENT: &str = "      ";
 /// Where `thread` continues a body: right of every column a header or a conversation line starts at, so no line of a
@@ -2529,6 +2557,37 @@ mod tests {
             }),
             answers: Some(5),
         }
+    }
+
+    /// Catches: a waiting line that prints a stored string raw, or drops whom the ask waits on.
+    #[test]
+    fn a_waiting_line_names_the_ask_its_item_and_whom_it_waits_on() {
+        let w = waiting_dto();
+        let out = waiting(&[w]);
+        assert!(out.contains("#4 ABC-1 dan@example.com"), "{out}");
+        assert!(out.contains("eva@example.com"), "{out}");
+    }
+
+    fn waiting_dto() -> WaitingDto {
+        WaitingDto {
+            ask: 4,
+            thread_id: 3,
+            on_item: Some("ABC-1".parse().unwrap()),
+            on_decision: None,
+            asked_by: "dan@example.com".into(),
+            at: now(),
+            excerpt: "which column?".into(),
+            waiting_on: vec!["eva@example.com".into()],
+        }
+    }
+
+    /// Catches: a waiting line that prints a stored string raw, or a one-line field that is not printed.
+    #[test]
+    fn a_waitings_strings_stay_on_their_line() {
+        let ws = vec![waiting_dto()];
+        let paths = Paths::none().absent("/0/on_decision", "an ask on an item is on no decision");
+        let shown = assert_one_line(&ws, &paths, |ws| waiting(ws));
+        assert_eq!(shown, ["/0/asked_by", "/0/excerpt", "/0/waiting_on/0"]);
     }
 
     /// Catches: an ask's people or state not shown, or an open ask shown as answered.

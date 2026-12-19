@@ -2805,6 +2805,84 @@ fn comment_takes_any_item_by_key() {
     );
 }
 
+/// Catches: --mention, --ask or --answers not reaching the request, `ask withdraw` or `waiting` on the wrong route, and
+/// `--answers` accepted without `--reply` (a usage error exits 1, as the other conflicts do).
+#[test]
+fn asks_reach_the_wire() {
+    let (line, body) = capture(&[
+        "comment",
+        "add",
+        "--idempotency-key",
+        "k",
+        "--item",
+        "TST-2",
+        "--body",
+        "q",
+        "--mention",
+        "bo@example.com",
+        "--ask",
+        "eva@example.com",
+        "--ask",
+        "al@example.com",
+    ]);
+    assert!(
+        line.starts_with("POST /api/v1/items/TST-2/comments"),
+        "{line}"
+    );
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        v["mention"],
+        serde_json::json!(["bo@example.com"]),
+        "{body}"
+    );
+    assert_eq!(
+        v["ask"],
+        serde_json::json!(["eva@example.com", "al@example.com"]),
+        "{body}"
+    );
+    let (_, body) = capture(&[
+        "comment",
+        "add",
+        "--idempotency-key",
+        "k",
+        "--item",
+        "TST-2",
+        "--body",
+        "a",
+        "--reply",
+        "3",
+        "--answers",
+        "4",
+    ]);
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["answers"], 4, "{body}");
+    let out = reeve_cmd()
+        .args([
+            "comment",
+            "add",
+            "--idempotency-key",
+            "k",
+            "--item",
+            "TST-2",
+            "--body",
+            "a",
+            "--answers",
+            "4",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let (line, _) = capture(&["ask", "withdraw", "4"]);
+    assert!(line.starts_with("POST /api/v1/asks/4/withdraw"), "{line}");
+    let (line, _) = capture(&["waiting"]);
+    assert!(line.starts_with("GET /api/v1/waiting "), "{line}");
+    let (line, _) = capture(&["waiting", "--on", "eva@example.com"]);
+    assert!(
+        line.starts_with("GET /api/v1/waiting?on=eva%40example.com"),
+        "{line}"
+    );
+}
+
 /// `decision ls --initiative` asks for every decision under an initiative; each line says where the decision
 /// lives and what it gates.
 #[test]

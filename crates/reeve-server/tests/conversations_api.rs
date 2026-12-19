@@ -216,7 +216,9 @@ async fn withdraw_is_the_askers_or_an_admins() {
         Some(json!({"body": "q again", "ask": ["eva@example.com"]})),
     )
     .await;
-    let again = cs["value"].as_array().unwrap().last().unwrap()["id"].as_i64().unwrap();
+    let again = cs["value"].as_array().unwrap().last().unwrap()["id"]
+        .as_i64()
+        .unwrap();
     assert_eq!(
         call(
             &h.app,
