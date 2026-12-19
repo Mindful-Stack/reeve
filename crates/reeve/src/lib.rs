@@ -8,6 +8,7 @@ mod commands;
 mod config;
 mod git;
 pub mod glyphs;
+pub mod herdr;
 #[cfg(test)]
 mod hostile;
 mod jira;

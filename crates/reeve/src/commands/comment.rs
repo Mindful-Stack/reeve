@@ -25,6 +25,15 @@ pub enum Comment {
         /// The comment text.
         #[arg(long, allow_hyphen_values = true)]
         body: String,
+        /// Reply to this thread (its first comment's id, as `comment ls` shows it).
+        #[arg(long, conflicts_with = "split_from")]
+        reply: Option<i64>,
+        /// Start a new thread that continues the conversation of this comment (any item's).
+        #[arg(long)]
+        split_from: Option<i64>,
+        /// Do not mark this comment as the herdr pane's agent's, when a person types it in an agent's pane.
+        #[arg(long)]
+        no_agent: bool,
     },
     /// List the comments on an initiative, an epic or a story (--item) or a required decision (--decision).
     Ls {
@@ -51,10 +60,7 @@ fn base(item: Option<KeyRef>, decision: Option<i64>) -> String {
 }
 
 fn render_all(cs: &[CommentDto]) -> String {
-    cs.iter()
-        .map(crate::render::comment)
-        .collect::<Vec<_>>()
-        .join("\n")
+    crate::render::thread(cs)
 }
 
 pub async fn run(c: &Client, cmd: Comment, json: bool) -> anyhow::Result<i32> {
@@ -64,6 +70,9 @@ pub async fn run(c: &Client, cmd: Comment, json: bool) -> anyhow::Result<i32> {
             item,
             decision,
             body,
+            reply,
+            split_from,
+            no_agent,
         } => finish(
             c.post::<Vec<CommentDto>>(
                 &base(item, decision),
@@ -71,7 +80,13 @@ pub async fn run(c: &Client, cmd: Comment, json: bool) -> anyhow::Result<i32> {
                     body,
                     idempotency_key: Some(idempotency_key),
                     attachments: vec![],
-                    ..Default::default()
+                    reply_to: reply,
+                    split_from,
+                    local_agent_session: if no_agent {
+                        None
+                    } else {
+                        crate::herdr::local_agent_session().await
+                    },
                 })?,
             )
             .await?,

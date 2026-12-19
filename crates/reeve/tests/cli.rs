@@ -1321,7 +1321,7 @@ fn show_lists_findings_and_findings_gives_them_as_json() {
         "{text}"
     );
     assert!(
-        text.contains("comments:") && text.contains("anna@example.com: Should Orion go first?"),
+        text.contains("comments:") && text.contains("anna@example.com #4: Should Orion go first?"),
         "{text}"
     );
 
