@@ -207,6 +207,28 @@ async fn withdraw_is_the_askers_or_an_admins() {
             .0,
         200
     );
+    // The asker withdraws their own ask, without being an admin.
+    let (_, cs) = call(
+        &h.app,
+        Some(&h.victim_token),
+        "POST",
+        &format!("/api/v1/items/{s}/comments"),
+        Some(json!({"body": "q again", "ask": ["eva@example.com"]})),
+    )
+    .await;
+    let again = cs["value"].as_array().unwrap().last().unwrap()["id"].as_i64().unwrap();
+    assert_eq!(
+        call(
+            &h.app,
+            Some(&h.victim_token),
+            "POST",
+            &format!("/api/v1/asks/{again}/withdraw"),
+            Some(json!({}))
+        )
+        .await
+        .0,
+        200
+    );
 }
 
 /// Catches: /waiting that lists asks waiting on someone else, or that defaults to anyone but the caller.
@@ -259,6 +281,7 @@ async fn waiting_defaults_to_the_caller() {
 }
 
 /// Catches: an MCP call that tries to answer an ask and is not refused (kb/ADR-0034 R3). The ask stays open.
+/// Today MCP's input refuses `reply_to` and `answers` as unknown fields; the R3 rule itself is pinned by the planning handler test.
 #[tokio::test]
 async fn an_mcp_reply_never_answers() {
     let h = mcp_harness().await;
