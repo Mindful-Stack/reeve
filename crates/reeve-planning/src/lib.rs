@@ -9,7 +9,9 @@ pub use domain::{
         clean_filename, strip_metadata,
     },
     brief_template::{BriefTemplate, BriefTemplateError},
-    conversation::{CommentTarget, NewComment},
+    conversation::{
+        BODY_MAX_CHARS, CommentTarget, Conversation, NewComment, PEOPLE_MAX, check_body,
+    },
     decision::{
         CheckOutcome, Closed, DecisionEdit, DecisionError, FieldChange, PrUrl, RecordRef,
         RequiredDecision,
