@@ -1,4 +1,5 @@
 use super::*;
+use crate::{CommentTarget, NewComment};
 use reeve_protocol::{CommentDto, Key};
 
 impl Handlers {
@@ -36,13 +37,17 @@ impl Handlers {
             .comments
             .insert_comment(
                 &mut tx,
-                Some(story),
-                None,
-                &c.actor,
-                body.trim(),
-                None,
-                idem,
-                c.now,
+                &CommentTarget::Item(ItemType::Story, story.clone()),
+                &NewComment {
+                    author: &c.actor,
+                    body: body.trim(),
+                    at: c.now,
+                    thread: None,
+                    split_from: None,
+                    local_agent_session: None,
+                    external_ref: None,
+                    idempotency_key: idem,
+                },
             )
             .await?;
         if !inserted {
@@ -105,13 +110,17 @@ impl Handlers {
             .comments
             .insert_comment(
                 &mut tx,
-                None,
-                Some(decision),
-                &c.actor,
-                body.trim(),
-                None,
-                idem,
-                c.now,
+                &CommentTarget::Decision(decision),
+                &NewComment {
+                    author: &c.actor,
+                    body: body.trim(),
+                    at: c.now,
+                    thread: None,
+                    split_from: None,
+                    local_agent_session: None,
+                    external_ref: None,
+                    idempotency_key: idem,
+                },
             )
             .await?;
         if !inserted {
@@ -184,7 +193,20 @@ impl Handlers {
         let (id, inserted) = self
             .ports
             .comments
-            .insert_item_comment(&mut tx, item, on, &c.actor, body.trim(), idem, c.now)
+            .insert_comment(
+                &mut tx,
+                &CommentTarget::Item(item, on.clone()),
+                &NewComment {
+                    author: &c.actor,
+                    body: body.trim(),
+                    at: c.now,
+                    thread: None,
+                    split_from: None,
+                    local_agent_session: None,
+                    external_ref: None,
+                    idempotency_key: idem,
+                },
+            )
             .await?;
         if !inserted {
             tx.rollback().await?;

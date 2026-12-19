@@ -2,11 +2,11 @@ mod common;
 use async_trait::async_trait;
 use chrono::{NaiveDate, TimeZone, Utc};
 use reeve_planning::{
-    ActivityRecord, ActivitySink, BlockerFact, BriefTemplate, Closed, Ctx, DoneWindow, Epic,
-    Handlers, Initiative, ItemLink, ItemType, PlanningPorts, Promisable, Promise, PromiseFacts,
-    PromiseItem, PromiseTarget, PromisedStoryRow, RepoError, RequiredDecision, Settings,
-    StoredBriefTemplate, StoredWebLink, Story, StoryFilter, StoryPromiseRow, StoryText, UrgentMark,
-    WebLink, compute_readiness, make_planning_ports,
+    ActivityRecord, ActivitySink, BlockerFact, BriefTemplate, Closed, CommentTarget, Ctx,
+    DoneWindow, Epic, Handlers, Initiative, ItemLink, ItemType, NewComment, PlanningPorts,
+    Promisable, Promise, PromiseFacts, PromiseItem, PromiseTarget, PromisedStoryRow, RepoError,
+    RequiredDecision, Settings, StoredBriefTemplate, StoredWebLink, Story, StoryFilter,
+    StoryPromiseRow, StoryText, UrgentMark, WebLink, compute_readiness, make_planning_ports,
 };
 use reeve_protocol::{
     BriefTemplateLevel, CheckResult, ClosureKind, DeliveryState, ItemLinkType, Key, Kind, Reason,
@@ -582,13 +582,17 @@ async fn keys_items_versions_and_readiness_inputs() {
         .comments
         .insert_comment(
             &mut tx,
-            Some(&k3),
-            None,
-            "dan@example.com",
-            "hi",
-            Some("jira-c1"),
-            None,
-            now,
+            &CommentTarget::Item(ItemType::Story, k3.clone()),
+            &NewComment {
+                author: "dan@example.com",
+                body: "hi",
+                at: now,
+                thread: None,
+                split_from: None,
+                local_agent_session: None,
+                external_ref: Some("jira-c1"),
+                idempotency_key: None,
+            },
         )
         .await
         .unwrap();
@@ -596,13 +600,17 @@ async fn keys_items_versions_and_readiness_inputs() {
         .comments
         .insert_comment(
             &mut tx,
-            Some(&k3),
-            None,
-            "dan@example.com",
-            "hi again",
-            Some("jira-c1"),
-            None,
-            now,
+            &CommentTarget::Item(ItemType::Story, k3.clone()),
+            &NewComment {
+                author: "dan@example.com",
+                body: "hi again",
+                at: now,
+                thread: None,
+                split_from: None,
+                local_agent_session: None,
+                external_ref: Some("jira-c1"),
+                idempotency_key: None,
+            },
         )
         .await
         .unwrap();

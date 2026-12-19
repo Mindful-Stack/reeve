@@ -7,6 +7,7 @@
 use super::*;
 use crate::domain::items::*;
 use crate::ports::RepoError;
+use crate::{CommentTarget, NewComment};
 use reeve_protocol::{
     DeliveryState, ImportComment, ImportEpic, ImportInitiative, ImportStory, Imported, ItemType,
 };
@@ -250,13 +251,17 @@ impl Handlers {
             .comments
             .insert_comment(
                 &mut tx,
-                Some(&m.story),
-                None,
-                &author,
-                &body,
-                Some(&r),
-                None,
-                m.at,
+                &CommentTarget::Item(ItemType::Story, m.story.clone()),
+                &NewComment {
+                    author: &author,
+                    body: &body,
+                    at: m.at,
+                    thread: None,
+                    split_from: None,
+                    local_agent_session: None,
+                    external_ref: Some(&r),
+                    idempotency_key: None,
+                },
             )
             .await?;
         if !inserted {

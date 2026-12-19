@@ -2,20 +2,37 @@ use super::*;
 
 /// The comment rows.
 #[async_trait]
-#[allow(clippy::too_many_arguments)]
 pub trait CommentRepo: Send + Sync {
-    /// `at` is the comment's own date: the caller's `now`, or the original date of an imported comment.
+    /// Inserts one comment on `on`. `new.thread` names the thread a reply joins: the caller must hold
+    /// `lock_thread` on it in `tx`. `None` starts a thread whose id is the comment's own. A repeated idempotency key
+    /// or external reference answers the id of the comment that key or reference already made, and false, and writes nothing.
+    /// A reply (`new.thread` is `Some`) locks its thread itself and is refused with `NotFound`, writing nothing, when
+    /// that thread does not exist or is on another target (kb/ADR-0034 R1).
     async fn insert_comment(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        story: Option<&Key>,
-        decision: Option<i64>,
-        author: &str,
-        body: &str,
-        external_ref: Option<&str>,
-        idempotency_key: Option<&str>,
-        at: DateTime<Utc>,
+        on: &crate::CommentTarget,
+        new: &crate::NewComment<'_>,
     ) -> Result<(i64, bool), RepoError>;
+    /// Locks a thread's first comment (`FOR UPDATE`) and answers what it is on; `None` when `thread` is no
+    /// thread's first comment. Replies to one thread therefore commit in id order (kb/ADR-0034 R1).
+    async fn lock_thread(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        thread: i64,
+    ) -> Result<Option<crate::CommentTarget>, RepoError>;
+    /// The comment an idempotency key already made, if any.
+    async fn comment_by_key(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        key: &str,
+    ) -> Result<Option<i64>, RepoError>;
+    /// What a comment is on, or `None` when there is no such comment.
+    async fn comment_target(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        id: i64,
+    ) -> Result<Option<crate::CommentTarget>, RepoError>;
     async fn list_comments_for_story(
         &self,
         story: &Key,
@@ -30,18 +47,6 @@ pub trait CommentRepo: Send + Sync {
         &self,
         id: i64,
     ) -> Result<Vec<reeve_protocol::CommentDto>, RepoError>;
-    /// A comment on an initiative, an epic or a story, by its key; a repeated idempotency key answers the first
-    /// comment's id and false.
-    async fn insert_item_comment(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        item: ItemType,
-        on: &Key,
-        author: &str,
-        body: &str,
-        idempotency_key: Option<&str>,
-        at: DateTime<Utc>,
-    ) -> Result<(i64, bool), RepoError>;
     async fn list_comments_for_item(
         &self,
         item: ItemType,

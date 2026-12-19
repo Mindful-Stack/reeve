@@ -201,6 +201,14 @@ async fn seed(h: &Harness) -> Seeded {
         json!({"body":"on the decision"}),
     )
     .await;
+    // An ask and a mention (kb/ADR-0034), written with SQL: the API that writes them comes in a later change.
+    for q in [
+        "INSERT INTO asks (comment_id) SELECT id FROM comments WHERE idempotency_key = 'c1'",
+        "INSERT INTO ask_recipients (comment_id, email) SELECT id, 'ada@example.com' FROM comments WHERE idempotency_key = 'c1'",
+        "INSERT INTO comment_mentions (comment_id, email) SELECT id, 'ada@example.com' FROM comments WHERE idempotency_key = 'c1'",
+    ] {
+        sqlx::query(q).execute(&h.state.pool).await.unwrap();
+    }
     // A goal linked to the epic in an opened sprint (opening also creates the next draft).
     let g = post(
         app,
