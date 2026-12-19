@@ -646,6 +646,9 @@ Migration 1016 gives every comment a thread (`thread_id`, backfilled from the co
 past this release restores the pre-release backup (see "Restore after an incident"), and every comment, reply and split
 written since that backup is lost. From this release a comment longer than 8 000 characters is refused (400), through
 the API and through the MCP `add_comment` alike.
+With the next release (GRA-1372) comments can also mention and ask people, and asks are answered and withdrawn; a
+rollback loses those as well. A `reeve` CLI at that release talking to a rolled-back server sends `--mention`, `--ask`,
+`--reply` and `--answers`, which the old server silently drops: the comment is stored as a plain top-level comment.
 
 Migration 1015 adds the `brief_templates` table. As for 1013, a rollback past this release restores the pre-release
 backup (see "Restore after an incident"), and every brief template created or changed since that backup is lost; a
