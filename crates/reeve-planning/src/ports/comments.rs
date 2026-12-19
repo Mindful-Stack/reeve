@@ -39,6 +39,7 @@ pub trait CommentRepo: Send + Sync {
         comment: i64,
         emails: &[String],
     ) -> Result<(), RepoError>;
+    /// Precondition: `recipients` is never empty; the caller only creates an ask that names someone.
     async fn insert_ask(
         &self,
         tx: &mut Transaction<'_, Postgres>,

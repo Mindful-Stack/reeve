@@ -85,7 +85,8 @@ impl Conversation {
     }
 }
 
-/// An ask as it stands, read under its row lock.
+/// An ask as it stands, read under its row lock. Emails must already be `reeve_protocol::normalise_email`d by
+/// the caller: `check_answer` compares them as bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AskFacts {
     pub thread_id: i64,
@@ -94,7 +95,7 @@ pub struct AskFacts {
     pub open: bool,
 }
 
-/// Who is answering, and how (kb/ADR-0034 R3).
+/// Who is answering, and how (kb/ADR-0034 R3). `email` must already be `reeve_protocol::normalise_email`d.
 #[derive(Debug, Clone)]
 pub struct Answerer {
     pub email: String,
@@ -302,15 +303,16 @@ mod tests {
     /// Catches: duplicates or over 20 people, which would inflate notifications later.
     #[test]
     fn people_are_unique_and_at_most_twenty() {
-        let many: Vec<String> = (0..21).map(|i| format!("p{i}@example.com")).collect();
-        assert!(
-            Conversation {
-                asks: many,
-                ..conv()
-            }
-            .check()
-            .is_err()
-        );
+        let people = |r: std::ops::Range<usize>| -> Vec<String> {
+            r.map(|i| format!("p{i}@example.com")).collect()
+        };
+        let split = |m: usize, a: usize| Conversation {
+            mentions: people(0..m),
+            asks: people(m..m + a),
+            ..conv()
+        };
+        assert!(split(10, 11).check().is_err(), "21 across both lists");
+        assert!(split(10, 10).check().is_ok(), "20 across both lists");
         let c = Conversation {
             mentions: vec!["a@example.com".into(), "a@example.com".into()],
             ..conv()
