@@ -3,7 +3,7 @@ mod common;
 use async_trait::async_trait;
 use chrono::{TimeZone, Utc};
 use reeve_planning::*;
-use reeve_protocol::{ItemType, Key, Kind, Via};
+use reeve_protocol::{DoneFilter, ItemType, Key, Kind, Via};
 use std::sync::{Arc, Mutex};
 
 struct MemSink(Mutex<Vec<ActivityRecord>>);
@@ -1066,4 +1066,138 @@ async fn an_answer_racing_a_withdrawal_loses_cleanly() {
         reeve_protocol::AskState::Withdrawn
     );
     assert_eq!(a.len(), 2, "the losing answer wrote no comment");
+}
+
+/// Catches: a comment, reply, mention, ask or answer that changes a story's version, readiness, delivery, rank or
+/// progress (kb/ADR-0034 R6). Every kind of comment write runs between two snapshots taken the same way.
+#[tokio::test]
+async fn conversation_writes_change_nothing_the_gate_reads() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool);
+    let (dan, eva) = (ctx("dan@example.com"), ctx("eva@example.com"));
+    let i = h
+        .create_initiative(&dan, "i", "I", "", "Now", None, None, None)
+        .await
+        .unwrap()
+        .key()
+        .clone();
+    let e = h
+        .create_epic(&dan, "e", "E", Some(i.clone()), "", None)
+        .await
+        .unwrap()
+        .key()
+        .clone();
+    let s = h
+        .create_story(
+            &dan,
+            "s",
+            "S",
+            Kind::Story,
+            Some(e.clone()),
+            "",
+            vec!["ok".into()],
+            vec![],
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .key()
+        .clone();
+    let snapshot = || async {
+        let board: Vec<_> = h
+            .list_stories(
+                &StoryFilter::default(),
+                None,
+                None,
+                false,
+                DoneFilter::All,
+                dan.now,
+            )
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| {
+                (
+                    r.story.key,
+                    r.readiness,
+                    r.story.rank,
+                    r.story.delivery,
+                    r.story.resolution,
+                    r.story.version,
+                )
+            })
+            .collect();
+        let initiatives: Vec<_> = h
+            .list_initiatives(dan.now)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|i| (i.key, i.progress, i.version))
+            .collect();
+        // The split below is written on the epic, so the epic's version is checked too.
+        let epics: Vec<_> = h
+            .epic_dtos(None, dan.now)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| (e.key, e.version))
+            .collect();
+        (board, initiatives, epics, h.readiness(&s).await.unwrap())
+    };
+    let before = snapshot().await;
+    let ask = ask_eva(&h, &dan, &s).await;
+    let root = h.comments_for_story(&s).await.unwrap()[0].id;
+    let mention = Conversation {
+        reply_to: Some(root),
+        mentions: vec!["bo@example.com".into()],
+        ..Default::default()
+    };
+    h.comment_on(&dan, &on_story(&s), "cc", None, &mention, &[])
+        .await
+        .unwrap();
+    let answer = Conversation {
+        reply_to: Some(root),
+        answers: Some(ask),
+        ..Default::default()
+    };
+    h.comment_on(&eva, &on_story(&s), "a", None, &answer, &[])
+        .await
+        .unwrap();
+    let split = Conversation {
+        split_from: Some(root),
+        ..Default::default()
+    };
+    h.comment_on(
+        &dan,
+        &CommentTarget::Item(ItemType::Epic, e.clone()),
+        "moved",
+        None,
+        &split,
+        &[],
+    )
+    .await
+    .unwrap();
+    let other = h
+        .create_story(
+            &dan,
+            "t",
+            "T",
+            Kind::Story,
+            Some(e.clone()),
+            "",
+            vec!["ok".into()],
+            vec![],
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .key()
+        .clone();
+    let ask2 = ask_eva(&h, &dan, &other).await;
+    h.withdraw_ask(&dan, ask2, false).await.unwrap();
+    let mut after = snapshot().await;
+    after.0.retain(|row| row.0 != other);
+    assert_eq!(before, after);
 }
