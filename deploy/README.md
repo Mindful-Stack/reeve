@@ -640,6 +640,12 @@ image that made the backup, then upgrade); only a restore rehearsal that exports
 with the 0.10.0 image sees the mark fields differ, so rehearse against the new image with a backup taken after the
 deploy.
 
+Migration 1016 gives every comment a thread (`thread_id`, backfilled from the comment's id), plus `split_from` and
+`local_agent_session`. It also adds the `asks`, `ask_recipients` and `comment_mentions` tables. As for 1013, a rollback
+past this release restores the pre-release backup (see "Restore after an incident"), and every comment, reply and split
+written since that backup is lost. From this release a comment longer than 8 000 characters is refused (400), through
+the API and through the MCP `add_comment` alike.
+
 Migration 1015 adds the `brief_templates` table. As for 1013, a rollback past this release restores the pre-release
 backup (see "Restore after an incident"), and every brief template created or changed since that backup is lost; a
 brief that was started from one is an item's text and is kept or lost with its item. From this release the `reeve`
