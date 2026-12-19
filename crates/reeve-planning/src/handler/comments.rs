@@ -1,5 +1,5 @@
 use super::*;
-use crate::{CommentTarget, NewComment};
+use crate::{CommentTarget, Conversation, NewComment, check_body};
 use reeve_protocol::{CommentDto, Key};
 
 impl Handlers {
@@ -16,8 +16,7 @@ impl Handlers {
             .map(|(id, _)| id)
     }
 
-    /// `comment_story`, claiming `attachments` for the story in the comment's transaction (kb/ADR-0022 R2); a
-    /// replayed comment claims nothing. Answers the comment's id and whether this call inserted it.
+    /// `comment_story` claiming `attachments` for the story (see `comment_on`).
     pub async fn comment_story_attaching(
         &self,
         c: &Ctx,
@@ -26,51 +25,15 @@ impl Handlers {
         idem: Option<&str>,
         attachments: &[Uuid],
     ) -> Result<(i64, bool), HandlerError> {
-        let attachments = attachment_ids(attachments)?;
-        if body.trim().is_empty() {
-            return Err(HandlerError::Validation("empty comment".into()));
-        }
-        self.ports.stories.get_story(story).await?;
-        let mut tx = self.pool.begin().await?;
-        let (id, inserted) = self
-            .ports
-            .comments
-            .insert_comment(
-                &mut tx,
-                &CommentTarget::Item(ItemType::Story, story.clone()),
-                &NewComment {
-                    author: &c.actor,
-                    body: body.trim(),
-                    at: c.now,
-                    thread: None,
-                    split_from: None,
-                    local_agent_session: None,
-                    external_ref: None,
-                    idempotency_key: idem,
-                },
-            )
-            .await?;
-        if !inserted {
-            // A replayed key returns the comment it created and logs nothing new.
-            tx.rollback().await?;
-            return Ok((id, false));
-        }
-        self.claim_attachments(&mut tx, c, &attachments, ItemType::Story, story)
-            .await?;
-        self.activity
-            .record(
-                &mut tx,
-                self.rec(
-                    c,
-                    "story",
-                    &story.to_string(),
-                    "commented",
-                    serde_json::json!({"comment_id": id}),
-                ),
-            )
-            .await?;
-        tx.commit().await?;
-        Ok((id, true))
+        self.comment_on(
+            c,
+            &CommentTarget::Item(ItemType::Story, story.clone()),
+            body,
+            idem,
+            &Conversation::default(),
+            attachments,
+        )
+        .await
     }
 
     pub async fn comment_decision(
@@ -85,8 +48,7 @@ impl Handlers {
             .map(|(id, _)| id)
     }
 
-    /// `comment_decision`, refusing any attachment: a required decision holds no images (kb/ADR-0004). Answers the
-    /// comment's id and whether this call inserted it.
+    /// `comment_decision`, refusing any attachment: a required decision holds no images (kb/ADR-0004).
     pub async fn comment_decision_attaching(
         &self,
         c: &Ctx,
@@ -95,53 +57,15 @@ impl Handlers {
         idem: Option<&str>,
         attachments: &[Uuid],
     ) -> Result<(i64, bool), HandlerError> {
-        if !attachments.is_empty() {
-            return Err(HandlerError::Validation(
-                "images can't be attached to decisions".into(),
-            ));
-        }
-        if body.trim().is_empty() {
-            return Err(HandlerError::Validation("empty comment".into()));
-        }
-        self.ports.decisions.get_decision(decision).await?;
-        let mut tx = self.pool.begin().await?;
-        let (id, inserted) = self
-            .ports
-            .comments
-            .insert_comment(
-                &mut tx,
-                &CommentTarget::Decision(decision),
-                &NewComment {
-                    author: &c.actor,
-                    body: body.trim(),
-                    at: c.now,
-                    thread: None,
-                    split_from: None,
-                    local_agent_session: None,
-                    external_ref: None,
-                    idempotency_key: idem,
-                },
-            )
-            .await?;
-        if !inserted {
-            // A replayed key returns the comment it created and logs nothing new.
-            tx.rollback().await?;
-            return Ok((id, false));
-        }
-        self.activity
-            .record(
-                &mut tx,
-                self.rec(
-                    c,
-                    "decision",
-                    &decision.to_string(),
-                    "commented",
-                    serde_json::json!({"comment_id": id}),
-                ),
-            )
-            .await?;
-        tx.commit().await?;
-        Ok((id, true))
+        self.comment_on(
+            c,
+            &CommentTarget::Decision(decision),
+            body,
+            idem,
+            &Conversation::default(),
+            attachments,
+        )
+        .await
     }
 
     /// A comment on any item by its key: a story's goes through `comment_story`, an initiative's or an epic's
@@ -159,8 +83,7 @@ impl Handlers {
             .map(|(id, _)| id)
     }
 
-    /// `comment_item`, claiming `attachments` for the item in the comment's transaction (kb/ADR-0022 R2). Answers
-    /// the comment's id and whether this call inserted it.
+    /// `comment_item` claiming `attachments` for the item (see `comment_on`).
     pub async fn comment_item_attaching(
         &self,
         c: &Ctx,
@@ -170,39 +93,102 @@ impl Handlers {
         idem: Option<&str>,
         attachments: &[Uuid],
     ) -> Result<(i64, bool), HandlerError> {
-        let attachments = attachment_ids(attachments)?;
-        let entity = match item {
-            ItemType::Story => {
-                return self
-                    .comment_story_attaching(c, on, body, idem, &attachments)
-                    .await;
+        self.comment_on(
+            c,
+            &CommentTarget::Item(item, on.clone()),
+            body,
+            idem,
+            &Conversation::default(),
+            attachments,
+        )
+        .await
+    }
+
+    /// The one way a comment is written (kb/ADR-0034). Validates, locks the thread a reply joins before inserting
+    /// (R1), inserts, then claims attachments and records the activity entry last, all in one transaction.
+    /// Answers the comment's id and whether this call inserted it; a replayed key writes nothing.
+    pub async fn comment_on(
+        &self,
+        c: &Ctx,
+        on: &CommentTarget,
+        body: &str,
+        idem: Option<&str>,
+        conv: &Conversation,
+        attachments: &[Uuid],
+    ) -> Result<(i64, bool), HandlerError> {
+        check_body(body).map_err(HandlerError::Validation)?;
+        conv.check().map_err(HandlerError::Validation)?;
+        let (entity, key) = match on {
+            CommentTarget::Item(ItemType::Story, k) => {
+                self.ports.stories.get_story(k).await?;
+                ("story", k.to_string())
             }
-            ItemType::Initiative => {
-                self.ports.initiatives.get_initiative(on).await?;
-                "initiative"
+            CommentTarget::Item(ItemType::Epic, k) => {
+                self.ports.epics.get_epic(k).await?;
+                ("epic", k.to_string())
             }
-            ItemType::Epic => {
-                self.ports.epics.get_epic(on).await?;
-                "epic"
+            CommentTarget::Item(ItemType::Initiative, k) => {
+                self.ports.initiatives.get_initiative(k).await?;
+                ("initiative", k.to_string())
+            }
+            CommentTarget::Decision(id) => {
+                if !attachments.is_empty() {
+                    return Err(HandlerError::Validation(
+                        "images can't be attached to decisions".into(),
+                    ));
+                }
+                self.ports.decisions.get_decision(*id).await?;
+                ("decision", id.to_string())
             }
         };
-        if body.trim().is_empty() {
-            return Err(HandlerError::Validation("empty comment".into()));
-        }
+        let attachments = attachment_ids(attachments)?;
         let mut tx = self.pool.begin().await?;
+        // A replay is answered before any check that its own first write could now fail (an answer finds its ask
+        // closed by itself): kb/ADR-0005 R3, a retried create returns what it made.
+        if let Some(k) = idem
+            && let Some(id) = self.ports.comments.comment_by_key(&mut tx, k).await?
+        {
+            tx.rollback().await?;
+            return Ok((id, false));
+        }
+        if let Some(thread) = conv.reply_to {
+            match self.ports.comments.lock_thread(&mut tx, thread).await? {
+                None => {
+                    return Err(HandlerError::Validation(format!(
+                        "{thread} is not a thread"
+                    )));
+                }
+                Some(t) if &t != on => {
+                    return Err(HandlerError::Validation(
+                        "a reply must be on the same item as its thread".into(),
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        if let Some(from) = conv.split_from
+            && self
+                .ports
+                .comments
+                .comment_target(&mut tx, from)
+                .await?
+                .is_none()
+        {
+            return Err(HandlerError::NotFound);
+        }
         let (id, inserted) = self
             .ports
             .comments
             .insert_comment(
                 &mut tx,
-                &CommentTarget::Item(item, on.clone()),
+                on,
                 &NewComment {
                     author: &c.actor,
                     body: body.trim(),
                     at: c.now,
-                    thread: None,
-                    split_from: None,
-                    local_agent_session: None,
+                    thread: conv.reply_to,
+                    split_from: conv.split_from,
+                    local_agent_session: conv.local_agent_session.as_deref().map(str::trim),
                     external_ref: None,
                     idempotency_key: idem,
                 },
@@ -212,17 +198,20 @@ impl Handlers {
             tx.rollback().await?;
             return Ok((id, false));
         }
-        self.claim_attachments(&mut tx, c, &attachments, item, on)
-            .await?;
+        if let CommentTarget::Item(item, k) = on {
+            self.claim_attachments(&mut tx, c, &attachments, *item, k)
+                .await?;
+        }
+        let thread = conv.reply_to.unwrap_or(id);
         self.activity
             .record(
                 &mut tx,
                 self.rec(
                     c,
                     entity,
-                    &on.to_string(),
+                    &key,
                     "commented",
-                    serde_json::json!({"comment_id": id}),
+                    serde_json::json!({"comment_id": id, "thread_id": thread}),
                 ),
             )
             .await?;

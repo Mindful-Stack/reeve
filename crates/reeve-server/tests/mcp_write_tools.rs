@@ -1105,7 +1105,7 @@ async fn add_comment_comments_on_a_story_an_epic_and_a_decision_and_answers_a_re
 }
 
 #[tokio::test]
-async fn add_comment_needs_exactly_one_target_and_a_body_and_a_long_comment_gets_a_small_receipt() {
+async fn add_comment_needs_exactly_one_target_and_a_body_within_the_cap() {
     let f = flow().await;
     let h = &f.h;
     let dan = token(&f, &h.admin_token, "write").await;
@@ -1146,20 +1146,11 @@ async fn add_comment_needs_exactly_one_target_and_a_body_and_a_long_comment_gets
     );
     assert_eq!(rows(h, "comments").await, count, "nothing was written");
 
-    // 100 000 characters of two bytes: written whole, answered with a receipt.
-    let receipt = answer(
-        h,
-        &dan,
-        "add_comment",
-        json!({"idempotency_key": "n7", "item": story_key, "body": "å".repeat(100_000)}),
-    )
-    .await;
-    assert!(receipt.to_string().len() < 200, "{receipt}");
-    let stored = thread(h, &format!("/api/v1/items/{story_key}/comments")).await;
-    assert_eq!(
-        stored[0]["body"].as_str().map(|body| body.chars().count()),
-        Some(100_000)
-    );
+    // Past the 8 000-character cap (of two-byte characters): refused, and nothing is written.
+    let long =
+        said(json!({"idempotency_key": "n7", "item": story_key, "body": "å".repeat(8_001)})).await;
+    assert!(long.contains("8000 characters"), "{long}");
+    assert_eq!(rows(h, "comments").await, count, "nothing was written");
 }
 
 /// How many activity entries have `action`, in the whole log.

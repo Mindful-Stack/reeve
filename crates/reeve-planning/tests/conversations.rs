@@ -51,9 +51,12 @@ fn ctx(actor: &str) -> Ctx {
 }
 
 async fn story(h: &Handlers, c: &Ctx) -> Key {
+    // A fresh idempotency key each call, so two stories in one test are two stories.
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let idem = format!("s{}", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     h.create_story(
         c,
-        "s",
+        &idem,
         "S",
         Kind::Chore,
         None,
@@ -373,4 +376,147 @@ async fn a_reply_to_a_thread_on_another_target_is_refused_and_writes_nothing() {
         .await
         .unwrap();
     assert_eq!(n, 1);
+}
+
+fn on_story(k: &Key) -> CommentTarget {
+    CommentTarget::Item(ItemType::Story, k.clone())
+}
+
+/// Catches: a reply accepted on another item than its thread's, or onto a reply.
+#[tokio::test]
+async fn a_reply_joins_a_thread_on_its_own_target_only() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool);
+    let dan = ctx("dan@example.com");
+    let (a, b) = (story(&h, &dan).await, story(&h, &dan).await);
+    let (root, _) = h
+        .comment_on(
+            &dan,
+            &on_story(&a),
+            "purpose",
+            None,
+            &Conversation::default(),
+            &[],
+        )
+        .await
+        .unwrap();
+    let reply = Conversation {
+        reply_to: Some(root),
+        ..Default::default()
+    };
+    let (r, _) = h
+        .comment_on(&dan, &on_story(&a), "yes", None, &reply, &[])
+        .await
+        .unwrap();
+    assert!(matches!(
+        h.comment_on(&dan, &on_story(&b), "elsewhere", None, &reply, &[]).await,
+        Err(HandlerError::Validation(m)) if m.contains("same item")
+    ));
+    let onto_reply = Conversation {
+        reply_to: Some(r),
+        ..Default::default()
+    };
+    assert!(matches!(
+        h.comment_on(&dan, &on_story(&a), "nested", None, &onto_reply, &[]).await,
+        Err(HandlerError::Validation(m)) if m.contains("not a thread")
+    ));
+}
+
+/// Catches: a split that names a comment that does not exist, or a split stored without its link.
+#[tokio::test]
+async fn a_split_names_an_existing_comment_on_any_item() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool.clone());
+    let dan = ctx("dan@example.com");
+    let (a, b) = (story(&h, &dan).await, story(&h, &dan).await);
+    let (root, _) = h
+        .comment_on(
+            &dan,
+            &on_story(&a),
+            "schema",
+            None,
+            &Conversation::default(),
+            &[],
+        )
+        .await
+        .unwrap();
+    let split = Conversation {
+        split_from: Some(root),
+        ..Default::default()
+    };
+    let (s, _) = h
+        .comment_on(&dan, &on_story(&b), "deploy order", None, &split, &[])
+        .await
+        .unwrap();
+    // The DTO carries split_from only after Task 5, so read the column.
+    let stored: Option<i64> = sqlx::query_scalar("SELECT split_from FROM comments WHERE id = $1")
+        .bind(s)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, Some(root));
+    let gone = Conversation {
+        split_from: Some(999_999),
+        ..Default::default()
+    };
+    assert!(matches!(
+        h.comment_on(&dan, &on_story(&b), "x", None, &gone, &[])
+            .await,
+        Err(HandlerError::NotFound)
+    ));
+}
+
+/// Catches: an over-long body that is stored, or a replay that writes a second activity entry.
+#[tokio::test]
+async fn comment_on_refuses_a_long_body_and_replays_by_key() {
+    let (_db, pool) = common::pg().await;
+    let (h, sink) = mk(pool);
+    let dan = ctx("dan@example.com");
+    let a = story(&h, &dan).await;
+    let long = "x".repeat(8_001);
+    assert!(matches!(
+        h.comment_on(
+            &dan,
+            &on_story(&a),
+            &long,
+            None,
+            &Conversation::default(),
+            &[]
+        )
+        .await,
+        Err(HandlerError::Validation(_))
+    ));
+    let (one, made) = h
+        .comment_on(
+            &dan,
+            &on_story(&a),
+            "hi",
+            Some("k1"),
+            &Conversation::default(),
+            &[],
+        )
+        .await
+        .unwrap();
+    let (two, again) = h
+        .comment_on(
+            &dan,
+            &on_story(&a),
+            "hi",
+            Some("k1"),
+            &Conversation::default(),
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(made && !again);
+    assert_eq!(one, two);
+    assert_eq!(
+        sink.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.action == "commented")
+            .count(),
+        1
+    );
 }
