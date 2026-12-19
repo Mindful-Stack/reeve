@@ -84,15 +84,31 @@ pub(crate) fn conversation(
     })
 }
 
-/// Removes every local agent session the caller did not write (kb/ADR-0034 R5). Run on every comment list a
-/// route answers.
-pub(crate) fn redact_sessions(caller: &str, cs: &mut [reeve_protocol::CommentDto]) {
-    let me = reeve_protocol::normalise_email(caller);
+/// Removes every local agent session the caller did not write (kb/ADR-0034 R5).
+pub(crate) fn redact_sessions(who: &Acting<'_>, cs: &mut [reeve_protocol::CommentDto]) {
+    let me = reeve_protocol::normalise_email(&who.ctx.actor);
     for c in cs {
         if reeve_protocol::normalise_email(&c.author) != me {
             c.local_agent_session = None;
         }
     }
+}
+
+/// The comments on `on`, oldest first, with every session the caller did not write removed. The one reader the
+/// comment routes use, for their lists and for what an add answers.
+pub(crate) async fn list_comments(
+    state: &AppState,
+    who: &Acting<'_>,
+    on: &reeve_planning::CommentTarget,
+) -> Result<Vec<reeve_protocol::CommentDto>, AppError> {
+    use reeve_planning::CommentTarget;
+    let mut cs = match on {
+        CommentTarget::Item(ItemType::Story, key) => state.handlers.comments_for_story(key).await?,
+        CommentTarget::Item(item, key) => state.handlers.comments_for_item(*item, key).await?,
+        CommentTarget::Decision(id) => state.handlers.comments_for_decision(*id).await?,
+    };
+    redact_sessions(who, &mut cs);
+    Ok(cs)
 }
 
 /// `POST /api/v1/stories/{key}/comments`: the story route, through the same handler as the others.

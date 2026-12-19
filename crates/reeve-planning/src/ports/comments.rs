@@ -3,8 +3,9 @@ use super::*;
 /// The comment rows.
 #[async_trait]
 pub trait CommentRepo: Send + Sync {
-    /// Inserts one comment on `on`. `new.thread` names the thread a reply joins. `None` starts a thread whose id is the comment's own. A repeated idempotency key
-    /// or external reference answers the id of the comment that key or reference already made, and false, and writes nothing.
+    /// Inserts one comment on `on`. `new.thread` names the thread a reply joins. `None` starts a thread whose id
+    /// is the comment's own. A repeated idempotency key or external reference answers the id of the comment that
+    /// key or reference already made, and false, and writes nothing.
     /// A reply (`new.thread` is `Some`) locks its thread itself and is refused with `NotFound`, writing nothing, when
     /// that thread does not exist or is on another target (kb/ADR-0034 R1).
     async fn insert_comment(

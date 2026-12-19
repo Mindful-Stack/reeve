@@ -103,8 +103,9 @@ impl Handlers {
         .await
     }
 
-    /// The one way a person or agent writes a comment (imports use `import_comment`) (kb/ADR-0034). Validates, locks the thread a reply joins before inserting
-    /// (R1), inserts, then claims attachments and records the activity entry last, all in one transaction.
+    /// The one way a person or agent writes a comment (imports use `import_comment`; kb/ADR-0034). Validates,
+    /// locks the thread a reply joins before inserting (R1), inserts, then claims attachments and records the
+    /// activity entry last, all in one transaction.
     /// Answers the comment's id and whether this call inserted it; a replayed key writes nothing.
     pub async fn comment_on(
         &self,

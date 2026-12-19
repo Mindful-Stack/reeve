@@ -16,9 +16,10 @@ async fn item_list(
     ApiPath(key): ApiPath<String>,
 ) -> Result<Json<Response<Vec<CommentDto>>>, AppError> {
     let (t, key) = s.handlers.resolve_any(&key).await?;
-    let mut cs = s.handlers.comments_for_item(t, &key).await?;
-    crate::actions::redact_sessions(&c.0.email, &mut cs);
-    Ok(ok(cs))
+    let on = reeve_planning::CommentTarget::Item(t, key);
+    Ok(ok(
+        crate::actions::list_comments(&s, &c.acting(), &on).await?
+    ))
 }
 #[utoipa::path(post, path = "/items/{key}/comments", params(("key" = String, Path)), request_body = AddComment, responses((status = 200, body = Response<Vec<CommentDto>>)))]
 async fn item_add(
@@ -28,9 +29,10 @@ async fn item_add(
     ApiJson(b): ApiJson<AddComment>,
 ) -> Result<Json<Response<Vec<CommentDto>>>, AppError> {
     let ((t, key), _) = crate::actions::add_item_comment(&s, &c.acting(), &key, b).await?;
-    let mut cs = s.handlers.comments_for_item(t, &key).await?;
-    crate::actions::redact_sessions(&c.0.email, &mut cs);
-    Ok(ok(cs))
+    let on = reeve_planning::CommentTarget::Item(t, key);
+    Ok(ok(
+        crate::actions::list_comments(&s, &c.acting(), &on).await?
+    ))
 }
 #[utoipa::path(get, path = "/stories/{key}/comments", params(("key" = String, Path)), responses((status = 200, body = Response<Vec<CommentDto>>)))]
 async fn story_list(
@@ -39,9 +41,10 @@ async fn story_list(
     ApiPath(key): ApiPath<String>,
 ) -> Result<Json<Response<Vec<CommentDto>>>, AppError> {
     let key = s.handlers.resolve_ref(&key, ItemType::Story).await?;
-    let mut cs = s.handlers.comments_for_story(&key).await?;
-    crate::actions::redact_sessions(&c.0.email, &mut cs);
-    Ok(ok(cs))
+    let on = reeve_planning::CommentTarget::Item(ItemType::Story, key);
+    Ok(ok(
+        crate::actions::list_comments(&s, &c.acting(), &on).await?
+    ))
 }
 #[utoipa::path(post, path = "/stories/{key}/comments", params(("key" = String, Path)), request_body = AddComment, responses((status = 200, body = Response<Vec<CommentDto>>)))]
 async fn story_add(
@@ -51,9 +54,10 @@ async fn story_add(
     ApiJson(b): ApiJson<AddComment>,
 ) -> Result<Json<Response<Vec<CommentDto>>>, AppError> {
     let key = crate::actions::add_story_comment(&s, &c.acting(), &key, b).await?;
-    let mut cs = s.handlers.comments_for_story(&key).await?;
-    crate::actions::redact_sessions(&c.0.email, &mut cs);
-    Ok(ok(cs))
+    let on = reeve_planning::CommentTarget::Item(ItemType::Story, key);
+    Ok(ok(
+        crate::actions::list_comments(&s, &c.acting(), &on).await?
+    ))
 }
 #[utoipa::path(get, path = "/decisions/{id}/comments", params(("id" = i64, Path)), responses((status = 200, body = Response<Vec<CommentDto>>)))]
 async fn decision_list(
@@ -61,9 +65,10 @@ async fn decision_list(
     c: Caller,
     ApiPath(id): ApiPath<i64>,
 ) -> Result<Json<Response<Vec<CommentDto>>>, AppError> {
-    let mut cs = s.handlers.comments_for_decision(id).await?;
-    crate::actions::redact_sessions(&c.0.email, &mut cs);
-    Ok(ok(cs))
+    let on = reeve_planning::CommentTarget::Decision(id);
+    Ok(ok(
+        crate::actions::list_comments(&s, &c.acting(), &on).await?
+    ))
 }
 #[utoipa::path(post, path = "/decisions/{id}/comments", params(("id" = i64, Path)), request_body = AddComment, responses((status = 200, body = Response<Vec<CommentDto>>)))]
 async fn decision_add(
@@ -73,9 +78,10 @@ async fn decision_add(
     ApiJson(b): ApiJson<AddComment>,
 ) -> Result<Json<Response<Vec<CommentDto>>>, AppError> {
     crate::actions::add_decision_comment(&s, &c.acting(), id, b).await?;
-    let mut cs = s.handlers.comments_for_decision(id).await?;
-    crate::actions::redact_sessions(&c.0.email, &mut cs);
-    Ok(ok(cs))
+    let on = reeve_planning::CommentTarget::Decision(id);
+    Ok(ok(
+        crate::actions::list_comments(&s, &c.acting(), &on).await?
+    ))
 }
 
 pub fn router() -> OpenApiRouter<AppState> {

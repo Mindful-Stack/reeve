@@ -160,7 +160,7 @@ pub(crate) async fn story_context(
     for d in &mut context.required_decisions {
         super::browse(state, d);
     }
-    super::comments::redact_sessions(&who.ctx.actor, &mut context.comments);
+    super::comments::redact_sessions(who, &mut context.comments);
     Ok(context)
 }
 
