@@ -352,6 +352,44 @@ pub struct CommentDto {
     /// The session itself: sent only to the comment's author, `None` for everyone else.
     #[serde(default)]
     pub local_agent_session: Option<String>,
+    /// The people the comment mentions (normalised emails).
+    #[serde(default)]
+    pub mentions: Vec<String>,
+    /// Set when the comment is an ask (kb/ADR-0034 R3).
+    #[serde(default)]
+    pub ask: Option<AskDto>,
+    /// The ask this comment answered.
+    #[serde(default)]
+    pub answers: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AskState {
+    Open,
+    Answered,
+    Withdrawn,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct AskDto {
+    pub asked: Vec<String>,
+    pub state: AskState,
+    pub answered_by: Option<i64>,
+}
+
+/// One open ask that waits on a person.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct WaitingDto {
+    pub ask: i64,
+    pub thread_id: i64,
+    pub on_item: Option<Key>,
+    pub on_decision: Option<i64>,
+    pub asked_by: String,
+    pub at: DateTime<Utc>,
+    /// The ask's first 200 characters.
+    pub excerpt: String,
+    pub waiting_on: Vec<String>,
 }
 
 /// One item `GET /search` found: its level (and a story's kind) and which of its fields matched: `key` (the

@@ -67,6 +67,8 @@ pub trait CommentRepo: Send + Sync {
         by: &str,
         at: DateTime<Utc>,
     ) -> Result<(), RepoError>;
+    /// Open asks that wait on `email` (already normalised), oldest first.
+    async fn waiting_on(&self, email: &str) -> Result<Vec<reeve_protocol::WaitingDto>, RepoError>;
     async fn list_comments_for_story(
         &self,
         story: &Key,

@@ -1599,6 +1599,14 @@ export interface components {
             approval: string;
             scope: components["schemas"]["Scope"];
         };
+        AskDto: {
+            /** Format: int64 */
+            answered_by?: number | null;
+            asked: string[];
+            state: components["schemas"]["AskState"];
+        };
+        /** @enum {string} */
+        AskState: "open" | "answered" | "withdrawn";
         AttachmentDto: {
             /** Format: int64 */
             byte_size: number;
@@ -1713,6 +1721,12 @@ export interface components {
         CommentDto: {
             /** @description Whether the comment declared a local agent session (kb/ADR-0034 R5). */
             agent?: boolean;
+            /**
+             * Format: int64
+             * @description The ask this comment answered.
+             */
+            answers?: number | null;
+            ask?: null | components["schemas"]["AskDto"];
             /** Format: date-time */
             at: string;
             author: string;
@@ -1722,6 +1736,8 @@ export interface components {
             id: number;
             /** @description The session itself: sent only to the comment's author, `None` for everyone else. */
             local_agent_session?: string | null;
+            /** @description The people the comment mentions (normalised emails). */
+            mentions?: string[];
             /** Format: int64 */
             on_decision?: number | null;
             on_epic?: null | components["schemas"]["Key"];
@@ -4316,6 +4332,12 @@ export interface components {
             value: {
                 /** @description Whether the comment declared a local agent session (kb/ADR-0034 R5). */
                 agent?: boolean;
+                /**
+                 * Format: int64
+                 * @description The ask this comment answered.
+                 */
+                answers?: number | null;
+                ask?: null | components["schemas"]["AskDto"];
                 /** Format: date-time */
                 at: string;
                 author: string;
@@ -4325,6 +4347,8 @@ export interface components {
                 id: number;
                 /** @description The session itself: sent only to the comment's author, `None` for everyone else. */
                 local_agent_session?: string | null;
+                /** @description The people the comment mentions (normalised emails). */
+                mentions?: string[];
                 /** Format: int64 */
                 on_decision?: number | null;
                 on_epic?: null | components["schemas"]["Key"];

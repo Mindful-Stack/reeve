@@ -918,12 +918,37 @@ pub fn thread(cs: &[CommentDto]) -> String {
                 if let Some(from) = c.split_from {
                     out.push(format!("  (split from #{from})"));
                 }
+                out.extend(conversation_lines(c, "      "));
             } else {
                 out.push(format!("{REPLY_PREFIX}{}", comment_continued(c, "      ")));
+                out.extend(conversation_lines(c, "      "));
             }
         }
     }
     out.join("\n")
+}
+
+/// What a comment mentions, asks and answers, one line each at `indent`. Each starts with a word, never a time, so
+/// none can pass for a comment header (`looks_like_a_comment_header`).
+fn conversation_lines(c: &CommentDto, indent: &str) -> Vec<String> {
+    let people = |ps: &[String]| ps.iter().map(|m| line(m)).collect::<Vec<_>>().join(", ");
+    let mut out = vec![];
+    if !c.mentions.is_empty() {
+        out.push(format!("{indent}mentions: {}", people(&c.mentions)));
+    }
+    if let Some(a) = &c.ask {
+        let state = match (a.state, a.answered_by) {
+            (AskState::Open, _) => "open".to_string(),
+            (AskState::Answered, Some(id)) => format!("answered in #{id}"),
+            (AskState::Answered, None) => "answered".to_string(),
+            (AskState::Withdrawn, _) => "withdrawn".to_string(),
+        };
+        out.push(format!("{indent}ask: {} ({state})", people(&a.asked)));
+    }
+    if let Some(id) = c.answers {
+        out.push(format!("{indent}answers #{id}"));
+    }
+    out
 }
 
 /// Long text laid out under a header that ends where the text starts: its first line as it is, every further line
@@ -2487,7 +2512,41 @@ mod tests {
             split_from: Some(7),
             agent: true,
             local_agent_session: Some("sess-1".into()),
+            mentions: vec!["bo@example.com".into()],
+            ask: Some(AskDto {
+                asked: vec!["eva@example.com".into()],
+                state: AskState::Answered,
+                answered_by: Some(9),
+            }),
+            answers: Some(5),
         }
+    }
+
+    /// Catches: an ask's people or state not shown, or an open ask shown as answered.
+    #[test]
+    fn an_ask_shows_whom_it_waits_on_and_its_state() {
+        let c = CommentDto {
+            ask: Some(AskDto {
+                asked: vec!["eva@example.com".into()],
+                state: AskState::Open,
+                answered_by: None,
+            }),
+            mentions: vec!["bo@example.com".into()],
+            answers: None,
+            ..full_comment()
+        };
+        let out = thread(&[c]);
+        assert!(out.contains("      ask: eva@example.com (open)"), "{out}");
+        assert!(out.contains("      mentions: bo@example.com"), "{out}");
+        let answered = CommentDto {
+            ask: Some(AskDto {
+                asked: vec!["eva@example.com".into()],
+                state: AskState::Answered,
+                answered_by: Some(9),
+            }),
+            ..full_comment()
+        };
+        assert!(thread(&[answered]).contains("(answered in #9)"));
     }
 
     /// A comment's author is one-line; its body is long text and is the guard's, with its lines kept.
@@ -2680,7 +2739,17 @@ mod tests {
         ];
         let paths = comment_paths().under("/*");
         let shown = assert_one_line(&cs, &paths, |cs| thread(cs));
-        assert_eq!(shown, ["/0/author", "/1/author"]);
+        assert_eq!(
+            shown,
+            [
+                "/0/ask/asked/0",
+                "/0/author",
+                "/0/mentions/0",
+                "/1/ask/asked/0",
+                "/1/author",
+                "/1/mentions/0"
+            ]
+        );
         assert!(!thread(&cs).contains("sess-1"), "{}", thread(&cs));
         assert!(!thread(&cs).contains("local_agent_session"));
     }

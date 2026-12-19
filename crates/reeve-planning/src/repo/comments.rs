@@ -193,6 +193,39 @@ impl CommentRepo for PgPlanningRepo {
         }
     }
 
+    async fn waiting_on(&self, email: &str) -> Result<Vec<reeve_protocol::WaitingDto>, RepoError> {
+        use sqlx::Row;
+        let rows = sqlx::query(
+            "SELECT c.id, c.thread_id, c.story_key, c.epic_key, c.initiative_key, c.decision_id, c.author, c.at, \
+               left(c.body, 200) AS excerpt, \
+               ARRAY(SELECT email FROM ask_recipients r2 WHERE r2.comment_id = c.id ORDER BY email) AS waiting_on \
+             FROM ask_recipients r JOIN asks a ON a.comment_id = r.comment_id JOIN comments c ON c.id = a.comment_id \
+             WHERE r.email = $1 AND a.answered_by IS NULL AND a.withdrawn_at IS NULL ORDER BY c.at, c.id",
+        )
+        .bind(email)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .iter()
+            .map(|r| {
+                let item = ["story_key", "epic_key", "initiative_key"]
+                    .iter()
+                    .find_map(|c| r.get::<Option<String>, _>(*c))
+                    .map(|s| super::key(&s));
+                reeve_protocol::WaitingDto {
+                    ask: r.get("id"),
+                    thread_id: r.get("thread_id"),
+                    on_item: item,
+                    on_decision: r.get("decision_id"),
+                    asked_by: r.get("author"),
+                    at: r.get("at"),
+                    excerpt: r.get("excerpt"),
+                    waiting_on: r.get("waiting_on"),
+                }
+            })
+            .collect())
+    }
+
     async fn list_comments_for_story(
         &self,
         story: &Key,

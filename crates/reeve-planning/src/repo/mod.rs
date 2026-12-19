@@ -329,7 +329,16 @@ const INITIATIVE_COLS: &str = "key, title, brief, horizon, target_month, owner, 
 const EPIC_COLS: &str =
     "key, title, initiative_key, brief, discovery_at, discovery_by, external_ref, version";
 const STORY_COLS: &str = "key, title, kind, epic_key, description, criteria, owner, labels, rank, delivery, resolution, external_ref, version";
-const COMMENT_COLS: &str = "id, story_key, decision_id, initiative_key, epic_key, author, body, at, external_ref, thread_id, split_from, local_agent_session";
+/// One select for every reader that maps rows with `comment_from` (a thread read and the export): the comment, its
+/// mentions, and its ask or answer. Callers add `WHERE` and `ORDER BY`.
+const COMMENT_SELECT: &str = "SELECT comments.id, comments.story_key, comments.decision_id, comments.initiative_key, \
+    comments.epic_key, comments.author, comments.body, comments.at, comments.external_ref, comments.thread_id, \
+    comments.split_from, comments.local_agent_session, \
+    ARRAY(SELECT email FROM comment_mentions m WHERE m.comment_id = comments.id ORDER BY email) AS mentions, \
+    ARRAY(SELECT email FROM ask_recipients r WHERE r.comment_id = comments.id ORDER BY email) AS asked, \
+    a.comment_id IS NOT NULL AS is_ask, a.answered_by, a.withdrawn_at, \
+    (SELECT x.comment_id FROM asks x WHERE x.answered_by = comments.id) AS answers \
+    FROM comments LEFT JOIN asks a ON a.comment_id = comments.id";
 /// Shorter keys first, then by text: under one prefix this is numeric order (`TST-9` before `TST-10`). Keys under
 /// different prefixes (after a `key_prefix` change) interleave by length; the order is still deterministic.
 const BY_KEY_NUMBER: &str = "length(key), key";
@@ -454,7 +463,7 @@ async fn comments<'e, E: sqlx::PgExecutor<'e>>(
     arg: String,
 ) -> Result<Vec<reeve_protocol::CommentDto>, RepoError> {
     let rows = sqlx::query(&format!(
-        "SELECT {COMMENT_COLS} FROM comments WHERE {where_clause} ORDER BY at, id"
+        "{COMMENT_SELECT} WHERE {where_clause} ORDER BY comments.at, comments.id"
     ))
     .bind(arg)
     .fetch_all(e)
@@ -480,5 +489,19 @@ fn comment_from(r: &sqlx::postgres::PgRow) -> reeve_protocol::CommentDto {
         split_from: r.get("split_from"),
         agent: r.get::<Option<String>, _>("local_agent_session").is_some(),
         local_agent_session: r.get("local_agent_session"),
+        mentions: r.get("mentions"),
+        ask: r.get::<bool, _>("is_ask").then(|| reeve_protocol::AskDto {
+            asked: r.get("asked"),
+            answered_by: r.get("answered_by"),
+            state: match (
+                r.get::<Option<i64>, _>("answered_by"),
+                r.get::<Option<DateTime<Utc>>, _>("withdrawn_at"),
+            ) {
+                (Some(_), _) => reeve_protocol::AskState::Answered,
+                (None, Some(_)) => reeve_protocol::AskState::Withdrawn,
+                (None, None) => reeve_protocol::AskState::Open,
+            },
+        }),
+        answers: r.get("answers"),
     }
 }

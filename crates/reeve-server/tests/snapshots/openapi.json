@@ -340,6 +340,39 @@
         ],
         "type": "object"
       },
+      "AskDto": {
+        "properties": {
+          "answered_by": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "asked": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "state": {
+            "$ref": "#/components/schemas/AskState"
+          }
+        },
+        "required": [
+          "asked",
+          "state"
+        ],
+        "type": "object"
+      },
+      "AskState": {
+        "enum": [
+          "open",
+          "answered",
+          "withdrawn"
+        ],
+        "type": "string"
+      },
       "AttachmentDto": {
         "properties": {
           "byte_size": {
@@ -732,6 +765,25 @@
             "description": "Whether the comment declared a local agent session (kb/ADR-0034 R5).",
             "type": "boolean"
           },
+          "answers": {
+            "description": "The ask this comment answered.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ask": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AskDto",
+                "description": "Set when the comment is an ask (kb/ADR-0034 R3)."
+              }
+            ]
+          },
           "at": {
             "format": "date-time",
             "type": "string"
@@ -758,6 +810,13 @@
               "string",
               "null"
             ]
+          },
+          "mentions": {
+            "description": "The people the comment mentions (normalised emails).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "on_decision": {
             "format": "int64",
@@ -8780,6 +8839,25 @@
                       "description": "Whether the comment declared a local agent session (kb/ADR-0034 R5).",
                       "type": "boolean"
                     },
+                    "answers": {
+                      "description": "The ask this comment answered.",
+                      "format": "int64",
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "ask": {
+                      "oneOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "$ref": "#/components/schemas/AskDto",
+                          "description": "Set when the comment is an ask (kb/ADR-0034 R3)."
+                        }
+                      ]
+                    },
                     "at": {
                       "format": "date-time",
                       "type": "string"
@@ -8806,6 +8884,13 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "mentions": {
+                      "description": "The people the comment mentions (normalised emails).",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
                     },
                     "on_decision": {
                       "format": "int64",
