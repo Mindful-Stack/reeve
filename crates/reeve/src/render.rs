@@ -889,7 +889,7 @@ fn comment_continued(c: &CommentDto, continuation: &str) -> String {
     )
 }
 
-/// Open asks waiting on a person, one line each: `#<ask> <item key or decision #id> <asked by> <time>: <excerpt> -> <whom>`.
+/// Open asks waiting on a person, one line each: `#<ask> <item key or decision #id> <asked by> <time> (thread #<id>): <excerpt> -> <whom>`.
 /// The DTO does not say a key's level, so the key is printed without a glyph.
 pub fn waiting(ws: &[WaitingDto]) -> String {
     ws.iter()
@@ -906,10 +906,11 @@ pub fn waiting(ws: &[WaitingDto]) -> String {
                 .collect::<Vec<_>>()
                 .join(", ");
             format!(
-                "#{} {on} {} {}: {} \u{2192} {whom}",
+                "#{} {on} {} {} (thread #{}): {} -> {whom}",
                 w.ask,
                 line(&w.asked_by),
                 w.at.format("%Y-%m-%d %H:%M"),
+                w.thread_id,
                 line(&w.excerpt)
             )
         })
@@ -2562,10 +2563,17 @@ mod tests {
     /// Catches: a waiting line that prints a stored string raw, or drops whom the ask waits on.
     #[test]
     fn a_waiting_line_names_the_ask_its_item_and_whom_it_waits_on() {
-        let w = waiting_dto();
-        let out = waiting(&[w]);
-        assert!(out.contains("#4 ABC-1 dan@example.com"), "{out}");
-        assert!(out.contains("eva@example.com"), "{out}");
+        assert_eq!(
+            waiting(&[waiting_dto()]),
+            "#4 ABC-1 dan@example.com 2026-11-10 12:00 (thread #3): which column? -> eva@example.com"
+        );
+        let d = WaitingDto {
+            on_item: None,
+            on_decision: Some(7),
+            ..waiting_dto()
+        };
+        let out = waiting(&[d]);
+        assert!(out.contains("#4 decision #7 dan@example.com"), "{out}");
     }
 
     fn waiting_dto() -> WaitingDto {

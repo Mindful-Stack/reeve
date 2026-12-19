@@ -37,7 +37,9 @@ pub enum Comment {
         /// Ask a person (they are waited on until one answers); repeat for more.
         #[arg(long)]
         ask: Vec<String>,
-        /// This comment answers that ask (its id); use with --reply on the ask's thread.
+        /// This comment answers that ask (its id); use with --reply on the ask's thread. Only a person asked answers,
+        /// typing it themselves (kb/ADR-0034 R3): a comment carrying an agent's session is refused; a person typing in
+        /// an agent's pane adds --no-agent.
         #[arg(long, requires = "reply")]
         answers: Option<i64>,
         /// Do not mark this comment as the herdr pane's agent's, when a person types it in an agent's pane.

@@ -2856,7 +2856,12 @@ fn asks_reach_the_wire() {
     ]);
     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["answers"], 4, "{body}");
+    assert_eq!(v["reply_to"], 3, "{body}");
+    let cfg = tempfile::tempdir().unwrap();
     let out = reeve_cmd()
+        .env("REEVE_URL", "http://127.0.0.1:9")
+        .env("REEVE_TOKEN", "reeve_test")
+        .env("REEVE_CONFIG_DIR", cfg.path())
         .args([
             "comment",
             "add",
@@ -2872,8 +2877,15 @@ fn asks_reach_the_wire() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
-    let (line, _) = capture(&["ask", "withdraw", "4"]);
+    // A request to the closed port would also exit 1; only a usage error prints clap's usage line.
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("Usage:"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let (line, body) = capture(&["ask", "withdraw", "4"]);
     assert!(line.starts_with("POST /api/v1/asks/4/withdraw"), "{line}");
+    assert_eq!(body, "{}");
     let (line, _) = capture(&["waiting"]);
     assert!(line.starts_with("GET /api/v1/waiting "), "{line}");
     let (line, _) = capture(&["waiting", "--on", "eva@example.com"]);

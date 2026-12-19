@@ -178,8 +178,8 @@ async fn an_ask_names_allowed_people_only() {
     assert_eq!(rows(&h, "comment_mentions").await, 0);
 }
 
-/// Catches: a withdraw that lets the person asked close someone else's ask, or that refuses an admin who is not
-/// the asker.
+/// Catches: a withdraw that lets the person asked close someone else's ask, that refuses an admin who is not the
+/// asker, or that refuses the asker.
 #[tokio::test]
 async fn withdraw_is_the_askers_or_an_admins() {
     let h = harness().await;
@@ -216,9 +216,9 @@ async fn withdraw_is_the_askers_or_an_admins() {
         Some(json!({"body": "q again", "ask": ["eva@example.com"]})),
     )
     .await;
-    let again = cs["value"].as_array().unwrap().last().unwrap()["id"]
-        .as_i64()
-        .unwrap();
+    let last = cs["value"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["body"], "q again");
+    let again = last["id"].as_i64().unwrap();
     assert_eq!(
         call(
             &h.app,
