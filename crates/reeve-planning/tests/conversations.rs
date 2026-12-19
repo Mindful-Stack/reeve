@@ -547,3 +547,133 @@ async fn comment_on_refuses_a_long_body_and_replays_by_key() {
         1
     );
 }
+
+/// Catches: an answer or withdrawal that lands on a closed ask (the WHERE makes the close atomic, R3), recipients
+/// read back wrong, and a comment that is no ask answering as one.
+#[tokio::test]
+async fn an_ask_is_stored_locked_and_closed_once() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool.clone());
+    let s = story(&h, &ctx("dan@example.com")).await;
+    let ports = make_planning_ports(pool.clone());
+    let on = CommentTarget::Item(ItemType::Story, s);
+    let mut tx = pool.begin().await.unwrap();
+    let (root, _) = ports
+        .comments
+        .insert_comment(&mut tx, &on, &new("dan@example.com", None))
+        .await
+        .unwrap();
+    let (plain, _) = ports
+        .comments
+        .insert_comment(&mut tx, &on, &new("dan@example.com", None))
+        .await
+        .unwrap();
+    let people = vec!["eva@example.com".to_string(), "bo@example.com".to_string()];
+    ports
+        .comments
+        .insert_ask(&mut tx, root, &people)
+        .await
+        .unwrap();
+    ports
+        .comments
+        .insert_mentions(&mut tx, plain, &["cy@example.com".to_string()])
+        .await
+        .unwrap();
+    assert!(
+        ports
+            .comments
+            .lock_ask(&mut tx, plain)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let (facts, target) = ports
+        .comments
+        .lock_ask(&mut tx, root)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(target, on);
+    assert_eq!(
+        facts,
+        AskFacts {
+            thread_id: root,
+            asker: "dan@example.com".into(),
+            recipients: vec!["bo@example.com".into(), "eva@example.com".into()],
+            open: true,
+        }
+    );
+    let (reply, _) = ports
+        .comments
+        .insert_comment(&mut tx, &on, &new("eva@example.com", Some(root)))
+        .await
+        .unwrap();
+    ports
+        .comments
+        .set_answered(&mut tx, root, reply)
+        .await
+        .unwrap();
+    assert!(
+        !ports
+            .comments
+            .lock_ask(&mut tx, root)
+            .await
+            .unwrap()
+            .unwrap()
+            .0
+            .open
+    );
+    assert!(matches!(
+        ports.comments.set_answered(&mut tx, root, reply).await,
+        Err(RepoError::NotFound)
+    ));
+    assert!(matches!(
+        ports
+            .comments
+            .set_withdrawn(&mut tx, root, "dan@example.com", Utc::now())
+            .await,
+        Err(RepoError::NotFound)
+    ));
+    tx.commit().await.unwrap();
+}
+
+/// Catches: a withdrawal that leaves the ask open, or one that can be answered afterwards.
+#[tokio::test]
+async fn a_withdrawn_ask_is_closed() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool.clone());
+    let s = story(&h, &ctx("dan@example.com")).await;
+    let ports = make_planning_ports(pool.clone());
+    let on = CommentTarget::Item(ItemType::Story, s);
+    let mut tx = pool.begin().await.unwrap();
+    let (root, _) = ports
+        .comments
+        .insert_comment(&mut tx, &on, &new("dan@example.com", None))
+        .await
+        .unwrap();
+    ports
+        .comments
+        .insert_ask(&mut tx, root, &["eva@example.com".to_string()])
+        .await
+        .unwrap();
+    ports
+        .comments
+        .set_withdrawn(&mut tx, root, "dan@example.com", Utc::now())
+        .await
+        .unwrap();
+    assert!(
+        !ports
+            .comments
+            .lock_ask(&mut tx, root)
+            .await
+            .unwrap()
+            .unwrap()
+            .0
+            .open
+    );
+    assert!(matches!(
+        ports.comments.set_answered(&mut tx, root, root).await,
+        Err(RepoError::NotFound)
+    ));
+    tx.commit().await.unwrap();
+}
