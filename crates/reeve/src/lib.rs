@@ -8,7 +8,9 @@ mod commands;
 mod config;
 mod git;
 pub mod glyphs;
-pub mod herdr;
+// Its socket is Unix-only; elsewhere most of it is unused.
+#[cfg_attr(not(unix), allow(dead_code))]
+mod herdr;
 #[cfg(test)]
 mod hostile;
 mod jira;

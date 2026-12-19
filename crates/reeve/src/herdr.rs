@@ -6,7 +6,9 @@
 //! no environment variable, so `here` asks the socket for it.
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+#[cfg(unix)]
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+#[cfg(unix)]
 use tokio::net::UnixStream;
 
 /// How long a request may take before herdr is taken to be gone.
@@ -26,16 +28,22 @@ pub enum HerdrError {
 
 /// Where herdr's socket is: the one named, else the pane's, else the default session's.
 pub fn socket_path(named: Option<&Path>) -> PathBuf {
+    choose_socket(
+        named,
+        std::env::var_os("HERDR_SOCKET_PATH").map(PathBuf::from),
+        std::env::var_os("HOME").map(PathBuf::from),
+    )
+}
+
+/// `socket_path`'s choice with its inputs given, so a test needs no environment.
+fn choose_socket(named: Option<&Path>, pane: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
     if let Some(p) = named {
         return p.to_path_buf();
     }
-    if let Some(p) = std::env::var_os("HERDR_SOCKET_PATH") {
-        return PathBuf::from(p);
+    if let Some(p) = pane {
+        return p;
     }
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default();
-    home.join(".config/herdr/herdr.sock")
+    home.unwrap_or_default().join(".config/herdr/herdr.sock")
 }
 
 /// One answer line read: the result, or herdr's own refusal.
@@ -58,6 +66,7 @@ fn unreachable(socket: &Path, e: impl ToString) -> HerdrError {
     HerdrError::Unreachable(socket.display().to_string(), e.to_string())
 }
 
+#[cfg(unix)]
 /// Opens the socket and sends one request. The connection stays whole: herdr ends a subscription when the client
 /// closes its writing side.
 async fn send(socket: &Path, body: serde_json::Value) -> Result<BufReader<UnixStream>, HerdrError> {
@@ -71,6 +80,7 @@ async fn send(socket: &Path, body: serde_json::Value) -> Result<BufReader<UnixSt
     Ok(BufReader::new(stream))
 }
 
+#[cfg(unix)]
 async fn read_line(reader: &mut BufReader<UnixStream>) -> Result<Option<String>, HerdrError> {
     let mut line = String::new();
     let n = (&mut *reader)
@@ -81,6 +91,7 @@ async fn read_line(reader: &mut BufReader<UnixStream>) -> Result<Option<String>,
     Ok((n > 0).then_some(line))
 }
 
+#[cfg(unix)]
 /// One request, one answer.
 pub async fn request(
     socket: &Path,
@@ -132,6 +143,7 @@ pub fn parse_agent(a: &serde_json::Value) -> Option<Agent> {
 }
 
 /// `agent.list`'s result read; an unreadable entry is left out.
+#[cfg(test)]
 pub fn parse_agents(result: &serde_json::Value) -> Vec<Agent> {
     result["agents"]
         .as_array()
@@ -139,6 +151,7 @@ pub fn parse_agents(result: &serde_json::Value) -> Vec<Agent> {
         .unwrap_or_default()
 }
 
+#[cfg(unix)]
 /// The agent in `pane`, when it holds one.
 pub async fn agent(socket: &Path, pane: &str) -> Result<Option<Agent>, HerdrError> {
     let result = request(socket, "agent.get", serde_json::json!({ "target": pane })).await?;
@@ -153,6 +166,7 @@ pub fn pane_from(lookup: impl Fn(&str) -> Option<String>) -> Option<String> {
         .filter(|p| !p.trim().is_empty())
 }
 
+#[cfg(unix)]
 /// The calling pane's agent, when this runs inside herdr and the pane holds one with a session.
 pub async fn here() -> Option<Agent> {
     let pane = pane_from(|k| std::env::var(k).ok())?;
@@ -169,10 +183,35 @@ pub async fn here() -> Option<Agent> {
         .filter(|a| a.session.is_some())
 }
 
+/// herdr's socket is a Unix one: elsewhere no pane has an agent to ask.
+#[cfg(not(unix))]
+pub async fn here() -> Option<Agent> {
+    None
+}
+
+/// The longest session the server takes (reeve_planning's `SESSION_MAX_CHARS`, kb/ADR-0034 R5); the CLI does not
+/// depend on that crate.
+const SESSION_MAX_CHARS: usize = 200;
+/// How long the herdr lookup may take before the comment goes without a session.
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The session as the server will take it, trimmed; `None` when it is empty, too long or off one line, so a
+/// session herdr hands over can never make the server refuse the comment.
+pub fn sendable_session(session: &str) -> Option<String> {
+    let s = session.trim();
+    let off_the_line = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    (!s.is_empty() && s.chars().count() <= SESSION_MAX_CHARS && !s.chars().any(off_the_line))
+        .then(|| s.to_string())
+}
+
 /// The calling pane's local agent session (kb/ADR-0034 R5), or `None` outside herdr, with no agent, or when the
 /// socket does not answer: a comment then carries none, which is the safe side.
 pub async fn local_agent_session() -> Option<String> {
-    here().await.and_then(|a| a.session)
+    let agent = tokio::time::timeout(LOOKUP_TIMEOUT, here())
+        .await
+        .ok()
+        .flatten()?;
+    agent.session.as_deref().and_then(sendable_session)
 }
 
 #[cfg(test)]
@@ -192,6 +231,7 @@ mod tests {
             }
         };
         assert_eq!(pane_from(env(&[("HERDR_PANE_ID", "p1")])), None);
+        assert_eq!(pane_from(env(&[("HERDR_ENV", "1")])), None);
         assert_eq!(
             pane_from(env(&[("HERDR_ENV", "0"), ("HERDR_PANE_ID", "p1")])),
             None
@@ -206,13 +246,40 @@ mod tests {
         );
     }
 
+    /// Catches: a named socket ignored for the pane's, the pane's for the default, or the default misplaced.
     #[test]
-    fn the_socket_is_the_named_one_else_the_panes_else_the_default() {
-        assert_eq!(
-            socket_path(Some(Path::new("/tmp/h.sock"))),
-            PathBuf::from("/tmp/h.sock")
+    fn the_socket_choice_is_the_named_else_the_panes_else_the_default() {
+        let (named, pane, home) = (
+            Some(Path::new("/n.sock")),
+            Some(PathBuf::from("/p.sock")),
+            Some(PathBuf::from("/home/x")),
         );
-        assert!(socket_path(None).ends_with("herdr.sock"));
+        assert_eq!(
+            choose_socket(named, pane.clone(), home.clone()),
+            PathBuf::from("/n.sock")
+        );
+        assert_eq!(
+            choose_socket(None, pane, home.clone()),
+            PathBuf::from("/p.sock")
+        );
+        assert_eq!(
+            choose_socket(None, None, home),
+            PathBuf::from("/home/x/.config/herdr/herdr.sock")
+        );
+    }
+
+    /// Catches: a session herdr hands over that the server would refuse, which would fail the whole comment.
+    #[test]
+    fn only_a_session_the_server_takes_is_sent() {
+        assert_eq!(sendable_session("  s1 \n"), Some("s1".into()));
+        assert_eq!(sendable_session("   "), None);
+        assert_eq!(sendable_session(""), None);
+        assert_eq!(sendable_session(&"å".repeat(200)), Some("å".repeat(200)));
+        assert_eq!(sendable_session(&"å".repeat(201)), None);
+        assert_eq!(sendable_session("a\u{1b}b"), None);
+        assert_eq!(sendable_session("a\nb"), None);
+        assert_eq!(sendable_session("a\u{2028}b"), None);
+        assert_eq!(sendable_session("a\u{2029}b"), None);
     }
 
     #[test]

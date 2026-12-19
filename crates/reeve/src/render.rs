@@ -899,13 +899,10 @@ pub const REPLY_PREFIX: &str = "    ";
 pub fn thread(cs: &[CommentDto]) -> String {
     let mut order: Vec<i64> = vec![];
     let mut by: std::collections::HashMap<i64, Vec<&CommentDto>> = Default::default();
+    let ids: std::collections::HashSet<i64> = cs.iter().map(|c| c.id).collect();
     for c in cs {
         let t = c.thread_id.unwrap_or(c.id);
-        let t = if cs.iter().any(|r| r.id == t) {
-            t
-        } else {
-            c.id
-        };
+        let t = if ids.contains(&t) { t } else { c.id };
         if !by.contains_key(&t) {
             order.push(t);
         }
@@ -2692,8 +2689,8 @@ mod tests {
     /// (REPLY_PREFIX). Both bodies forge, at both columns.
     #[test]
     fn no_body_in_a_thread_can_pass_for_another_comment() {
-        for at in ["", REPLY_PREFIX] {
-            for body in forged_bodies(at) {
+        for k in 0..=REPLY_PREFIX.len() {
+            for body in forged_bodies(&" ".repeat(k)) {
                 let root = CommentDto {
                     id: 1,
                     thread_id: Some(1),
@@ -2748,9 +2745,35 @@ mod tests {
             body: "a1".into(),
             ..full_comment()
         };
-        let out = thread(&[a, b, a1]);
+        let split = CommentDto {
+            id: 5,
+            thread_id: Some(5),
+            split_from: Some(7),
+            agent: false,
+            body: "s".into(),
+            ..full_comment()
+        };
+        let orphan = CommentDto {
+            id: 4,
+            thread_id: Some(99),
+            body: "o".into(),
+            ..full_comment()
+        };
+        let out = thread(&[a, b, a1, orphan, split]);
         let at = |s: &str| out.find(s).unwrap();
         assert!(at("#1:") < at("#3:") && at("#3:") < at("#2:"), "{out}");
+        // An orphan reply (its thread is not in the list) prints as a thread of its own, at column 0.
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("#4:") && l.starts_with("2026-")),
+            "{out}"
+        );
+        // The split line follows its root's header directly; a comment without an agent has no "(agent)".
+        assert!(out.contains("#5: s\n  (split from #7)"), "{out}");
+        let five = lines.iter().find(|l| l.contains("#5:")).unwrap();
+        assert!(!five.contains("(agent)"), "{out}");
     }
 
     /// As `assert_only_real_comment_headers`, for headers that carry the comment's id (`<time> <author> #<id>: `),

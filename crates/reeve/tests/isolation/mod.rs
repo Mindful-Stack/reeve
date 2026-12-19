@@ -14,10 +14,16 @@ pub const PROXY_VARS: [&str; 8] = [
     "no_proxy",
 ];
 
+/// herdr's pane variables: a test must not reach the developer's real herdr socket (or their agent's session).
+pub const HERDR_VARS: [&str; 3] = ["HERDR_ENV", "HERDR_PANE_ID", "HERDR_SOCKET_PATH"];
+
 /// The `reeve` binary, run without any proxy variable.
 pub fn reeve_cmd() -> assert_cmd::Command {
     let mut c = assert_cmd::Command::cargo_bin("reeve").unwrap();
     for v in PROXY_VARS {
+        c.env_remove(v);
+    }
+    for v in HERDR_VARS {
         c.env_remove(v);
     }
     c
@@ -26,6 +32,9 @@ pub fn reeve_cmd() -> assert_cmd::Command {
 /// `c` without any proxy variable, and killed if the test drops it (a timed-out test leaves no child behind).
 pub fn isolated(c: &mut tokio::process::Command) -> &mut tokio::process::Command {
     for v in PROXY_VARS {
+        c.env_remove(v);
+    }
+    for v in HERDR_VARS {
         c.env_remove(v);
     }
     c.kill_on_drop(true)
