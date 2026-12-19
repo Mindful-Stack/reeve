@@ -12612,6 +12612,16 @@
             },
             "description": "unauthenticated"
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Empty"
+                }
+              }
+            },
+            "description": "not the asker or an admin"
+          },
           "404": {
             "content": {
               "application/json": {

@@ -85,7 +85,7 @@ async fn decision_add(
 }
 
 // `Response<Empty>`, never `Response<()>`: utoipa 5 builds no schema for `()`.
-#[utoipa::path(post, path = "/asks/{id}/withdraw", params(("id" = i64, Path)), responses((status = 200, body = Response<Empty>)))]
+#[utoipa::path(post, path = "/asks/{id}/withdraw", params(("id" = i64, Path)), responses((status = 200, body = Response<Empty>), (status = 403, body = Response<Empty>, description = "not the asker or an admin")))]
 async fn ask_withdraw(
     State(s): State<AppState>,
     c: Caller,
@@ -109,7 +109,9 @@ async fn waiting(
     c: Caller,
     ApiQuery(q): ApiQuery<WaitingQuery>,
 ) -> Result<Json<Response<Vec<WaitingDto>>>, AppError> {
-    let on = q.on.unwrap_or_else(|| c.0.email.clone());
+    let on =
+        q.on.filter(|o| !o.trim().is_empty())
+            .unwrap_or_else(|| c.0.email.clone());
     Ok(ok(s.handlers.waiting_on(&on).await?))
 }
 

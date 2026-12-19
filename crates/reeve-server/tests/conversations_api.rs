@@ -166,6 +166,16 @@ async fn an_ask_names_allowed_people_only() {
     .await;
     assert_eq!(st, 400, "{body}");
     assert_eq!(rows(&h, "asks").await, 0);
+    let (st, body) = call(
+        &h.app,
+        Some(&h.victim_token),
+        "POST",
+        &format!("/api/v1/items/{s}/comments"),
+        Some(json!({"body": "q", "mention": ["stranger@elsewhere.org"]})),
+    )
+    .await;
+    assert_eq!(st, 400, "{body}");
+    assert_eq!(rows(&h, "comment_mentions").await, 0);
 }
 
 /// Catches: a withdraw that lets the person asked close someone else's ask, or that refuses an admin who is not
@@ -210,7 +220,7 @@ async fn waiting_defaults_to_the_caller() {
         Some(&h.victim_token),
         "POST",
         &format!("/api/v1/items/{s}/comments"),
-        Some(json!({"body": "q", "ask": ["eva@example.com"]})),
+        Some(json!({"body": "q", "ask": [" Eva@Example.COM "]})),
     )
     .await;
     assert_eq!(st, 200);
@@ -237,15 +247,24 @@ async fn waiting_defaults_to_the_caller() {
             .len(),
         1
     );
+    // A blank `on` is the caller's own.
+    assert_eq!(
+        api(&h, &eva, "/api/v1/waiting?on=")
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
-/// Catches: an answer that gets through MCP's `add_comment` (kb/ADR-0034 R3). The ask must stay open.
+/// Catches: an MCP call that tries to answer an ask and is not refused (kb/ADR-0034 R3). The ask stays open.
 #[tokio::test]
 async fn an_mcp_reply_never_answers() {
     let h = mcp_harness().await;
     let eva_mcp = issue_mcp_token(&h, "eva@example.com").await.secret;
     let s = new_story(&h, "a4").await;
-    let (st, _) = call(
+    let (st, cs) = call(
         &h.app,
         Some(&h.victim_token),
         "POST",
@@ -254,11 +273,12 @@ async fn an_mcp_reply_never_answers() {
     )
     .await;
     assert_eq!(st, 200);
-    answer(
+    let ask = cs["value"][0]["id"].as_i64().unwrap();
+    refusal(
         &h,
         &eva_mcp,
         "add_comment",
-        json!({"idempotency_key": "m1", "item": s, "body": "yes"}),
+        json!({"idempotency_key": "m1", "item": s, "body": "yes", "reply_to": ask, "answers": ask}),
     )
     .await;
     let eva = token(&h, "eva@example.com").await;

@@ -81,7 +81,7 @@ pub(crate) fn conversation(
         list.iter()
             .map(|e| {
                 let e = reeve_protocol::normalise_email(e);
-                super::allowed_owner(who.policy(), Some(e.clone()))?;
+                super::allowed_owner(who.policy, Some(e.clone()))?;
                 Ok(e)
             })
             .collect()

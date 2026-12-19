@@ -5835,6 +5835,15 @@ export interface operations {
                     "application/json": components["schemas"]["Response_Empty"];
                 };
             };
+            /** @description not the asker or an admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
             /** @description not found */
             404: {
                 headers: {
