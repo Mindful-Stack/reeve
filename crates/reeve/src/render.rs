@@ -2430,6 +2430,10 @@ mod tests {
             .absent("/on_decision", "a comment on a story is on nothing else")
             .absent("/on_initiative", "a comment on a story is on nothing else")
             .absent("/on_epic", "a comment on a story is on nothing else")
+            .absent(
+                "/local_agent_session",
+                "the server sends it only to its author, and the CLI never prints it",
+            )
     }
 
     fn full_comment() -> CommentDto {
@@ -2443,6 +2447,10 @@ mod tests {
             body: "Long text".into(),
             at: now(),
             external_ref: Some("SCRUM-1#c1".into()),
+            thread_id: Some(1),
+            split_from: Some(7),
+            agent: true,
+            local_agent_session: None,
         }
     }
 

@@ -143,6 +143,29 @@
               "string",
               "null"
             ]
+          },
+          "local_agent_session": {
+            "description": "The local agent session writing this comment (the CLI sends it inside herdr).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reply_to": {
+            "description": "The thread this comment replies to: its first comment's id.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "split_from": {
+            "description": "Starts a thread that continues the conversation of this comment, on any item.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
@@ -705,6 +728,10 @@
       },
       "CommentDto": {
         "properties": {
+          "agent": {
+            "description": "Whether the comment declared a local agent session (kb/ADR-0034 R5).",
+            "type": "boolean"
+          },
           "at": {
             "format": "date-time",
             "type": "string"
@@ -724,6 +751,13 @@
           "id": {
             "format": "int64",
             "type": "integer"
+          },
+          "local_agent_session": {
+            "description": "The session itself: sent only to the comment's author, `None` for everyone else.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "on_decision": {
             "format": "int64",
@@ -762,6 +796,22 @@
               {
                 "$ref": "#/components/schemas/Key"
               }
+            ]
+          },
+          "split_from": {
+            "description": "On a thread's first comment: the comment this conversation split from, on any item.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "thread_id": {
+            "description": "The thread: its first comment's id (kb/ADR-0034 R1). Absent from servers before it, where every comment is\na thread of its own.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
             ]
           }
         },
@@ -8726,6 +8776,10 @@
               "value": {
                 "items": {
                   "properties": {
+                    "agent": {
+                      "description": "Whether the comment declared a local agent session (kb/ADR-0034 R5).",
+                      "type": "boolean"
+                    },
                     "at": {
                       "format": "date-time",
                       "type": "string"
@@ -8745,6 +8799,13 @@
                     "id": {
                       "format": "int64",
                       "type": "integer"
+                    },
+                    "local_agent_session": {
+                      "description": "The session itself: sent only to the comment's author, `None` for everyone else.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
                     },
                     "on_decision": {
                       "format": "int64",
@@ -8783,6 +8844,22 @@
                         {
                           "$ref": "#/components/schemas/Key"
                         }
+                      ]
+                    },
+                    "split_from": {
+                      "description": "On a thread's first comment: the comment this conversation split from, on any item.",
+                      "format": "int64",
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "thread_id": {
+                      "description": "The thread: its first comment's id (kb/ADR-0034 R1). Absent from servers before it, where every comment is\na thread of its own.",
+                      "format": "int64",
+                      "type": [
+                        "integer",
+                        "null"
                       ]
                     }
                   },

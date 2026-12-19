@@ -29,7 +29,9 @@ mod templates;
 
 use crate::{error::AppError, state::AppState};
 use chrono::{DateTime, Utc};
-pub(crate) use comments::{add_decision_comment, add_item_comment};
+pub(crate) use comments::{
+    add_decision_comment, add_item_comment, add_story_comment, redact_sessions,
+};
 pub(crate) use decisions::{
     DecisionQuery, decision_dto, decision_scope, list_decisions, resolve_on,
 };

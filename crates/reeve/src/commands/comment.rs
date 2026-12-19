@@ -71,6 +71,7 @@ pub async fn run(c: &Client, cmd: Comment, json: bool) -> anyhow::Result<i32> {
                     body,
                     idempotency_key: Some(idempotency_key),
                     attachments: vec![],
+                    ..Default::default()
                 })?,
             )
             .await?,

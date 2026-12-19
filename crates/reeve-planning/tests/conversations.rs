@@ -462,12 +462,9 @@ async fn a_split_names_an_existing_comment_on_any_item() {
         .comment_on(&dan, &on_story(&b), "deploy order", None, &split, &[])
         .await
         .unwrap();
-    let stored: Option<i64> = sqlx::query_scalar("SELECT split_from FROM comments WHERE id = $1")
-        .bind(s)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(stored, Some(root));
+    let stored = h.comments_for_story(&b).await.unwrap();
+    assert_eq!(stored.last().unwrap().id, s);
+    assert_eq!(stored.last().unwrap().split_from, Some(root));
     let gone = Conversation {
         split_from: Some(999_999),
         ..Default::default()

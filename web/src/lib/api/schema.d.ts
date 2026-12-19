@@ -1509,6 +1509,18 @@ export interface components {
             body: string;
             /** @description Caller-chosen key that makes a retried comment safe: a repeat returns the thread with the first comment only. */
             idempotency_key?: string | null;
+            /** @description The local agent session writing this comment (the CLI sends it inside herdr). */
+            local_agent_session?: string | null;
+            /**
+             * Format: int64
+             * @description The thread this comment replies to: its first comment's id.
+             */
+            reply_to?: number | null;
+            /**
+             * Format: int64
+             * @description Starts a thread that continues the conversation of this comment, on any item.
+             */
+            split_from?: number | null;
         };
         /**
          * @description `POST /items/{key}/links`: the item in the path follows, duplicates or relates to `to`. Always the forward
@@ -1699,6 +1711,8 @@ export interface components {
          */
         ClosureKind: "decided" | "withdrawn";
         CommentDto: {
+            /** @description Whether the comment declared a local agent session (kb/ADR-0034 R5). */
+            agent?: boolean;
             /** Format: date-time */
             at: string;
             author: string;
@@ -1706,11 +1720,24 @@ export interface components {
             external_ref?: string | null;
             /** Format: int64 */
             id: number;
+            /** @description The session itself: sent only to the comment's author, `None` for everyone else. */
+            local_agent_session?: string | null;
             /** Format: int64 */
             on_decision?: number | null;
             on_epic?: null | components["schemas"]["Key"];
             on_initiative?: null | components["schemas"]["Key"];
             on_story?: null | components["schemas"]["Key"];
+            /**
+             * Format: int64
+             * @description On a thread's first comment: the comment this conversation split from, on any item.
+             */
+            split_from?: number | null;
+            /**
+             * Format: int64
+             * @description The thread: its first comment's id (kb/ADR-0034 R1). Absent from servers before it, where every comment is
+             *     a thread of its own.
+             */
+            thread_id?: number | null;
         };
         /** @enum {string} */
         Confidence: "on_track" | "at_risk" | "off_track";
@@ -4287,6 +4314,8 @@ export interface components {
             /** @enum {string} */
             outcome: "ok";
             value: {
+                /** @description Whether the comment declared a local agent session (kb/ADR-0034 R5). */
+                agent?: boolean;
                 /** Format: date-time */
                 at: string;
                 author: string;
@@ -4294,11 +4323,24 @@ export interface components {
                 external_ref?: string | null;
                 /** Format: int64 */
                 id: number;
+                /** @description The session itself: sent only to the comment's author, `None` for everyone else. */
+                local_agent_session?: string | null;
                 /** Format: int64 */
                 on_decision?: number | null;
                 on_epic?: null | components["schemas"]["Key"];
                 on_initiative?: null | components["schemas"]["Key"];
                 on_story?: null | components["schemas"]["Key"];
+                /**
+                 * Format: int64
+                 * @description On a thread's first comment: the comment this conversation split from, on any item.
+                 */
+                split_from?: number | null;
+                /**
+                 * Format: int64
+                 * @description The thread: its first comment's id (kb/ADR-0034 R1). Absent from servers before it, where every comment is
+                 *     a thread of its own.
+                 */
+                thread_id?: number | null;
             }[];
         } | {
             /** @enum {string} */

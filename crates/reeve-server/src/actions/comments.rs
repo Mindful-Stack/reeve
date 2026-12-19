@@ -28,14 +28,15 @@ pub(crate) async fn add_item_comment(
         .map(|key| who.write_key(key))
         .transpose()?;
     let (item, key) = state.handlers.resolve_any(key).await?;
+    let conv = conversation(who, &b)?;
     let (id, created) = state
         .handlers
-        .comment_item_attaching(
+        .comment_on(
             &who.ctx,
-            item,
-            &key,
+            &reeve_planning::CommentTarget::Item(item, key.clone()),
             &b.body,
             idem.as_deref(),
+            &conv,
             &b.attachments,
         )
         .await?;
@@ -55,9 +56,69 @@ pub(crate) async fn add_decision_comment(
         .as_deref()
         .map(|key| who.write_key(key))
         .transpose()?;
+    let conv = conversation(who, &b)?;
     let (id, created) = state
         .handlers
-        .comment_decision_attaching(&who.ctx, decision, &b.body, idem.as_deref(), &b.attachments)
+        .comment_on(
+            &who.ctx,
+            &reeve_planning::CommentTarget::Decision(decision),
+            &b.body,
+            idem.as_deref(),
+            &conv,
+            &b.attachments,
+        )
         .await?;
     Ok(Commented { id, created })
+}
+
+/// The conversation a request asks for. Plan 1 Task 9 adds people (mentions, asks) and answers.
+pub(crate) fn conversation(
+    _who: &Acting<'_>,
+    b: &AddComment,
+) -> Result<reeve_planning::Conversation, AppError> {
+    Ok(reeve_planning::Conversation {
+        reply_to: b.reply_to,
+        split_from: b.split_from,
+        local_agent_session: b.local_agent_session.clone(),
+        ..Default::default()
+    })
+}
+
+/// Removes every local agent session the caller did not write (kb/ADR-0034 R5). Run on every comment list a
+/// route answers.
+pub(crate) fn redact_sessions(caller: &str, cs: &mut [reeve_protocol::CommentDto]) {
+    let me = reeve_protocol::normalise_email(caller);
+    for c in cs {
+        if reeve_protocol::normalise_email(&c.author) != me {
+            c.local_agent_session = None;
+        }
+    }
+}
+
+/// `POST /api/v1/stories/{key}/comments`: the story route, through the same handler as the others.
+pub(crate) async fn add_story_comment(
+    state: &AppState,
+    who: &Acting<'_>,
+    key: &str,
+    b: AddComment,
+) -> Result<Key, AppError> {
+    let idem = b
+        .idempotency_key
+        .as_deref()
+        .map(|k| who.write_key(k))
+        .transpose()?;
+    let key = state.handlers.resolve_ref(key, ItemType::Story).await?;
+    let conv = conversation(who, &b)?;
+    state
+        .handlers
+        .comment_on(
+            &who.ctx,
+            &reeve_planning::CommentTarget::Item(ItemType::Story, key.clone()),
+            &b.body,
+            idem.as_deref(),
+            &conv,
+            &b.attachments,
+        )
+        .await?;
+    Ok(key)
 }

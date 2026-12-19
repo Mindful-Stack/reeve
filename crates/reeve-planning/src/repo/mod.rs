@@ -329,8 +329,7 @@ const INITIATIVE_COLS: &str = "key, title, brief, horizon, target_month, owner, 
 const EPIC_COLS: &str =
     "key, title, initiative_key, brief, discovery_at, discovery_by, external_ref, version";
 const STORY_COLS: &str = "key, title, kind, epic_key, description, criteria, owner, labels, rank, delivery, resolution, external_ref, version";
-const COMMENT_COLS: &str =
-    "id, story_key, decision_id, initiative_key, epic_key, author, body, at, external_ref";
+const COMMENT_COLS: &str = "id, story_key, decision_id, initiative_key, epic_key, author, body, at, external_ref, thread_id, split_from, local_agent_session";
 /// Shorter keys first, then by text: under one prefix this is numeric order (`TST-9` before `TST-10`). Keys under
 /// different prefixes (after a `key_prefix` change) interleave by length; the order is still deterministic.
 const BY_KEY_NUMBER: &str = "length(key), key";
@@ -477,5 +476,9 @@ fn comment_from(r: &sqlx::postgres::PgRow) -> reeve_protocol::CommentDto {
         body: r.get("body"),
         at: r.get("at"),
         external_ref: r.get("external_ref"),
+        thread_id: Some(r.get("thread_id")),
+        split_from: r.get("split_from"),
+        agent: r.get::<Option<String>, _>("local_agent_session").is_some(),
+        local_agent_session: r.get("local_agent_session"),
     }
 }
