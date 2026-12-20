@@ -451,7 +451,7 @@ pub struct AddCommentInput {
     pub item: Option<String>,
     /// The required decision to comment on: its id, a number, as list_decisions shows it. Send this or `item`, not both.
     pub decision: Option<i64>,
-    /// The comment's text.
+    /// The comment's text. At most 8 000 characters.
     pub body: String,
 }
 

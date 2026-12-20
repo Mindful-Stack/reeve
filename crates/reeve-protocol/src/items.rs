@@ -339,6 +339,19 @@ pub struct CommentDto {
     pub body: String,
     pub at: DateTime<Utc>,
     pub external_ref: Option<String>,
+    /// The thread: its first comment's id (kb/ADR-0034 R1). Absent from servers before it, where every comment is
+    /// a thread of its own.
+    #[serde(default)]
+    pub thread_id: Option<i64>,
+    /// On a thread's first comment: the comment this conversation split from, on any item.
+    #[serde(default)]
+    pub split_from: Option<i64>,
+    /// Whether the comment declared a local agent session (kb/ADR-0034 R5).
+    #[serde(default)]
+    pub agent: bool,
+    /// The session itself: sent only to the comment's author, `None` for everyone else.
+    #[serde(default)]
+    pub local_agent_session: Option<String>,
 }
 
 /// One item `GET /search` found: its level (and a story's kind) and which of its fields matched: `key` (the

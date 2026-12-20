@@ -12,11 +12,14 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 #[utoipa::path(get, path = "/items/{key}/comments", params(("key" = String, Path)), responses((status = 200, body = Response<Vec<CommentDto>>)))]
 async fn item_list(
     State(s): State<AppState>,
-    _c: Caller,
+    c: Caller,
     ApiPath(key): ApiPath<String>,
 ) -> Result<Json<Response<Vec<CommentDto>>>, AppError> {
     let (t, key) = s.handlers.resolve_any(&key).await?;
-    Ok(ok(s.handlers.comments_for_item(t, &key).await?))
+    let on = reeve_planning::CommentTarget::Item(t, key);
+    Ok(ok(
+        crate::actions::list_comments(&s, &c.acting(), &on).await?
+    ))
 }
 #[utoipa::path(post, path = "/items/{key}/comments", params(("key" = String, Path)), request_body = AddComment, responses((status = 200, body = Response<Vec<CommentDto>>)))]
 async fn item_add(
@@ -26,16 +29,22 @@ async fn item_add(
     ApiJson(b): ApiJson<AddComment>,
 ) -> Result<Json<Response<Vec<CommentDto>>>, AppError> {
     let ((t, key), _) = crate::actions::add_item_comment(&s, &c.acting(), &key, b).await?;
-    Ok(ok(s.handlers.comments_for_item(t, &key).await?))
+    let on = reeve_planning::CommentTarget::Item(t, key);
+    Ok(ok(
+        crate::actions::list_comments(&s, &c.acting(), &on).await?
+    ))
 }
 #[utoipa::path(get, path = "/stories/{key}/comments", params(("key" = String, Path)), responses((status = 200, body = Response<Vec<CommentDto>>)))]
 async fn story_list(
     State(s): State<AppState>,
-    _c: Caller,
+    c: Caller,
     ApiPath(key): ApiPath<String>,
 ) -> Result<Json<Response<Vec<CommentDto>>>, AppError> {
     let key = s.handlers.resolve_ref(&key, ItemType::Story).await?;
-    Ok(ok(s.handlers.comments_for_story(&key).await?))
+    let on = reeve_planning::CommentTarget::Item(ItemType::Story, key);
+    Ok(ok(
+        crate::actions::list_comments(&s, &c.acting(), &on).await?
+    ))
 }
 #[utoipa::path(post, path = "/stories/{key}/comments", params(("key" = String, Path)), request_body = AddComment, responses((status = 200, body = Response<Vec<CommentDto>>)))]
 async fn story_add(
@@ -44,25 +53,22 @@ async fn story_add(
     ApiPath(key): ApiPath<String>,
     ApiJson(b): ApiJson<AddComment>,
 ) -> Result<Json<Response<Vec<CommentDto>>>, AppError> {
-    // The key's space is the caller's to decide, never the body's (`Acting::write_key`).
-    let idem = b
-        .idempotency_key
-        .as_deref()
-        .map(|key| c.acting().write_key(key))
-        .transpose()?;
-    let key = s.handlers.resolve_ref(&key, ItemType::Story).await?;
-    s.handlers
-        .comment_story_attaching(&c.ctx(), &key, &b.body, idem.as_deref(), &b.attachments)
-        .await?;
-    Ok(ok(s.handlers.comments_for_story(&key).await?))
+    let key = crate::actions::add_story_comment(&s, &c.acting(), &key, b).await?;
+    let on = reeve_planning::CommentTarget::Item(ItemType::Story, key);
+    Ok(ok(
+        crate::actions::list_comments(&s, &c.acting(), &on).await?
+    ))
 }
 #[utoipa::path(get, path = "/decisions/{id}/comments", params(("id" = i64, Path)), responses((status = 200, body = Response<Vec<CommentDto>>)))]
 async fn decision_list(
     State(s): State<AppState>,
-    _c: Caller,
+    c: Caller,
     ApiPath(id): ApiPath<i64>,
 ) -> Result<Json<Response<Vec<CommentDto>>>, AppError> {
-    Ok(ok(s.handlers.comments_for_decision(id).await?))
+    let on = reeve_planning::CommentTarget::Decision(id);
+    Ok(ok(
+        crate::actions::list_comments(&s, &c.acting(), &on).await?
+    ))
 }
 #[utoipa::path(post, path = "/decisions/{id}/comments", params(("id" = i64, Path)), request_body = AddComment, responses((status = 200, body = Response<Vec<CommentDto>>)))]
 async fn decision_add(
@@ -72,7 +78,10 @@ async fn decision_add(
     ApiJson(b): ApiJson<AddComment>,
 ) -> Result<Json<Response<Vec<CommentDto>>>, AppError> {
     crate::actions::add_decision_comment(&s, &c.acting(), id, b).await?;
-    Ok(ok(s.handlers.comments_for_decision(id).await?))
+    let on = reeve_planning::CommentTarget::Decision(id);
+    Ok(ok(
+        crate::actions::list_comments(&s, &c.acting(), &on).await?
+    ))
 }
 
 pub fn router() -> OpenApiRouter<AppState> {

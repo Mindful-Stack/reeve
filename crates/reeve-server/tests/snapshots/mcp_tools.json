@@ -469,7 +469,7 @@
       "description": "A comment on one item or on one required decision.",
       "properties": {
         "body": {
-          "description": "The comment's text.",
+          "description": "The comment's text. At most 8 000 characters.",
           "type": "string"
         },
         "decision": {

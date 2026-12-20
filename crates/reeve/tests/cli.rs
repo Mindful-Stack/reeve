@@ -1321,7 +1321,7 @@ fn show_lists_findings_and_findings_gives_them_as_json() {
         "{text}"
     );
     assert!(
-        text.contains("comments:") && text.contains("anna@example.com: Should Orion go first?"),
+        text.contains("comments:") && text.contains("anna@example.com #4: Should Orion go first?"),
         "{text}"
     );
 
@@ -2690,6 +2690,75 @@ fn story_owner_is_set_on_create_and_edit_and_cleared() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
+}
+
+/// Catches: a new CLI that sends `--reply` or `--split-from` to an old server, which drops the fields and stores a plain
+/// comment, and reports success. The comment's thread would silently not be the one asked for.
+#[test]
+fn comment_flags_an_old_server_that_ignored_the_conversation_fields() {
+    // An old server's comments carry no thread_id or split_from at all.
+    let old = ok(serde_json::json!([
+        {"id": 4, "on_story": "TST-2", "on_decision": null, "author": "a@example.com", "body": "first",
+         "at": "2026-10-31T09:00:00Z", "external_ref": null},
+        {"id": 5, "on_story": "TST-2", "on_decision": null, "author": "dan@example.com", "body": "hi",
+         "at": "2026-10-31T09:01:00Z", "external_ref": null}
+    ]));
+    for flag in [["--reply", "4"], ["--split-from", "4"]] {
+        let (url, server) = serve(vec![(
+            "POST /api/v1/items/TST-2/comments",
+            200,
+            old.clone(),
+        )]);
+        let out = reeve_at(
+            &url,
+            &[
+                "comment",
+                "add",
+                "--idempotency-key",
+                "k",
+                "--item",
+                "TST-2",
+                "--body",
+                "hi",
+                flag[0],
+                flag[1],
+                "--no-agent",
+            ],
+        );
+        server.join().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{flag:?}");
+        let err = stderr_text(&out);
+        assert!(
+            err.contains("older than this CLI") && err.contains(flag[0]) && err.contains("#5"),
+            "{err}"
+        );
+    }
+    // A server that honoured the reply: exit 0.
+    let new = ok(serde_json::json!([
+        {"id": 4, "on_story": "TST-2", "on_decision": null, "author": "a@example.com", "body": "first",
+         "at": "2026-10-31T09:00:00Z", "external_ref": null, "thread_id": 4},
+        {"id": 5, "on_story": "TST-2", "on_decision": null, "author": "dan@example.com", "body": "hi",
+         "at": "2026-10-31T09:01:00Z", "external_ref": null, "thread_id": 4}
+    ]));
+    let (url, server) = serve(vec![("POST /api/v1/items/TST-2/comments", 200, new)]);
+    let out = reeve_at(
+        &url,
+        &[
+            "comment",
+            "add",
+            "--idempotency-key",
+            "k",
+            "--item",
+            "TST-2",
+            "--body",
+            "hi",
+            "--reply",
+            "4",
+            "--no-agent",
+        ],
+    );
+    server.join().unwrap();
+    assert!(out.status.success(), "{}", stderr_text(&out));
 }
 
 /// `comment add --item <KEY>` comments on any item; `--story` stays an alias; `comment ls --item` lists.

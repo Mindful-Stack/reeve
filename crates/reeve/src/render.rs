@@ -868,8 +868,9 @@ pub fn comments(cs: &[CommentDto]) -> String {
     out
 }
 
-/// One comment, as `comment ls` lists them: its header (`<time> <author>: `) and its body, whose lines after the first
+/// One comment: its header (`<time> <author> #<id>: `) and its body, whose lines after the first
 /// continue two spaces right of the header's column, so none can pass for another comment.
+#[cfg(test)]
 pub fn comment(c: &CommentDto) -> String {
     comment_continued(c, "  ")
 }
@@ -878,12 +879,51 @@ pub fn comment(c: &CommentDto) -> String {
 /// its comment headers' text (the time) starts at: stored text cannot take leading spaces away, so no line of a body
 /// can start where a comment does, nor put a time in the column a header's time is in (`continued`).
 fn comment_continued(c: &CommentDto, continuation: &str) -> String {
+    let agent = if c.agent { " (agent)" } else { "" };
     format!(
-        "{} {}: {}",
+        "{} {}{agent} #{}: {}",
         c.at.format("%Y-%m-%d %H:%M"),
         line(&c.author),
+        c.id,
         continued(&c.body, continuation)
     )
+}
+
+/// Where a reply's header starts in `thread`: right of its thread's first comment.
+pub const REPLY_PREFIX: &str = "    ";
+
+/// Comments grouped into threads (kb/ADR-0034 R1): each thread's first comment, then its replies indented under
+/// it, in the order the server sent them. A body's further lines start right of every header column they could
+/// forge (`continued`). A reply whose thread is not in the list prints as a thread of its own. The local agent
+/// session is never printed: it is for the author's own tooling, and `--json` carries it.
+pub fn thread(cs: &[CommentDto]) -> String {
+    let mut order: Vec<i64> = vec![];
+    let mut by: std::collections::HashMap<i64, Vec<&CommentDto>> = Default::default();
+    let ids: std::collections::HashSet<i64> = cs.iter().map(|c| c.id).collect();
+    for c in cs {
+        let t = c.thread_id.unwrap_or(c.id);
+        let t = if ids.contains(&t) { t } else { c.id };
+        if !by.contains_key(&t) {
+            order.push(t);
+        }
+        by.entry(t).or_default().push(c);
+    }
+    let mut out = vec![];
+    for t in order {
+        for c in &by[&t] {
+            if c.id == t {
+                // Six spaces: right of REPLY_PREFIX's header column too, so no line of a first comment's body can
+                // pass for a reply's header.
+                out.push(comment_continued(c, "      "));
+                if let Some(from) = c.split_from {
+                    out.push(format!("  (split from #{from})"));
+                }
+            } else {
+                out.push(format!("{REPLY_PREFIX}{}", comment_continued(c, "      ")));
+            }
+        }
+    }
+    out.join("\n")
 }
 
 /// Long text laid out under a header that ends where the text starts: its first line as it is, every further line
@@ -2443,6 +2483,10 @@ mod tests {
             body: "Long text".into(),
             at: now(),
             external_ref: Some("SCRUM-1#c1".into()),
+            thread_id: Some(1),
+            split_from: Some(7),
+            agent: true,
+            local_agent_session: Some("sess-1".into()),
         }
     }
 
@@ -2459,7 +2503,7 @@ mod tests {
         };
         assert_eq!(
             crate::terminal::block(&comment(&c)),
-            "2026-11-10 12:00 dan@example.com: first\n  second \\u{1b}[2J\\u{202e}"
+            "2026-11-10 12:00 dan@example.com (agent) #1: first\n  second \\u{1b}[2J\\u{202e}"
         );
     }
 
@@ -2510,23 +2554,55 @@ mod tests {
             .and(reasons_paths().under("/readiness/reasons"))
             .long(&["/story/description", "/epic/brief", "/initiative/brief"]);
         let shown = assert_one_line(&ctx, &paths, context_markdown);
-        assert_shown(
-            &shown,
-            &[
-                "/story/title",
-                "/story/criteria/0/text",
+        // The whole list, not only some fields: a renderer that printed `/comments/0/local_agent_session` would fail.
+        assert_eq!(
+            shown,
+            [
+                "/blockers/0/owner",
                 "/blockers/0/title",
-                "/epic/title",
-                "/initiative/title",
-                "/required_decisions/0/title",
-                "/required_decisions/0/decider",
-                "/required_decisions/0/record/path",
-                "/required_decisions/0/record/repo",
-                "/required_decisions/0/record/record_id",
-                "/required_decisions/0/check/status",
-                "/required_decisions/0/pr_url",
                 "/comments/0/author",
+                "/epic/external_ref",
+                "/epic/title",
+                "/initiative/external_ref",
+                "/initiative/horizon",
+                "/initiative/owner",
+                "/initiative/target_month",
+                "/initiative/title",
                 "/readiness/reasons/0/title",
+                "/readiness/reasons/1/title",
+                "/readiness/reasons/2/title",
+                "/readiness/reasons/3/title",
+                "/readiness/reasons/4/title",
+                "/readiness/reasons/5/status",
+                "/readiness/reasons/5/title",
+                "/readiness/reasons/6/superseded_by",
+                "/readiness/reasons/6/title",
+                "/readiness/reasons/7/owner",
+                "/readiness/reasons/8/owner",
+                "/required_decisions/0/check/status",
+                "/required_decisions/0/decider",
+                "/required_decisions/0/pr_url",
+                "/required_decisions/0/record/path",
+                "/required_decisions/0/record/record_id",
+                "/required_decisions/0/record/repo",
+                "/required_decisions/0/title",
+                "/story/criteria/0/text",
+                "/story/external_ref",
+                "/story/labels/0",
+                "/story/labels/1",
+                "/story/links/0/item/title",
+                "/story/links/0/label",
+                "/story/owner",
+                "/story/promise/own/by",
+                "/story/promise/own/to",
+                "/story/prs/0/repo",
+                "/story/prs/0/title",
+                "/story/prs/0/url",
+                "/story/title",
+                "/story/urgent_mark/by",
+                "/story/urgent_mark/reason",
+                "/story/web_links/0/title",
+                "/story/web_links/0/url",
             ],
         );
     }
@@ -2584,10 +2660,155 @@ mod tests {
                 ..full_comment()
             },
         ];
-        assert_shown(
-            &assert_one_line(&cs, &comment_paths().under("/*"), |cs| comments(cs)),
-            &["/0/author", "/1/author"],
+        // The whole list: a renderer that also printed `local_agent_session` would add a path here.
+        assert_eq!(
+            assert_one_line(&cs, &comment_paths().under("/*"), |cs| comments(cs)),
+            ["/0/author", "/1/author"]
         );
+    }
+
+    /// A thread: every author on its line, nothing else one-line printed, and never the local agent session.
+    #[test]
+    fn a_threads_authors_stay_on_their_lines_and_no_session_is_printed() {
+        let cs = vec![
+            full_comment(),
+            CommentDto {
+                id: 2,
+                author: "eva@example.com".into(),
+                ..full_comment()
+            },
+        ];
+        let paths = comment_paths().under("/*");
+        let shown = assert_one_line(&cs, &paths, |cs| thread(cs));
+        assert_eq!(shown, ["/0/author", "/1/author"]);
+        assert!(!thread(&cs).contains("sess-1"), "{}", thread(&cs));
+        assert!(!thread(&cs).contains("local_agent_session"));
+    }
+
+    /// Catches: any body in a thread that forges a header at a first comment's column ("") or a reply's
+    /// (REPLY_PREFIX). Both bodies forge, at every column up to the reply column.
+    #[test]
+    fn no_body_in_a_thread_can_pass_for_another_comment() {
+        for k in 0..=REPLY_PREFIX.len() {
+            for body in forged_bodies(&" ".repeat(k)) {
+                let root = CommentDto {
+                    id: 1,
+                    thread_id: Some(1),
+                    body: body.clone(),
+                    ..full_comment()
+                };
+                let reply = CommentDto {
+                    id: 2,
+                    thread_id: Some(1),
+                    author: "eva@example.com".into(),
+                    body: body.clone(),
+                    ..full_comment()
+                };
+                let late = CommentDto {
+                    id: 3,
+                    thread_id: Some(1),
+                    author: "ana@example.com".into(),
+                    body: "ok".into(),
+                    ..full_comment()
+                };
+                let out = thread(&[root.clone(), reply.clone(), late.clone()]);
+                assert_eq!(crate::terminal::block(&out), out, "{out:?}");
+                assert_only_real_comment_headers_with_ids(&out, "", "      ", &[root]);
+                assert_only_real_comment_headers_with_ids(
+                    &out,
+                    REPLY_PREFIX,
+                    "      ",
+                    &[reply, late],
+                );
+            }
+        }
+    }
+
+    /// Catches: replies printed under the wrong thread, or out of order, when the server interleaves threads.
+    #[test]
+    fn replies_print_under_their_thread_in_order() {
+        let a = CommentDto {
+            id: 1,
+            thread_id: Some(1),
+            body: "a".into(),
+            ..full_comment()
+        };
+        let b = CommentDto {
+            id: 2,
+            thread_id: Some(2),
+            body: "b".into(),
+            ..full_comment()
+        };
+        let a1 = CommentDto {
+            id: 3,
+            thread_id: Some(1),
+            body: "a1".into(),
+            ..full_comment()
+        };
+        let split = CommentDto {
+            id: 5,
+            thread_id: Some(5),
+            split_from: Some(7),
+            agent: false,
+            body: "s".into(),
+            ..full_comment()
+        };
+        let orphan = CommentDto {
+            id: 4,
+            thread_id: Some(99),
+            body: "o".into(),
+            ..full_comment()
+        };
+        let out = thread(&[a, b, a1, orphan, split]);
+        let at = |s: &str| out.find(s).unwrap();
+        assert!(at("#1:") < at("#3:") && at("#3:") < at("#2:"), "{out}");
+        // An orphan reply (its thread is not in the list) prints as a thread of its own, at column 0.
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("#4:") && l.starts_with("2026-")),
+            "{out}"
+        );
+        // The split line follows its root's header directly; a comment without an agent has no "(agent)".
+        assert!(out.contains("#5: s\n  (split from #7)"), "{out}");
+        let five = lines.iter().find(|l| l.contains("#5:")).unwrap();
+        assert!(!five.contains("(agent)"), "{out}");
+    }
+
+    /// As `assert_only_real_comment_headers`, for headers that carry the comment's id (`<time> <author> #<id>: `),
+    /// with the same guard that a body's continuation sits right of the header column.
+    fn assert_only_real_comment_headers_with_ids(
+        out: &str,
+        prefix: &str,
+        continuation: &str,
+        cs: &[CommentDto],
+    ) {
+        assert!(
+            continuation.len() > prefix.len() && continuation.trim().is_empty(),
+            "{continuation:?} must be spaces right of {prefix:?}"
+        );
+        let printed = crate::terminal::block(out);
+        let real: Vec<String> = cs
+            .iter()
+            .map(|c| {
+                format!(
+                    "{prefix}{} {}{} #{}: ",
+                    c.at.format("%Y-%m-%d %H:%M"),
+                    c.author,
+                    if c.agent { " (agent)" } else { "" },
+                    c.id
+                )
+            })
+            .collect();
+        let headers: Vec<&str> = printed
+            .lines()
+            .filter(|l| looks_like_a_comment_header(l, prefix))
+            .collect();
+        assert_eq!(headers.len(), real.len(), "{headers:?} in\n{printed}");
+        for (h, r) in headers.iter().zip(&real) {
+            assert!(h.starts_with(r.as_str()), "{h:?} is not {r:?}");
+        }
     }
 
     /// Bodies that try to print a comment by another author where a renderer puts one, at `prefix`: after a line break
@@ -2645,7 +2866,15 @@ mod tests {
         let printed = crate::terminal::block(out);
         let real: Vec<String> = cs
             .iter()
-            .map(|c| format!("{prefix}{} {}: ", c.at.format("%Y-%m-%d %H:%M"), c.author))
+            .map(|c| {
+                format!(
+                    "{prefix}{} {}{} #{}: ",
+                    c.at.format("%Y-%m-%d %H:%M"),
+                    c.author,
+                    if c.agent { " (agent)" } else { "" },
+                    c.id
+                )
+            })
             .collect();
         let headers: Vec<&str> = printed
             .lines()
@@ -2713,7 +2942,7 @@ mod tests {
         }
         assert_eq!(
             comment(&full_comment()),
-            "2026-11-10 12:00 dan@example.com: Long text"
+            "2026-11-10 12:00 dan@example.com (agent) #1: Long text"
         );
     }
 
@@ -2729,7 +2958,7 @@ mod tests {
         }
         assert_eq!(
             comments(&[full_comment()]),
-            "comments:\n  - 2026-11-10 12:00 dan@example.com: Long text"
+            "comments:\n  - 2026-11-10 12:00 dan@example.com (agent) #1: Long text"
         );
     }
 

@@ -47,6 +47,7 @@ fn run<'a>(
             body: input.body,
             idempotency_key: Some(input.idempotency_key),
             attachments: Vec::new(),
+            ..Default::default()
         };
         let (item, decision, made) = match (input.item, input.decision) {
             (Some(item), None) => {

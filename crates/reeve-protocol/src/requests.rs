@@ -223,7 +223,7 @@ pub struct EditDecision {
     pub reversibility: Option<Option<Reversibility>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 pub struct AddComment {
     pub body: String,
     /// Caller-chosen key that makes a retried comment safe: a repeat returns the thread with the first comment only.
@@ -233,6 +233,15 @@ pub struct AddComment {
     /// that is gone is ignored; one that belongs to another item or person refuses the write.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<uuid::Uuid>,
+    /// The thread this comment replies to: its first comment's id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<i64>,
+    /// Starts a thread that continues the conversation of this comment, on any item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_from: Option<i64>,
+    /// The local agent session writing this comment (the CLI sends it inside herdr).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_agent_session: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

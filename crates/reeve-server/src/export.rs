@@ -112,7 +112,12 @@ pub async fn export_document_in(
         .await?;
     let sprints = src.handlers.export_sprints(&mut tx).await?;
     let decisions = src.handlers.export_decisions(&mut tx).await?;
-    let comments = src.handlers.export_comments(&mut tx).await?;
+    let mut comments = src.handlers.export_comments(&mut tx).await?;
+    // Only a comment's author reads its session (kb/ADR-0034 R5); the export is the readable record, and the
+    // restore source is the database dump.
+    for c in &mut comments {
+        c.local_agent_session = None;
+    }
     let attachments = src.handlers.export_attachments(&mut tx).await?;
     let item_links = src.handlers.export_item_links(&mut tx).await?;
     let web_links = src.handlers.export_web_links(&mut tx).await?;
