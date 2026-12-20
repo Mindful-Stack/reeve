@@ -185,7 +185,8 @@ async fn a_first_comment_is_its_own_thread() {
 
 /// Catches: a reply that can take its id before the earlier reply in the same thread commits. That is the gap
 /// that would let a delivery cursor skip a comment (kb/ADR-0034 R1, F7). The second transaction must block on
-/// `lock_thread` until the first commits, so its id is larger *and* it becomes visible later.
+/// the thread lock that `insert_comment` itself takes until the first commits, so its id is larger *and* it becomes
+/// visible later. Neither transaction calls `lock_thread` here: `insert_comment` alone must do the blocking.
 #[tokio::test]
 async fn a_second_reply_waits_for_the_first_to_commit() {
     let (_db, pool) = common::pg().await;
@@ -202,10 +203,6 @@ async fn a_second_reply_waits_for_the_first_to_commit() {
     tx.commit().await.unwrap();
 
     let mut t1 = pool.begin().await.unwrap();
-    assert_eq!(
-        ports.comments.lock_thread(&mut t1, root).await.unwrap(),
-        Some(on.clone())
-    );
     let (first, _) = ports
         .comments
         .insert_comment(&mut t1, &on, &new("eva@example.com", Some(root)))
@@ -219,7 +216,6 @@ async fn a_second_reply_waits_for_the_first_to_commit() {
     let (p2, pool2, on2) = (ports.clone(), pool.clone(), on.clone());
     let second = tokio::spawn(async move {
         let mut t2 = pool2.begin().await.unwrap();
-        p2.comments.lock_thread(&mut t2, root).await.unwrap();
         let (id, _) = p2
             .comments
             .insert_comment(&mut t2, &on2, &new("ana@example.com", Some(root)))
@@ -255,6 +251,27 @@ async fn a_second_reply_waits_for_the_first_to_commit() {
     t1.commit().await.unwrap();
     let second = second.await.unwrap();
     assert!(second > first, "{second} must be after {first}");
+}
+
+/// Catches: `lock_thread` answering a thread's target wrongly, which a reply's same-target check relies on.
+#[tokio::test]
+async fn lock_thread_answers_the_threads_target() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool.clone());
+    let s = story(&h, &ctx("dan@example.com")).await;
+    let ports = make_planning_ports(pool.clone());
+    let on = CommentTarget::Item(ItemType::Story, s.clone());
+    let mut tx = pool.begin().await.unwrap();
+    let (root, _) = ports
+        .comments
+        .insert_comment(&mut tx, &on, &new("dan@example.com", None))
+        .await
+        .unwrap();
+    assert_eq!(
+        ports.comments.lock_thread(&mut tx, root).await.unwrap(),
+        Some(on)
+    );
+    tx.commit().await.unwrap();
 }
 
 /// Catches: a lock that accepts a reply's id as a thread (R1: no reply to a reply).

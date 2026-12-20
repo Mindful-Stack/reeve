@@ -54,12 +54,23 @@ pub fn parse_answer(line: &str) -> Result<serde_json::Value, HerdrError> {
         let code = err["code"].as_str().unwrap_or("error");
         let message = err["message"].as_str().unwrap_or("");
         let mut why = format!("{code}: {message}");
-        why.truncate(300);
+        truncate_at_boundary(&mut why, 300);
         return Err(HerdrError::Refused(why));
     }
     v.get("result")
         .cloned()
         .ok_or_else(|| HerdrError::Unreadable("no result".into()))
+}
+
+/// Cuts `s` to at most `max` bytes without splitting a character: `String::truncate` panics inside one.
+fn truncate_at_boundary(s: &mut String, max: usize) {
+    if s.len() > max {
+        let mut end = max;
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        s.truncate(end);
+    }
 }
 
 fn unreachable(socket: &Path, e: impl ToString) -> HerdrError {
@@ -217,6 +228,23 @@ pub async fn local_agent_session() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Catches: a refusal whose message crosses byte 300 inside a multibyte character panicking the CLI, which
+    /// would turn a comment that is only missing its agent mark into a crash.
+    #[test]
+    fn a_long_multibyte_refusal_is_cut_at_a_character_boundary() {
+        // 'å' is 2 bytes, so with the 5-byte prefix "bad: " byte 300 falls inside one.
+        let line =
+            serde_json::json!({"error": {"code": "bad", "message": "å".repeat(200)}}).to_string();
+        let Err(HerdrError::Refused(why)) = parse_answer(&line) else {
+            panic!("expected a refusal");
+        };
+        assert!(why.len() <= 300, "{}", why.len());
+        assert!(why.starts_with("bad: å"));
+        let mut s = "é".repeat(200);
+        truncate_at_boundary(&mut s, 301);
+        assert_eq!(s.len(), 300);
+    }
 
     /// Catches: a session looked up outside herdr (`HERDR_ENV` unset or not `1`), or with a blank pane id. Either
     /// would mark a person's comment as an agent's, or query a stranger's socket.
