@@ -1,9 +1,12 @@
 use super::*;
-use crate::{CommentTarget, Conversation, NewComment, check_body};
+use crate::{Answerer, CommentTarget, Conversation, NewComment, check_answer, check_body};
+use reeve_protocol::Via;
 use reeve_protocol::{CommentDto, Key};
 
 impl Handlers {
     /// `idem` is the caller's idempotency key: a repeat returns the first comment's id and writes nothing.
+    /// This and the other `comment_*` wrappers are kept for tests and old call sites; production goes through
+    /// `comment_on`.
     pub async fn comment_story(
         &self,
         c: &Ctx,
@@ -68,21 +71,8 @@ impl Handlers {
         .await
     }
 
-    /// A comment on any item by its key; every target goes through `comment_on`. `idem` as for `comment_story`.
-    pub async fn comment_item(
-        &self,
-        c: &Ctx,
-        item: ItemType,
-        on: &Key,
-        body: &str,
-        idem: Option<&str>,
-    ) -> Result<i64, HandlerError> {
-        self.comment_item_attaching(c, item, on, body, idem, &[])
-            .await
-            .map(|(id, _)| id)
-    }
-
-    /// `comment_item` claiming `attachments` for the item (see `comment_on`).
+    /// A comment on any item by its key, claiming `attachments` (see `comment_on`). Kept for tests and old call
+    /// sites; production goes through `comment_on`.
     pub async fn comment_item_attaching(
         &self,
         c: &Ctx,
@@ -118,18 +108,16 @@ impl Handlers {
     ) -> Result<(i64, bool), HandlerError> {
         check_body(body).map_err(HandlerError::Validation)?;
         conv.check().map_err(HandlerError::Validation)?;
-        let (entity, key) = match on {
+        let (entity, key) = entity_of(on);
+        match on {
             CommentTarget::Item(ItemType::Story, k) => {
                 self.ports.stories.get_story(k).await?;
-                ("story", k.to_string())
             }
             CommentTarget::Item(ItemType::Epic, k) => {
                 self.ports.epics.get_epic(k).await?;
-                ("epic", k.to_string())
             }
             CommentTarget::Item(ItemType::Initiative, k) => {
                 self.ports.initiatives.get_initiative(k).await?;
-                ("initiative", k.to_string())
             }
             CommentTarget::Decision(id) => {
                 if !attachments.is_empty() {
@@ -138,9 +126,8 @@ impl Handlers {
                     ));
                 }
                 self.ports.decisions.get_decision(*id).await?;
-                ("decision", id.to_string())
             }
-        };
+        }
         let attachments = attachment_ids(attachments)?;
         let mut tx = self.pool.begin().await?;
         // A replay is answered before any check that its own first write could now fail (an answer finds its ask
@@ -166,6 +153,13 @@ impl Handlers {
                 Some(_) => {}
             }
         }
+        // A retry that overlapped its first attempt waited on the lock above: replay it, as above.
+        if let Some(k) = idem
+            && let Some(id) = self.ports.comments.comment_by_key(&mut tx, k).await?
+        {
+            tx.rollback().await?;
+            return Ok((id, false));
+        }
         if let Some(from) = conv.split_from
             && self
                 .ports
@@ -175,6 +169,23 @@ impl Handlers {
                 .is_none()
         {
             return Err(HandlerError::Validation(format!("{from} is not a comment")));
+        }
+        // The thread is locked above, the ask here: every path takes them in that order, so two answers cannot deadlock.
+        if let Some(ask) = conv.answers {
+            let Some((facts, _)) = self.ports.comments.lock_ask(&mut tx, ask).await? else {
+                return Err(HandlerError::Validation(format!("{ask} is not an ask")));
+            };
+            check_answer(
+                &facts,
+                &Answerer {
+                    email: reeve_protocol::normalise_email(&c.actor),
+                    thread_id: conv.reply_to,
+                    interactive: c.via == Via::Interactive,
+                    through_mcp: c.client.is_some(),
+                    local_agent_session: conv.local_agent_session.is_some(),
+                },
+            )
+            .map_err(HandlerError::Validation)?;
         }
         let (id, inserted) = self
             .ports
@@ -198,11 +209,59 @@ impl Handlers {
             tx.rollback().await?;
             return Ok((id, false));
         }
+        if !conv.mentions.is_empty() {
+            self.ports
+                .comments
+                .insert_mentions(&mut tx, id, &conv.mentions)
+                .await?;
+        }
+        if !conv.asks.is_empty() {
+            self.ports
+                .comments
+                .insert_ask(&mut tx, id, &conv.asks)
+                .await?;
+        }
+        if let Some(ask) = conv.answers {
+            self.ports.comments.set_answered(&mut tx, ask, id).await?;
+        }
         if let CommentTarget::Item(item, k) = on {
             self.claim_attachments(&mut tx, c, &attachments, *item, k)
                 .await?;
         }
         let thread = conv.reply_to.unwrap_or(id);
+        let mut payload = serde_json::json!({"comment_id": id, "thread_id": thread});
+        if let Some(ask) = conv.answers {
+            payload["answers"] = ask.into();
+        }
+        self.activity
+            .record(&mut tx, self.rec(c, entity, &key, "commented", payload))
+            .await?;
+        tx.commit().await?;
+        Ok((id, true))
+    }
+
+    /// kb/ADR-0034 R3: the asker, or an admin (`admin` is told by the route), withdraws an open ask.
+    pub async fn withdraw_ask(&self, c: &Ctx, ask: i64, admin: bool) -> Result<(), HandlerError> {
+        let mut tx = self.pool.begin().await?;
+        let Some((facts, on)) = self.ports.comments.lock_ask(&mut tx, ask).await? else {
+            return Err(HandlerError::NotFound);
+        };
+        if !admin
+            && reeve_protocol::normalise_email(&facts.asker)
+                != reeve_protocol::normalise_email(&c.actor)
+        {
+            return Err(HandlerError::Forbidden);
+        }
+        if !facts.open {
+            return Err(HandlerError::Validation(
+                "this ask is already answered or withdrawn".into(),
+            ));
+        }
+        self.ports
+            .comments
+            .set_withdrawn(&mut tx, ask, &c.actor, c.now)
+            .await?;
+        let (entity, key) = entity_of(&on);
         self.activity
             .record(
                 &mut tx,
@@ -210,13 +269,25 @@ impl Handlers {
                     c,
                     entity,
                     &key,
-                    "commented",
-                    serde_json::json!({"comment_id": id, "thread_id": thread}),
+                    "ask_withdrawn",
+                    serde_json::json!({"comment_id": ask}),
                 ),
             )
             .await?;
         tx.commit().await?;
-        Ok((id, true))
+        Ok(())
+    }
+
+    /// Open asks that wait on `email` (kb/ADR-0034 R3: "waiting on" means the open asks), oldest first.
+    pub async fn waiting_on(
+        &self,
+        email: &str,
+    ) -> Result<Vec<reeve_protocol::WaitingDto>, HandlerError> {
+        Ok(self
+            .ports
+            .comments
+            .waiting_on(&reeve_protocol::normalise_email(email))
+            .await?)
     }
 
     pub async fn comments_for_item(
@@ -233,5 +304,14 @@ impl Handlers {
 
     pub async fn comments_for_decision(&self, id: i64) -> Result<Vec<CommentDto>, HandlerError> {
         Ok(self.ports.comments.list_comments_for_decision(id).await?)
+    }
+}
+
+fn entity_of(on: &CommentTarget) -> (&'static str, String) {
+    match on {
+        CommentTarget::Item(ItemType::Story, k) => ("story", k.to_string()),
+        CommentTarget::Item(ItemType::Epic, k) => ("epic", k.to_string()),
+        CommentTarget::Item(ItemType::Initiative, k) => ("initiative", k.to_string()),
+        CommentTarget::Decision(id) => ("decision", id.to_string()),
     }
 }

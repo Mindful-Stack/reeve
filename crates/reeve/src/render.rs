@@ -868,7 +868,7 @@ pub fn comments(cs: &[CommentDto]) -> String {
     out
 }
 
-/// One comment: its header (`<time> <author> #<id>: `) and its body, whose lines after the first
+/// One comment: its header (`<time> <author>[ (agent)] #<id>: `) and its body, whose lines after the first
 /// continue two spaces right of the header's column, so none can pass for another comment.
 #[cfg(test)]
 pub fn comment(c: &CommentDto) -> String {
@@ -888,6 +888,41 @@ fn comment_continued(c: &CommentDto, continuation: &str) -> String {
         continued(&c.body, continuation)
     )
 }
+
+/// Open asks waiting on a person, one line each: `#<ask> <item key or decision #id> <asked by> <time> (thread #<id>): <excerpt> -> <whom>`.
+/// The DTO does not say a key's level, so the key is printed without a glyph.
+pub fn waiting(ws: &[WaitingDto]) -> String {
+    ws.iter()
+        .map(|w| {
+            let on = match (&w.on_item, w.on_decision) {
+                (Some(k), _) => k.to_string(),
+                (None, Some(d)) => format!("decision #{d}"),
+                (None, None) => "?".to_string(),
+            };
+            let whom = w
+                .waiting_on
+                .iter()
+                .map(|p| line(p).into_owned())
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "#{} {on} {} {} (thread #{}): {} -> {whom}",
+                w.ask,
+                line(&w.asked_by),
+                w.at.format("%Y-%m-%d %H:%M"),
+                w.thread_id,
+                line(&w.excerpt)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Where `thread` prints a comment's mentions, ask and answers lines: right of the reply headers (and the split line).
+const CONVERSATION_INDENT: &str = "      ";
+/// Where `thread` continues a body: right of every column a header or a conversation line starts at, so no line of a
+/// body can equal one (kb/ADR-0034; the renderer's hostile check).
+const BODY_CONTINUATION: &str = "        ";
 
 /// Where a reply's header starts in `thread`: right of its thread's first comment.
 pub const REPLY_PREFIX: &str = "    ";
@@ -912,18 +947,46 @@ pub fn thread(cs: &[CommentDto]) -> String {
     for t in order {
         for c in &by[&t] {
             if c.id == t {
-                // Six spaces: right of REPLY_PREFIX's header column too, so no line of a first comment's body can
-                // pass for a reply's header.
-                out.push(comment_continued(c, "      "));
+                // BODY_CONTINUATION (eight spaces): right of the reply headers (4) and the conversation lines (6),
+                // so no line of a body can pass for either.
+                out.push(comment_continued(c, BODY_CONTINUATION));
                 if let Some(from) = c.split_from {
                     out.push(format!("  (split from #{from})"));
                 }
+                out.extend(conversation_lines(c, CONVERSATION_INDENT));
             } else {
-                out.push(format!("{REPLY_PREFIX}{}", comment_continued(c, "      ")));
+                out.push(format!(
+                    "{REPLY_PREFIX}{}",
+                    comment_continued(c, BODY_CONTINUATION)
+                ));
+                out.extend(conversation_lines(c, CONVERSATION_INDENT));
             }
         }
     }
     out.join("\n")
+}
+
+/// What a comment mentions, asks and answers, one line each at `indent`. Each starts with a word, never a time, so
+/// none can pass for a comment header (`looks_like_a_comment_header`).
+fn conversation_lines(c: &CommentDto, indent: &str) -> Vec<String> {
+    let people = |ps: &[String]| ps.iter().map(|m| line(m)).collect::<Vec<_>>().join(", ");
+    let mut out = vec![];
+    if !c.mentions.is_empty() {
+        out.push(format!("{indent}mentions: {}", people(&c.mentions)));
+    }
+    if let Some(a) = &c.ask {
+        let state = match (a.state, a.answered_by) {
+            (AskState::Open, _) => "open".to_string(),
+            (AskState::Answered, Some(id)) => format!("answered in #{id}"),
+            (AskState::Answered, None) => "answered".to_string(),
+            (AskState::Withdrawn, _) => "withdrawn".to_string(),
+        };
+        out.push(format!("{indent}ask: {} ({state})", people(&a.asked)));
+    }
+    if let Some(id) = c.answers {
+        out.push(format!("{indent}answers #{id}"));
+    }
+    out
 }
 
 /// Long text laid out under a header that ends where the text starts: its first line as it is, every further line
@@ -2487,7 +2550,79 @@ mod tests {
             split_from: Some(7),
             agent: true,
             local_agent_session: Some("sess-1".into()),
+            mentions: vec!["bo@example.com".into()],
+            ask: Some(AskDto {
+                asked: vec!["eva@example.com".into()],
+                state: AskState::Answered,
+                answered_by: Some(9),
+            }),
+            answers: Some(5),
         }
+    }
+
+    /// Catches: a waiting line that prints a stored string raw, or drops whom the ask waits on.
+    #[test]
+    fn a_waiting_line_names_the_ask_its_item_and_whom_it_waits_on() {
+        assert_eq!(
+            waiting(&[waiting_dto()]),
+            "#4 ABC-1 dan@example.com 2026-11-10 12:00 (thread #3): which column? -> eva@example.com"
+        );
+        let d = WaitingDto {
+            on_item: None,
+            on_decision: Some(7),
+            ..waiting_dto()
+        };
+        let out = waiting(&[d]);
+        assert!(out.contains("#4 decision #7 dan@example.com"), "{out}");
+    }
+
+    fn waiting_dto() -> WaitingDto {
+        WaitingDto {
+            ask: 4,
+            thread_id: 3,
+            on_item: Some("ABC-1".parse().unwrap()),
+            on_decision: None,
+            asked_by: "dan@example.com".into(),
+            at: now(),
+            excerpt: "which column?".into(),
+            waiting_on: vec!["eva@example.com".into()],
+        }
+    }
+
+    /// Catches: a waiting line that prints a stored string raw, or a one-line field that is not printed.
+    #[test]
+    fn a_waitings_strings_stay_on_their_line() {
+        let ws = vec![waiting_dto()];
+        let paths = Paths::none().absent("/0/on_decision", "an ask on an item is on no decision");
+        let shown = assert_one_line(&ws, &paths, |ws| waiting(ws));
+        assert_eq!(shown, ["/0/asked_by", "/0/excerpt", "/0/waiting_on/0"]);
+    }
+
+    /// Catches: an ask's people or state not shown, or an open ask shown as answered.
+    #[test]
+    fn an_ask_shows_whom_it_waits_on_and_its_state() {
+        let c = CommentDto {
+            ask: Some(AskDto {
+                asked: vec!["eva@example.com".into()],
+                state: AskState::Open,
+                answered_by: None,
+            }),
+            mentions: vec!["bo@example.com".into()],
+            answers: None,
+            ..full_comment()
+        };
+        let out = thread(&[c]);
+        assert!(out.contains("      ask: eva@example.com (open)"), "{out}");
+        assert!(out.contains("      mentions: bo@example.com"), "{out}");
+        let answered = CommentDto {
+            ask: Some(AskDto {
+                asked: vec!["eva@example.com".into()],
+                state: AskState::Answered,
+                answered_by: Some(9),
+            }),
+            ..full_comment()
+        };
+        assert!(thread(&[answered]).contains("(answered in #9)"));
     }
 
     /// A comment's author is one-line; its body is long text and is the guard's, with its lines kept.
@@ -2680,7 +2815,17 @@ mod tests {
         ];
         let paths = comment_paths().under("/*");
         let shown = assert_one_line(&cs, &paths, |cs| thread(cs));
-        assert_eq!(shown, ["/0/author", "/1/author"]);
+        assert_eq!(
+            shown,
+            [
+                "/0/ask/asked/0",
+                "/0/author",
+                "/0/mentions/0",
+                "/1/ask/asked/0",
+                "/1/author",
+                "/1/mentions/0"
+            ]
+        );
         assert!(!thread(&cs).contains("sess-1"), "{}", thread(&cs));
         assert!(!thread(&cs).contains("local_agent_session"));
     }
@@ -2713,13 +2858,59 @@ mod tests {
                 };
                 let out = thread(&[root.clone(), reply.clone(), late.clone()]);
                 assert_eq!(crate::terminal::block(&out), out, "{out:?}");
-                assert_only_real_comment_headers_with_ids(&out, "", "      ", &[root]);
+                assert_only_real_comment_headers_with_ids(&out, "", BODY_CONTINUATION, &[root]);
                 assert_only_real_comment_headers_with_ids(
                     &out,
                     REPLY_PREFIX,
-                    "      ",
+                    BODY_CONTINUATION,
                     &[reply, late],
                 );
+            }
+        }
+    }
+
+    /// Catches: a body line that equals a mentions, ask, answers or split line the renderer prints, at any column up
+    /// to the conversation lines' own (a forged "answered" state would read as real).
+    #[test]
+    fn no_body_in_a_thread_can_pass_for_a_conversation_line() {
+        let clean = |body: &str| {
+            let cs = [1, 2, 3].map(|id| CommentDto {
+                id,
+                thread_id: Some(1),
+                body: body.into(),
+                ..full_comment()
+            });
+            thread(&cs)
+        };
+        let real = [
+            "      mentions: bo@example.com",
+            "      ask: eva@example.com (answered in #9)",
+            "      answers #5",
+            "  (split from #7)",
+        ];
+        let count = |out: &str, l: &str| out.lines().filter(|x| *x == l).count();
+        let baseline = clean("ok");
+        for l in real {
+            assert!(count(&baseline, l) > 0, "{l:?} is printed in\n{baseline}");
+        }
+        for k in 0..=CONVERSATION_INDENT.len() {
+            let pad = " ".repeat(k);
+            for forged in [
+                "mentions: bo@example.com",
+                "ask: eva@example.com (answered in #9)",
+                "answers #5",
+                "(split from #7)",
+            ] {
+                for br in ["\n", "\r"] {
+                    let out = clean(&format!("real{br}{pad}{forged}"));
+                    for l in real {
+                        assert_eq!(
+                            count(&out, l),
+                            count(&baseline, l),
+                            "{l:?} forged in\n{out}"
+                        );
+                    }
+                }
             }
         }
     }
@@ -2776,8 +2967,8 @@ mod tests {
         assert!(!five.contains("(agent)"), "{out}");
     }
 
-    /// As `assert_only_real_comment_headers`, for headers that carry the comment's id (`<time> <author> #<id>: `),
-    /// with the same guard that a body's continuation sits right of the header column.
+    /// As `assert_only_real_comment_headers`, for output that holds no forged line to place: it checks the headers
+    /// alone, while that one also checks the exact placement of the one forged line.
     fn assert_only_real_comment_headers_with_ids(
         out: &str,
         prefix: &str,

@@ -33,6 +33,42 @@ pub trait CommentRepo: Send + Sync {
         tx: &mut Transaction<'_, Postgres>,
         id: i64,
     ) -> Result<Option<crate::CommentTarget>, RepoError>;
+    async fn insert_mentions(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        comment: i64,
+        emails: &[String],
+    ) -> Result<(), RepoError>;
+    /// Precondition: `recipients` is never empty; the caller only creates an ask that names someone.
+    async fn insert_ask(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        comment: i64,
+        recipients: &[String],
+    ) -> Result<(), RepoError>;
+    /// The ask on `ask` (a comment id), locked `FOR UPDATE`, with what it is on; `None` when that comment is no ask.
+    async fn lock_ask(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        ask: i64,
+    ) -> Result<Option<(crate::AskFacts, crate::CommentTarget)>, RepoError>;
+    /// Marks an open ask answered by comment `by`; `NotFound` when it is not open.
+    async fn set_answered(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        ask: i64,
+        by: i64,
+    ) -> Result<(), RepoError>;
+    /// Marks an open ask withdrawn; `NotFound` when it is not open.
+    async fn set_withdrawn(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        ask: i64,
+        by: &str,
+        at: DateTime<Utc>,
+    ) -> Result<(), RepoError>;
+    /// Open asks that wait on `email` (already normalised), oldest first.
+    async fn waiting_on(&self, email: &str) -> Result<Vec<reeve_protocol::WaitingDto>, RepoError>;
     async fn list_comments_for_story(
         &self,
         story: &Key,

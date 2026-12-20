@@ -67,8 +67,64 @@ impl Conversation {
                 ));
             }
         }
+        if self.answers.is_some() && self.reply_to.is_none() {
+            return Err("an answer is a reply in the ask's thread".into());
+        }
+        let mut seen = std::collections::HashSet::new();
+        for p in self.mentions.iter().chain(&self.asks) {
+            if !seen.insert(p.as_str()) {
+                return Err(format!(
+                    "{p} is named twice: a person is mentioned or asked once"
+                ));
+            }
+        }
+        if seen.len() > PEOPLE_MAX {
+            return Err(format!("at most {PEOPLE_MAX} people per comment"));
+        }
         Ok(())
     }
+}
+
+/// An ask as it stands, read under its row lock. Emails must already be `reeve_protocol::normalise_email`d by
+/// the caller: `check_answer` compares them as bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskFacts {
+    pub thread_id: i64,
+    pub asker: String,
+    pub recipients: Vec<String>,
+    pub open: bool,
+}
+
+/// Who is answering, and how (kb/ADR-0034 R3). `email` must already be `reeve_protocol::normalise_email`d.
+#[derive(Debug, Clone)]
+pub struct Answerer {
+    pub email: String,
+    pub thread_id: Option<i64>,
+    pub interactive: bool,
+    pub through_mcp: bool,
+    pub local_agent_session: bool,
+}
+
+/// kb/ADR-0034 R3: answered only by a comment in its thread, from a person asked, through an interactive token,
+/// carrying no local agent session and not through MCP, while it is open.
+/// Refusals are Validation (exit 1) so the reason reaches the caller; HandlerError::Forbidden carries none.
+pub fn check_answer(ask: &AskFacts, by: &Answerer) -> Result<(), String> {
+    if !ask.open {
+        return Err("this ask is already answered or withdrawn".into());
+    }
+    if by.thread_id != Some(ask.thread_id) {
+        return Err("an answer is a reply in the ask's thread".into());
+    }
+    if !ask.recipients.iter().any(|r| r == &by.email) {
+        return Err("only a person asked can answer".into());
+    }
+    if !by.interactive || by.through_mcp || by.local_agent_session {
+        return Err(
+            "an ask is answered by its person, interactively: not by an agent, a token or a connected app"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -148,5 +204,151 @@ mod tests {
     #[test]
     fn the_trimmed_body_is_what_is_counted() {
         assert!(check_body(&format!("{}\n", "å".repeat(BODY_MAX_CHARS))).is_ok());
+    }
+
+    fn facts() -> AskFacts {
+        AskFacts {
+            thread_id: 10,
+            asker: "dan@example.com".into(),
+            recipients: vec!["eva@example.com".into()],
+            open: true,
+        }
+    }
+    fn by(email: &str) -> Answerer {
+        Answerer {
+            email: email.into(),
+            thread_id: Some(10),
+            interactive: true,
+            through_mcp: false,
+            local_agent_session: false,
+        }
+    }
+
+    /// Catches each path to an answer kb/ADR-0034 R3 forbids; every line breaks one condition only.
+    #[test]
+    fn only_a_person_asked_answers_interactively_in_the_thread() {
+        let eva = "eva@example.com";
+        assert!(check_answer(&facts(), &by(eva)).is_ok());
+        assert!(
+            check_answer(&facts(), &by("bo@example.com")).is_err(),
+            "not asked"
+        );
+        assert!(
+            check_answer(
+                &facts(),
+                &Answerer {
+                    thread_id: Some(11),
+                    ..by(eva)
+                }
+            )
+            .is_err(),
+            "other thread"
+        );
+        assert!(
+            check_answer(
+                &facts(),
+                &Answerer {
+                    thread_id: None,
+                    ..by(eva)
+                }
+            )
+            .is_err(),
+            "not a reply"
+        );
+        assert!(
+            check_answer(
+                &facts(),
+                &Answerer {
+                    interactive: false,
+                    ..by(eva)
+                }
+            )
+            .is_err(),
+            "automation token"
+        );
+        assert!(
+            check_answer(
+                &facts(),
+                &Answerer {
+                    through_mcp: true,
+                    ..by(eva)
+                }
+            )
+            .is_err(),
+            "MCP"
+        );
+        assert!(
+            check_answer(
+                &facts(),
+                &Answerer {
+                    local_agent_session: true,
+                    ..by(eva)
+                }
+            )
+            .is_err(),
+            "agent"
+        );
+        assert!(
+            check_answer(
+                &AskFacts {
+                    open: false,
+                    ..facts()
+                },
+                &by(eva)
+            )
+            .is_err(),
+            "closed"
+        );
+    }
+
+    /// Catches: duplicates or over 20 people, which would inflate notifications later.
+    #[test]
+    fn people_are_unique_and_at_most_twenty() {
+        let people = |r: std::ops::Range<usize>| -> Vec<String> {
+            r.map(|i| format!("p{i}@example.com")).collect()
+        };
+        let split = |m: usize, a: usize| Conversation {
+            mentions: people(0..m),
+            asks: people(m..m + a),
+            ..conv()
+        };
+        assert!(split(10, 11).check().is_err(), "21 across both lists");
+        assert!(split(10, 10).check().is_ok(), "20 across both lists");
+        let c = Conversation {
+            mentions: vec!["a@example.com".into(), "a@example.com".into()],
+            ..conv()
+        };
+        assert!(c.check().is_err());
+        let both = Conversation {
+            mentions: vec!["a@example.com".into()],
+            asks: vec!["a@example.com".into()],
+            ..conv()
+        };
+        assert!(
+            both.check().is_err(),
+            "a person is mentioned or asked, not both"
+        );
+    }
+
+    /// Catches: an answer accepted without naming its thread (R3: in its thread).
+    #[test]
+    fn an_answer_is_a_reply() {
+        assert!(
+            Conversation {
+                answers: Some(1),
+                ..conv()
+            }
+            .check()
+            .is_err()
+        );
+        assert!(
+            Conversation {
+                answers: Some(1),
+                reply_to: Some(1),
+                ..conv()
+            }
+            .check()
+            .is_ok()
+        );
     }
 }

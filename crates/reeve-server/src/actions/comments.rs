@@ -71,16 +71,28 @@ pub(crate) async fn add_decision_comment(
     Ok(Commented { id, created })
 }
 
-/// The conversation a request asks for. Plan 1 Task 9 adds people (mentions, asks) and answers.
+/// The conversation a request asks for. Everyone it names must be an allowed user, as an owner must (kb/ADR-0034
+/// R2); emails are normalised.
 pub(crate) fn conversation(
-    _who: &Acting<'_>,
+    who: &Acting<'_>,
     b: &AddComment,
 ) -> Result<reeve_planning::Conversation, AppError> {
+    let people = |list: &[String]| -> Result<Vec<String>, AppError> {
+        list.iter()
+            .map(|e| {
+                let e = reeve_protocol::normalise_email(e);
+                super::allowed_owner(who.policy, Some(e.clone()))?;
+                Ok(e)
+            })
+            .collect()
+    };
     Ok(reeve_planning::Conversation {
         reply_to: b.reply_to,
         split_from: b.split_from,
+        mentions: people(&b.mention)?,
+        asks: people(&b.ask)?,
+        answers: b.answers,
         local_agent_session: b.local_agent_session.clone(),
-        ..Default::default()
     })
 }
 

@@ -374,7 +374,7 @@ impl PlanningReads for PgPlanningRepo {
         &self,
         tx: &mut Transaction<'_, Postgres>,
     ) -> Result<Vec<reeve_protocol::CommentDto>, RepoError> {
-        let rows = sqlx::query(&format!("SELECT {COMMENT_COLS} FROM comments ORDER BY id"))
+        let rows = sqlx::query(&format!("{COMMENT_SELECT} ORDER BY comments.id"))
             .fetch_all(&mut **tx)
             .await?;
         Ok(rows.iter().map(comment_from).collect())

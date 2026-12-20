@@ -12,7 +12,8 @@
 # The behaviour itself is pinned by tests: tests/handlers.rs
 # recording_a_pull_request_links_updates_and_never_moves_the_story, tests/handlers.rs
 # promises_change_no_readiness_delivery_progress_or_rank, tests/handlers.rs
-# item_links_and_web_links_change_no_readiness_delivery_progress_rank_or_version, tests/rules.rs (move_story's rules) and
+# item_links_and_web_links_change_no_readiness_delivery_progress_rank_or_version, tests/conversations.rs
+# conversation_writes_change_nothing_the_gate_reads, tests/rules.rs (move_story's rules) and
 # tests/sprints.rs moves_never_depend_on_goals.
 # The domain DTO rule judges comments too, deliberately: planning's domain docs must not name a wire DTO either.
 set -euo pipefail
@@ -97,12 +98,12 @@ if [ -d "$planning/handler" ]; then
       if [ -n "$x" ]; then bad+="$f: add_web_link or remove_web_link outside handler/web_links.rs"$'\n'; fi
     fi
   done <<< "$files"
-  # kb/ADR-0014 R4, kb/ADR-0024 R7, kb/ADR-0025 R7, kb/ADR-0031 R3: moving a story never reads sprints, goals, the
+  # kb/ADR-0014 R4, kb/ADR-0024 R7, kb/ADR-0025 R7, kb/ADR-0031 R3, kb/ADR-0034 R6: moving a story never reads sprints, goals, the
   # decision queue's windows or urgency, never writes urgency, and never reads or writes promises, item links, web links
-  # or brief templates.
+  # or brief templates, and (kb/ADR-0034 R6) never reads or writes comments, asks or mentions.
   if [ -f "$moves" ]; then
-    x=$(flat "$moves" | g -oE "${lb}ports\.sprints|active_goals_of_stories|draft_goals_of_stories|decision_lineage_in|${lb}decision_queue(_in)?\(|${lb}decision_context\(|${lb}ports\.urgency|urgency_lineage_in|${lb}urgency_in\(|${lb}ports\.promises|promise_facts_in|promised_between_in|${lb}promise_clock_in\b|active_and_draft_in|${lb}(set|clear)_promise(_in)?\b|${lb}lock_promise_target\b|${lb}write_promise_locked\b|${lb}record_cleared\b|${lb}promise_mark\b|${lb}clear_in\b|${lb}(mark|clear)_urgent\b|${lb}(set|renew|clear)_urgent_mark\b|${lb}urgent_marks_in\b|${lb}war_room_(clear|renew)\b|${lb}ports\.item_links|all_item_links_in|item_links_of|${lb}item_link_dtos_in\b|${lb}link_listing\b|${lb}(add|remove)_item_link(_in)?\b|${lb}ports\.web_links|all_web_links_in|web_links_of|${lb}web_link_dtos_in\b|${lb}(add|remove)_web_link(_in)?\b|[Bb]rief_?[Tt]emplate")
-    if [ -n "$x" ]; then bad+="$moves: reads sprints, goals, urgency or the decision queue, writes urgency, or reads or writes promises, item links, web links or brief templates"$'\n'; fi
+    x=$(flat "$moves" | g -oE "${lb}ports\.sprints|active_goals_of_stories|draft_goals_of_stories|decision_lineage_in|${lb}decision_queue(_in)?\(|${lb}decision_context\(|${lb}ports\.urgency|urgency_lineage_in|${lb}urgency_in\(|${lb}ports\.promises|promise_facts_in|promised_between_in|${lb}promise_clock_in\b|active_and_draft_in|${lb}(set|clear)_promise(_in)?\b|${lb}lock_promise_target\b|${lb}write_promise_locked\b|${lb}record_cleared\b|${lb}promise_mark\b|${lb}clear_in\b|${lb}(mark|clear)_urgent\b|${lb}(set|renew|clear)_urgent_mark\b|${lb}urgent_marks_in\b|${lb}war_room_(clear|renew)\b|${lb}ports\.item_links|all_item_links_in|item_links_of|${lb}item_link_dtos_in\b|${lb}link_listing\b|${lb}(add|remove)_item_link(_in)?\b|${lb}ports\.web_links|all_web_links_in|web_links_of|${lb}web_link_dtos_in\b|${lb}(add|remove)_web_link(_in)?\b|[Bb]rief_?[Tt]emplate|${lb}ports\.comments|CommentRepo|${lb}comment_on\b|${lb}lock_thread\b|${lb}lock_ask\b|${lb}waiting_on\b|${lb}comment_by_key\b|${lb}comment_target\b|${lb}(list_)?comments_for_(story|item|decision)(_in)?\b|${lb}comments_in\b|${lb}story_context\b|${lb}(insert|set)_(ask|answered|withdrawn|mentions)\b|${lb}comment_(story|item|decision)(_attaching)?\b|${lb}withdraw_ask\b|${lb}insert_comment\b")
+    if [ -n "$x" ]; then bad+="$moves: reads sprints, goals, urgency or the decision queue, writes urgency, or reads or writes promises, item links, web links, brief templates, or (kb/ADR-0034 R6) comments, asks or mentions"$'\n'; fi
   fi
   # The webhook path reaches pull requests and story lookup only, and never moves a story: every mention of
   # `ports` in prs.rs must be exactly `ports.pull_requests.<method>` or `ports.stories.get_story`, so an alias

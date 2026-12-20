@@ -31,6 +31,17 @@ pub enum Comment {
         /// Start a new thread that continues the conversation of this comment (any item's).
         #[arg(long)]
         split_from: Option<i64>,
+        /// Mention a person (an allowed user's email); repeat for more.
+        #[arg(long)]
+        mention: Vec<String>,
+        /// Ask a person (they are waited on until one answers); repeat for more.
+        #[arg(long)]
+        ask: Vec<String>,
+        /// This comment answers that ask (its id); use with --reply on the ask's thread. Only a person asked answers,
+        /// typing it themselves (kb/ADR-0034 R3): a comment carrying an agent's session is refused; a person typing in
+        /// an agent's pane adds --no-agent.
+        #[arg(long, requires = "reply")]
+        answers: Option<i64>,
         /// Do not mark this comment as the herdr pane's agent's, when a person types it in an agent's pane.
         #[arg(long)]
         no_agent: bool,
@@ -69,11 +80,14 @@ fn render_all(cs: &[CommentDto]) -> String {
 struct Asked {
     reply: bool,
     split_from: bool,
+    mention: bool,
+    ask: bool,
+    answers: bool,
 }
 
 impl Asked {
     fn any(&self) -> bool {
-        self.reply || self.split_from
+        self.reply || self.split_from || self.mention || self.ask || self.answers
     }
 }
 
@@ -92,6 +106,15 @@ fn ignored_by_server(asked: &Asked, cs: &[CommentDto]) -> Vec<&'static str> {
     if asked.split_from && (old_server || new.split_from.is_none()) {
         ignored.push("--split-from");
     }
+    if asked.mention && new.mentions.is_empty() {
+        ignored.push("--mention");
+    }
+    if asked.ask && new.ask.is_none() {
+        ignored.push("--ask");
+    }
+    if asked.answers && new.answers.is_none() {
+        ignored.push("--answers");
+    }
     ignored
 }
 
@@ -103,7 +126,7 @@ fn check_honoured(asked: &Asked, cs: &[CommentDto]) -> Option<i32> {
     }
     let id = cs.iter().map(|c| c.id).max().unwrap_or_default();
     crate::terminal::err(&format!(
-        "error: this server is older than this CLI and ignored {}: it stored plain comment #{id}, not a reply or a split. \
+        "error: this server is older than this CLI and ignored {}: it stored comment #{id} as a plain comment, without them. \
          Ask the operator to upgrade the server.\n",
         ignored.join(", ")
     ));
@@ -119,11 +142,17 @@ pub async fn run(c: &Client, cmd: Comment, json: bool) -> anyhow::Result<i32> {
             body,
             reply,
             split_from,
+            mention,
+            ask,
+            answers,
             no_agent,
         } => {
             let asked = Asked {
                 reply: reply.is_some(),
                 split_from: split_from.is_some(),
+                mention: !mention.is_empty(),
+                ask: !ask.is_empty(),
+                answers: answers.is_some(),
             };
             let out = c
                 .post::<Vec<CommentDto>>(
@@ -134,6 +163,9 @@ pub async fn run(c: &Client, cmd: Comment, json: bool) -> anyhow::Result<i32> {
                         attachments: vec![],
                         reply_to: reply,
                         split_from,
+                        mention,
+                        ask,
+                        answers,
                         local_agent_session: if no_agent {
                             None
                         } else {

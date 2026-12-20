@@ -87,6 +87,145 @@ impl CommentRepo for PgPlanningRepo {
             .await?;
         Ok(row.as_ref().map(target_from))
     }
+    async fn insert_mentions(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        comment: i64,
+        emails: &[String],
+    ) -> Result<(), RepoError> {
+        sqlx::query(
+            "INSERT INTO comment_mentions (comment_id, email) SELECT $1, unnest($2::text[])",
+        )
+        .bind(comment)
+        .bind(emails)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+
+    async fn insert_ask(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        comment: i64,
+        recipients: &[String],
+    ) -> Result<(), RepoError> {
+        sqlx::query("INSERT INTO asks (comment_id) VALUES ($1)")
+            .bind(comment)
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query("INSERT INTO ask_recipients (comment_id, email) SELECT $1, unnest($2::text[])")
+            .bind(comment)
+            .bind(recipients)
+            .execute(&mut **tx)
+            .await?;
+        Ok(())
+    }
+
+    async fn lock_ask(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        ask: i64,
+    ) -> Result<Option<(crate::AskFacts, crate::CommentTarget)>, RepoError> {
+        use sqlx::Row;
+        let row = sqlx::query(
+            "SELECT c.thread_id, c.author, c.story_key, c.decision_id, c.initiative_key, c.epic_key, \
+               (a.answered_by IS NULL AND a.withdrawn_at IS NULL) AS open, \
+               ARRAY(SELECT email FROM ask_recipients r WHERE r.comment_id = a.comment_id ORDER BY email) AS recipients \
+             FROM asks a JOIN comments c ON c.id = a.comment_id WHERE a.comment_id = $1 FOR UPDATE OF a",
+        )
+        .bind(ask)
+        .fetch_optional(&mut **tx)
+        .await?;
+        Ok(row.map(|r| {
+            (
+                crate::AskFacts {
+                    thread_id: r.get("thread_id"),
+                    asker: r.get("author"),
+                    recipients: r.get("recipients"),
+                    open: r.get("open"),
+                },
+                target_from(&r),
+            )
+        }))
+    }
+
+    async fn set_answered(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        ask: i64,
+        by: i64,
+    ) -> Result<(), RepoError> {
+        let n = sqlx::query(
+            "UPDATE asks SET answered_by = $2 WHERE comment_id = $1 AND answered_by IS NULL AND withdrawn_at IS NULL",
+        )
+        .bind(ask)
+        .bind(by)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected();
+        if n == 1 {
+            Ok(())
+        } else {
+            Err(RepoError::NotFound)
+        }
+    }
+
+    async fn set_withdrawn(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        ask: i64,
+        by: &str,
+        at: DateTime<Utc>,
+    ) -> Result<(), RepoError> {
+        let n = sqlx::query(
+            "UPDATE asks SET withdrawn_at = $3, withdrawn_by = $2 WHERE comment_id = $1 AND answered_by IS NULL AND withdrawn_at IS NULL",
+        )
+        .bind(ask)
+        .bind(by)
+        .bind(at)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected();
+        if n == 1 {
+            Ok(())
+        } else {
+            Err(RepoError::NotFound)
+        }
+    }
+
+    async fn waiting_on(&self, email: &str) -> Result<Vec<reeve_protocol::WaitingDto>, RepoError> {
+        use sqlx::Row;
+        let rows = sqlx::query(
+            "SELECT c.id, c.thread_id, c.story_key, c.epic_key, c.initiative_key, c.decision_id, c.author, c.at, \
+               left(c.body, 200) AS excerpt, \
+               ARRAY(SELECT email FROM ask_recipients r2 WHERE r2.comment_id = c.id ORDER BY email) AS waiting_on \
+             FROM ask_recipients r JOIN asks a ON a.comment_id = r.comment_id JOIN comments c ON c.id = a.comment_id \
+             WHERE r.email = $1 AND a.answered_by IS NULL AND a.withdrawn_at IS NULL ORDER BY c.at, c.id",
+        )
+        .bind(email)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .iter()
+            .map(|r| {
+                let item = ["story_key", "epic_key", "initiative_key"]
+                    .iter()
+                    .find_map(|c| r.get::<Option<String>, _>(*c))
+                    .map(|s| super::key(&s));
+                reeve_protocol::WaitingDto {
+                    ask: r.get("id"),
+                    thread_id: r.get("thread_id"),
+                    on_item: item,
+                    on_decision: r.get("decision_id"),
+                    asked_by: r.get("author"),
+                    at: r.get("at"),
+                    excerpt: r.get("excerpt"),
+                    waiting_on: r.get("waiting_on"),
+                }
+            })
+            .collect())
+    }
+
     async fn list_comments_for_story(
         &self,
         story: &Key,

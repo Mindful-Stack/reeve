@@ -1,7 +1,7 @@
 use crate::{
     auth::Caller,
     error::{AppError, ok},
-    extract::{ApiJson, ApiPath},
+    extract::{ApiJson, ApiPath, ApiQuery},
     state::AppState,
 };
 use axum::{Json, extract::State};
@@ -84,9 +84,42 @@ async fn decision_add(
     ))
 }
 
+// `Response<Empty>`, never `Response<()>`: utoipa 5 builds no schema for `()`.
+#[utoipa::path(post, path = "/asks/{id}/withdraw", params(("id" = i64, Path)), responses((status = 200, body = Response<Empty>), (status = 403, body = Response<Empty>, description = "not the asker or an admin")))]
+async fn ask_withdraw(
+    State(s): State<AppState>,
+    c: Caller,
+    ApiPath(id): ApiPath<i64>,
+) -> Result<Json<Response<Empty>>, AppError> {
+    let admin = c.0.role == reeve_protocol::Role::Admin;
+    s.handlers.withdraw_ask(&c.ctx(), id, admin).await?;
+    Ok(ok(Empty {}))
+}
+
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct WaitingQuery {
+    /// Whose open asks; the caller when absent.
+    pub on: Option<String>,
+}
+
+#[utoipa::path(get, path = "/waiting", params(WaitingQuery), responses((status = 200, body = Response<Vec<WaitingDto>>)))]
+async fn waiting(
+    State(s): State<AppState>,
+    c: Caller,
+    ApiQuery(q): ApiQuery<WaitingQuery>,
+) -> Result<Json<Response<Vec<WaitingDto>>>, AppError> {
+    let on =
+        q.on.filter(|o| !o.trim().is_empty())
+            .unwrap_or_else(|| c.0.email.clone());
+    Ok(ok(s.handlers.waiting_on(&on).await?))
+}
+
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(story_list, story_add))
         .routes(routes!(decision_list, decision_add))
         .routes(routes!(item_list, item_add))
+        .routes(routes!(ask_withdraw))
+        .routes(routes!(waiting))
 }

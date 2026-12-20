@@ -2703,7 +2703,11 @@ fn comment_flags_an_old_server_that_ignored_the_conversation_fields() {
         {"id": 5, "on_story": "TST-2", "on_decision": null, "author": "dan@example.com", "body": "hi",
          "at": "2026-10-31T09:01:00Z", "external_ref": null}
     ]));
-    for flag in [["--reply", "4"], ["--split-from", "4"]] {
+    for flag in [
+        ["--reply", "4"],
+        ["--split-from", "4"],
+        ["--ask", "ana@example.com"],
+    ] {
         let (url, server) = serve(vec![(
             "POST /api/v1/items/TST-2/comments",
             200,
@@ -2801,6 +2805,96 @@ fn comment_takes_any_item_by_key() {
     let (line, _) = capture(&["comment", "ls", "--decision", "7"]);
     assert!(
         line.starts_with("GET /api/v1/decisions/7/comments"),
+        "{line}"
+    );
+}
+
+/// Catches: --mention, --ask or --answers not reaching the request, `ask withdraw` or `waiting` on the wrong route, and
+/// `--answers` accepted without `--reply` (a usage error exits 1, as the other conflicts do).
+#[test]
+fn asks_reach_the_wire() {
+    let (line, body) = capture(&[
+        "comment",
+        "add",
+        "--idempotency-key",
+        "k",
+        "--item",
+        "TST-2",
+        "--body",
+        "q",
+        "--mention",
+        "bo@example.com",
+        "--ask",
+        "eva@example.com",
+        "--ask",
+        "al@example.com",
+    ]);
+    assert!(
+        line.starts_with("POST /api/v1/items/TST-2/comments"),
+        "{line}"
+    );
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        v["mention"],
+        serde_json::json!(["bo@example.com"]),
+        "{body}"
+    );
+    assert_eq!(
+        v["ask"],
+        serde_json::json!(["eva@example.com", "al@example.com"]),
+        "{body}"
+    );
+    let (_, body) = capture(&[
+        "comment",
+        "add",
+        "--idempotency-key",
+        "k",
+        "--item",
+        "TST-2",
+        "--body",
+        "a",
+        "--reply",
+        "3",
+        "--answers",
+        "4",
+    ]);
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["answers"], 4, "{body}");
+    assert_eq!(v["reply_to"], 3, "{body}");
+    let cfg = tempfile::tempdir().unwrap();
+    let out = reeve_cmd()
+        .env("REEVE_URL", "http://127.0.0.1:9")
+        .env("REEVE_TOKEN", "reeve_test")
+        .env("REEVE_CONFIG_DIR", cfg.path())
+        .args([
+            "comment",
+            "add",
+            "--idempotency-key",
+            "k",
+            "--item",
+            "TST-2",
+            "--body",
+            "a",
+            "--answers",
+            "4",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    // A request to the closed port would also exit 1; only a usage error prints clap's usage line.
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("Usage:"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let (line, body) = capture(&["ask", "withdraw", "4"]);
+    assert!(line.starts_with("POST /api/v1/asks/4/withdraw"), "{line}");
+    assert_eq!(body, "{}");
+    let (line, _) = capture(&["waiting"]);
+    assert!(line.starts_with("GET /api/v1/waiting "), "{line}");
+    let (line, _) = capture(&["waiting", "--on", "eva@example.com"]);
+    assert!(
+        line.starts_with("GET /api/v1/waiting?on=eva%40example.com"),
         "{line}"
     );
 }

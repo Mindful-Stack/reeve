@@ -201,11 +201,14 @@ async fn seed(h: &Harness) -> Seeded {
         json!({"body":"on the decision"}),
     )
     .await;
-    // An ask and a mention (kb/ADR-0034), written with SQL: the API that writes them comes in a later change.
+    // An ask, a mention, a reply that answers the ask (thread_id != id, asks.answered_by set; kb/ADR-0034), written
+    // with SQL so the dump round trip covers those columns whatever the API does.
     for q in [
         "INSERT INTO asks (comment_id) SELECT id FROM comments WHERE idempotency_key = 'c1'",
         "INSERT INTO ask_recipients (comment_id, email) SELECT id, 'ada@example.com' FROM comments WHERE idempotency_key = 'c1'",
         "INSERT INTO comment_mentions (comment_id, email) SELECT id, 'ada@example.com' FROM comments WHERE idempotency_key = 'c1'",
+        "INSERT INTO comments (story_key, author, body, at, thread_id, idempotency_key) SELECT story_key, 'ada@example.com', 'the answer', now(), id, 'c1-answer' FROM comments WHERE idempotency_key = 'c1'",
+        "UPDATE asks SET answered_by = (SELECT id FROM comments WHERE idempotency_key = 'c1-answer') WHERE comment_id = (SELECT id FROM comments WHERE idempotency_key = 'c1')",
     ] {
         sqlx::query(q).execute(&h.state.pool).await.unwrap();
     }
@@ -678,7 +681,8 @@ async fn a_dump_restores_into_a_fresh_database_with_everything_an_export_lacks()
         json!({"body":"again","idempotency_key":"c1"}),
     )
     .await;
-    assert_eq!(thread.as_array().unwrap().len(), 1, "{thread}");
+    // The seed's two comments on the story (c1 and its SQL-written answer); the retry adds none.
+    assert_eq!(thread.as_array().unwrap().len(), 2, "{thread}");
 
     // 7. the key sequence survived: the next item takes the key after the last one issued before the dump
     let last: i64 = sqlx::query_scalar("SELECT last FROM key_sequence WHERE prefix = $1")

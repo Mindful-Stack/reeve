@@ -100,6 +100,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/asks/{id}/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["ask_withdraw"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/attachments": {
         parameters: {
             query?: never;
@@ -1391,6 +1407,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/waiting": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["waiting"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/war-room": {
         parameters: {
             query?: never;
@@ -1502,6 +1534,13 @@ export interface components {
         };
         AddComment: {
             /**
+             * Format: int64
+             * @description The ask this comment answers (its comment id); the comment must reply in the ask's thread.
+             */
+            answers?: number | null;
+            /** @description People asked: the comment waits on them until one answers. */
+            ask?: string[];
+            /**
              * @description Uploads made while writing this text and still shown in it: they become this item's (kb/ADR-0022 R2). An id
              *     that is gone is ignored; one that belongs to another item or person refuses the write.
              */
@@ -1511,6 +1550,8 @@ export interface components {
             idempotency_key?: string | null;
             /** @description The local agent session writing this comment (the CLI sends it inside herdr). */
             local_agent_session?: string | null;
+            /** @description People mentioned: told, not waited on (kb/ADR-0034 R2). */
+            mention?: string[];
             /**
              * Format: int64
              * @description The thread this comment replies to: its first comment's id.
@@ -1599,6 +1640,14 @@ export interface components {
             approval: string;
             scope: components["schemas"]["Scope"];
         };
+        AskDto: {
+            /** Format: int64 */
+            answered_by?: number | null;
+            asked: string[];
+            state: components["schemas"]["AskState"];
+        };
+        /** @enum {string} */
+        AskState: "open" | "answered" | "withdrawn";
         AttachmentDto: {
             /** Format: int64 */
             byte_size: number;
@@ -1713,6 +1762,12 @@ export interface components {
         CommentDto: {
             /** @description Whether the comment declared a local agent session (kb/ADR-0034 R5). */
             agent?: boolean;
+            /**
+             * Format: int64
+             * @description The ask this comment answered.
+             */
+            answers?: number | null;
+            ask?: null | components["schemas"]["AskDto"];
             /** Format: date-time */
             at: string;
             author: string;
@@ -1722,6 +1777,8 @@ export interface components {
             id: number;
             /** @description The session itself: sent only to the comment's author, `None` for everyone else. */
             local_agent_session?: string | null;
+            /** @description The people the comment mentions (normalised emails). */
+            mentions?: string[];
             /** Format: int64 */
             on_decision?: number | null;
             on_epic?: null | components["schemas"]["Key"];
@@ -4316,6 +4373,12 @@ export interface components {
             value: {
                 /** @description Whether the comment declared a local agent session (kb/ADR-0034 R5). */
                 agent?: boolean;
+                /**
+                 * Format: int64
+                 * @description The ask this comment answered.
+                 */
+                answers?: number | null;
+                ask?: null | components["schemas"]["AskDto"];
                 /** Format: date-time */
                 at: string;
                 author: string;
@@ -4325,6 +4388,8 @@ export interface components {
                 id: number;
                 /** @description The session itself: sent only to the comment's author, `None` for everyone else. */
                 local_agent_session?: string | null;
+                /** @description The people the comment mentions (normalised emails). */
+                mentions?: string[];
                 /** Format: int64 */
                 on_decision?: number | null;
                 on_epic?: null | components["schemas"]["Key"];
@@ -4812,6 +4877,46 @@ export interface components {
             outcome: "error";
         };
         /** @description Every API response body is one of these three shapes. */
+        Response_Vec_WaitingDto: {
+            /** @enum {string} */
+            outcome: "ok";
+            value: {
+                /** Format: int64 */
+                ask: number;
+                asked_by: string;
+                /** Format: date-time */
+                at: string;
+                /** @description The ask's first 200 characters. */
+                excerpt: string;
+                /** Format: int64 */
+                on_decision?: number | null;
+                on_item?: null | components["schemas"]["Key"];
+                /** Format: int64 */
+                thread_id: number;
+                waiting_on: string[];
+            }[];
+        } | {
+            /** @enum {string} */
+            outcome: "refused";
+            /**
+             * @description True when there is at least one reason and every one is a readiness fact: an interactive caller may retry
+             *     with an override reason. False when any reason is a delivery rule. Absent (an older server) reads as false.
+             */
+            overridable: boolean;
+            reasons: components["schemas"]["Reason"][];
+        } | {
+            code: components["schemas"]["ErrorCode"];
+            /**
+             * Format: int64
+             * @description On a `conflict`: the row's version now, or -1 for a concurrent update with no version to give (a retried
+             *     serialisation failure, or a goal an opening moved); re-read and retry. Absent otherwise.
+             */
+            current?: number | null;
+            message: string;
+            /** @enum {string} */
+            outcome: "error";
+        };
+        /** @description Every API response body is one of these three shapes. */
         Response_Vec_WarRoomEntryDto: {
             /** @enum {string} */
             outcome: "ok";
@@ -5198,6 +5303,22 @@ export interface components {
         };
         /** @enum {string} */
         Via: "interactive" | "automation" | "system";
+        /** @description One open ask that waits on a person. */
+        WaitingDto: {
+            /** Format: int64 */
+            ask: number;
+            asked_by: string;
+            /** Format: date-time */
+            at: string;
+            /** @description The ask's first 200 characters. */
+            excerpt: string;
+            /** Format: int64 */
+            on_decision?: number | null;
+            on_item?: null | components["schemas"]["Key"];
+            /** Format: int64 */
+            thread_id: number;
+            waiting_on: string[];
+        };
         /** @description One row of the war room: a stored mark, fresh, stale or on a done story. */
         WarRoomEntryDto: {
             initiative?: null | components["schemas"]["WarRoomInitiativeDto"];
@@ -5641,6 +5762,81 @@ export interface operations {
             };
             /** @description unauthenticated */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description version conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description refused with reasons */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+        };
+    };
+    ask_withdraw: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description validation error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description not the asker or an admin */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12438,6 +12634,73 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description version conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description refused with reasons */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+        };
+    };
+    waiting: {
+        parameters: {
+            query?: {
+                /** @description Whose open asks; the caller when absent. */
+                on?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Vec_WaitingDto"];
+                };
+            };
+            /** @description validation error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
             };
             /** @description not found */
             404: {

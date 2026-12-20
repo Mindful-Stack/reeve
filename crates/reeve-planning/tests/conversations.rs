@@ -3,7 +3,7 @@ mod common;
 use async_trait::async_trait;
 use chrono::{TimeZone, Utc};
 use reeve_planning::*;
-use reeve_protocol::{ItemType, Key, Kind, Via};
+use reeve_protocol::{DoneFilter, ItemType, Key, Kind, Via};
 use std::sync::{Arc, Mutex};
 
 struct MemSink(Mutex<Vec<ActivityRecord>>);
@@ -42,10 +42,14 @@ fn mk(pool: sqlx::PgPool) -> (Handlers, Arc<MemSink>) {
 }
 
 fn ctx(actor: &str) -> Ctx {
+    ctx_via(actor, Via::Interactive, None)
+}
+
+fn ctx_via(actor: &str, via: Via, client: Option<&str>) -> Ctx {
     Ctx {
-        client: None,
+        client: client.map(str::to_string),
         actor: actor.into(),
-        via: Via::Interactive,
+        via,
         now: Utc.with_ymd_and_hms(2026, 12, 20, 9, 0, 0).unwrap(),
     }
 }
@@ -546,4 +550,776 @@ async fn comment_on_refuses_a_long_body_and_replays_by_key() {
             .count(),
         1
     );
+}
+
+/// Catches: an answer or withdrawal that lands on a closed ask (the WHERE makes the close atomic, R3), recipients
+/// read back wrong, and a comment that is no ask answering as one.
+#[tokio::test]
+async fn an_ask_is_stored_locked_and_closed_once() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool.clone());
+    let s = story(&h, &ctx("dan@example.com")).await;
+    let ports = make_planning_ports(pool.clone());
+    let on = CommentTarget::Item(ItemType::Story, s);
+    let mut tx = pool.begin().await.unwrap();
+    let (root, _) = ports
+        .comments
+        .insert_comment(&mut tx, &on, &new("dan@example.com", None))
+        .await
+        .unwrap();
+    let (plain, _) = ports
+        .comments
+        .insert_comment(&mut tx, &on, &new("dan@example.com", None))
+        .await
+        .unwrap();
+    let people = vec!["eva@example.com".to_string(), "bo@example.com".to_string()];
+    ports
+        .comments
+        .insert_ask(&mut tx, root, &people)
+        .await
+        .unwrap();
+    ports
+        .comments
+        .insert_mentions(&mut tx, plain, &["cy@example.com".to_string()])
+        .await
+        .unwrap();
+    assert!(
+        ports
+            .comments
+            .lock_ask(&mut tx, plain)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let (facts, target) = ports
+        .comments
+        .lock_ask(&mut tx, root)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(target, on);
+    assert_eq!(
+        facts,
+        AskFacts {
+            thread_id: root,
+            asker: "dan@example.com".into(),
+            recipients: vec!["bo@example.com".into(), "eva@example.com".into()],
+            open: true,
+        }
+    );
+    let (reply, _) = ports
+        .comments
+        .insert_comment(&mut tx, &on, &new("eva@example.com", Some(root)))
+        .await
+        .unwrap();
+    ports
+        .comments
+        .set_answered(&mut tx, root, reply)
+        .await
+        .unwrap();
+    assert!(
+        !ports
+            .comments
+            .lock_ask(&mut tx, root)
+            .await
+            .unwrap()
+            .unwrap()
+            .0
+            .open
+    );
+    assert!(matches!(
+        ports.comments.set_answered(&mut tx, root, reply).await,
+        Err(RepoError::NotFound)
+    ));
+    assert!(matches!(
+        ports
+            .comments
+            .set_withdrawn(&mut tx, root, "dan@example.com", Utc::now())
+            .await,
+        Err(RepoError::NotFound)
+    ));
+    tx.commit().await.unwrap();
+}
+
+/// Catches: a withdrawal that leaves the ask open, or one that can be answered afterwards.
+#[tokio::test]
+async fn a_withdrawn_ask_is_closed() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool.clone());
+    let s = story(&h, &ctx("dan@example.com")).await;
+    let ports = make_planning_ports(pool.clone());
+    let on = CommentTarget::Item(ItemType::Story, s);
+    let mut tx = pool.begin().await.unwrap();
+    let (root, _) = ports
+        .comments
+        .insert_comment(&mut tx, &on, &new("dan@example.com", None))
+        .await
+        .unwrap();
+    ports
+        .comments
+        .insert_ask(&mut tx, root, &["eva@example.com".to_string()])
+        .await
+        .unwrap();
+    ports
+        .comments
+        .set_withdrawn(&mut tx, root, "dan@example.com", Utc::now())
+        .await
+        .unwrap();
+    assert!(
+        !ports
+            .comments
+            .lock_ask(&mut tx, root)
+            .await
+            .unwrap()
+            .unwrap()
+            .0
+            .open
+    );
+    assert!(matches!(
+        ports.comments.set_answered(&mut tx, root, root).await,
+        Err(RepoError::NotFound)
+    ));
+    tx.commit().await.unwrap();
+}
+
+fn commented(sink: &MemSink) -> usize {
+    sink.0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.action == "commented")
+        .count()
+}
+
+async fn ask_eva(h: &Handlers, dan: &Ctx, s: &Key) -> i64 {
+    let (root, _) = h
+        .comment_on(
+            dan,
+            &on_story(s),
+            "schema?",
+            None,
+            &Conversation::default(),
+            &[],
+        )
+        .await
+        .unwrap();
+    let ask = Conversation {
+        reply_to: Some(root),
+        asks: vec!["eva@example.com".into()],
+        ..Default::default()
+    };
+    h.comment_on(dan, &on_story(s), "which column?", None, &ask, &[])
+        .await
+        .unwrap()
+        .0
+}
+
+/// Catches: an ask that stays open after its answer, or a second answer accepted (first answer closes it).
+#[tokio::test]
+async fn the_first_answer_closes_an_ask_and_a_second_is_refused() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool);
+    let (dan, eva) = (ctx("dan@example.com"), ctx("eva@example.com"));
+    let s = story(&h, &dan).await;
+    let ask = ask_eva(&h, &dan, &s).await;
+    let root = h.comments_for_story(&s).await.unwrap()[0].id;
+    assert_eq!(h.waiting_on("eva@example.com").await.unwrap().len(), 1);
+    let answer = Conversation {
+        reply_to: Some(root),
+        answers: Some(ask),
+        ..Default::default()
+    };
+    h.comment_on(&eva, &on_story(&s), "slug", None, &answer, &[])
+        .await
+        .unwrap();
+    assert!(h.waiting_on("eva@example.com").await.unwrap().is_empty());
+    assert!(matches!(
+        h.comment_on(&eva, &on_story(&s), "again", None, &answer, &[]).await,
+        Err(HandlerError::Validation(m)) if m.contains("already answered")
+    ));
+}
+
+/// Catches: a retried answer (same idempotency key, response lost) refused as "already answered" instead of
+/// replayed. kb/ADR-0005 R3: a retried create returns what it made. It fails if `comment_on`'s early
+/// `comment_by_key` return is removed: the replay would then meet `check_answer` against its own closed ask.
+#[tokio::test]
+async fn a_retried_answer_returns_the_first() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool);
+    let (dan, eva) = (ctx("dan@example.com"), ctx("eva@example.com"));
+    let s = story(&h, &dan).await;
+    let ask = ask_eva(&h, &dan, &s).await;
+    let root = h.comments_for_story(&s).await.unwrap()[0].id;
+    let answer = Conversation {
+        reply_to: Some(root),
+        answers: Some(ask),
+        ..Default::default()
+    };
+    let (first, made) = h
+        .comment_on(&eva, &on_story(&s), "slug", Some("ans-1"), &answer, &[])
+        .await
+        .unwrap();
+    let (again, made_again) = h
+        .comment_on(&eva, &on_story(&s), "slug", Some("ans-1"), &answer, &[])
+        .await
+        .unwrap();
+    assert!(made && !made_again);
+    assert_eq!(first, again);
+}
+
+/// Catches: a retry of an answer that overlaps its first attempt refused as "already answered" instead of
+/// replayed (kb/ADR-0005 R3). The retry passes the first replay check before the first attempt commits, then waits
+/// on the thread lock; it fails if `comment_on` does not repeat the replay check after taking the lock.
+#[tokio::test]
+async fn a_concurrent_retry_of_an_answer_is_replayed() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool.clone());
+    let (dan, eva) = (ctx("dan@example.com"), ctx("eva@example.com"));
+    let s = story(&h, &dan).await;
+    let ask = ask_eva(&h, &dan, &s).await;
+    let root = h.comments_for_story(&s).await.unwrap()[0].id;
+    let ports = make_planning_ports(pool.clone());
+    let on = on_story(&s);
+
+    let mut t1 = pool.begin().await.unwrap();
+    ports.comments.lock_thread(&mut t1, root).await.unwrap();
+    let first = ports
+        .comments
+        .insert_comment(
+            &mut t1,
+            &on,
+            &NewComment {
+                idempotency_key: Some("K"),
+                ..new("eva@example.com", Some(root))
+            },
+        )
+        .await
+        .unwrap()
+        .0;
+    ports
+        .comments
+        .set_answered(&mut t1, ask, first)
+        .await
+        .unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *t1)
+        .await
+        .unwrap();
+
+    let h = Arc::new(h);
+    let (h2, on2) = (h.clone(), on.clone());
+    let second = tokio::spawn(async move {
+        let answer = Conversation {
+            reply_to: Some(root),
+            answers: Some(ask),
+            ..Default::default()
+        };
+        h2.comment_on(&eva, &on2, "slug", Some("K"), &answer, &[])
+            .await
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        assert!(
+            !second.is_finished(),
+            "the retry must wait for the thread lock"
+        );
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) AND query LIKE '%FOR UPDATE%')",
+        )
+        .bind(pid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        if waiting {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the retry never blocked on the thread lock"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    t1.commit().await.unwrap();
+    assert_eq!(second.await.unwrap().unwrap(), (first, false));
+}
+
+/// Catches: a plain reply from the person asked that answers by accident (a clarifying question must not).
+#[tokio::test]
+async fn a_reply_that_names_no_ask_answers_nothing() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool);
+    let (dan, eva) = (ctx("dan@example.com"), ctx("eva@example.com"));
+    let s = story(&h, &dan).await;
+    ask_eva(&h, &dan, &s).await;
+    let root = h.comments_for_story(&s).await.unwrap()[0].id;
+    let reply = Conversation {
+        reply_to: Some(root),
+        ..Default::default()
+    };
+    h.comment_on(&eva, &on_story(&s), "which environment?", None, &reply, &[])
+        .await
+        .unwrap();
+    assert_eq!(h.waiting_on("eva@example.com").await.unwrap().len(), 1);
+}
+
+/// Catches: an answer through MCP, with an automation token, or carrying a local agent session that gets past the
+/// handler (kb/ADR-0034 R3), (refused as Validation, so the reason reaches the caller).
+#[tokio::test]
+async fn an_answer_through_mcp_or_automation_is_refused_and_writes_nothing() {
+    let (_db, pool) = common::pg().await;
+    let (h, sink) = mk(pool);
+    let dan = ctx("dan@example.com");
+    let s = story(&h, &dan).await;
+    let ask = ask_eva(&h, &dan, &s).await;
+    let before = commented(&sink);
+    let root = h.comments_for_story(&s).await.unwrap()[0].id;
+    let answer = Conversation {
+        reply_to: Some(root),
+        answers: Some(ask),
+        ..Default::default()
+    };
+    let with_session = Conversation {
+        local_agent_session: Some("s1".into()),
+        ..answer.clone()
+    };
+    for (c, conv) in [
+        (
+            ctx_via("eva@example.com", Via::Interactive, Some("claude.ai")),
+            &answer,
+        ),
+        (ctx_via("eva@example.com", Via::Automation, None), &answer),
+        (ctx("eva@example.com"), &with_session),
+    ] {
+        assert!(matches!(
+            h.comment_on(&c, &on_story(&s), "yes", None, conv, &[])
+                .await,
+            Err(HandlerError::Validation(m)) if m.contains("interactively")
+        ));
+    }
+    assert_eq!(
+        h.comments_for_story(&s).await.unwrap().len(),
+        2,
+        "a refused answer writes no comment"
+    );
+    assert_eq!(
+        commented(&sink),
+        before,
+        "a refused answer records no activity"
+    );
+}
+
+/// Catches: an answer from someone who was not asked (kb/ADR-0034 R3), accepted or refused without its reason.
+#[tokio::test]
+async fn an_answer_from_someone_not_asked_is_refused() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool);
+    let dan = ctx("dan@example.com");
+    let s = story(&h, &dan).await;
+    let ask = ask_eva(&h, &dan, &s).await;
+    let root = h.comments_for_story(&s).await.unwrap()[0].id;
+    let answer = Conversation {
+        reply_to: Some(root),
+        answers: Some(ask),
+        ..Default::default()
+    };
+    assert!(matches!(
+        h.comment_on(&ctx("bo@example.com"), &on_story(&s), "yes", None, &answer, &[]).await,
+        Err(HandlerError::Validation(m)) if m.contains("only a person asked")
+    ));
+    assert_eq!(h.waiting_on("eva@example.com").await.unwrap().len(), 1);
+}
+
+/// Catches: a withdraw by someone other than the asker or an admin.
+#[tokio::test]
+async fn only_the_asker_or_an_admin_withdraws() {
+    let (_db, pool) = common::pg().await;
+    let (h, sink) = mk(pool);
+    let (dan, eva) = (ctx("dan@example.com"), ctx("eva@example.com"));
+    let s = story(&h, &dan).await;
+    let ask = ask_eva(&h, &dan, &s).await;
+    assert!(matches!(
+        h.withdraw_ask(&eva, ask, false).await,
+        Err(HandlerError::Forbidden)
+    ));
+    h.withdraw_ask(&eva, ask, true).await.unwrap();
+    assert!(h.waiting_on("eva@example.com").await.unwrap().is_empty());
+    // The asker withdraws without admin; the upper case checks the emails are compared normalised.
+    let ask2 = ask_eva(&h, &dan, &s).await;
+    h.withdraw_ask(&ctx("DAN@example.com"), ask2, false)
+        .await
+        .unwrap();
+    assert!(h.waiting_on("eva@example.com").await.unwrap().is_empty());
+    assert_eq!(
+        sink.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.action == "ask_withdrawn")
+            .count(),
+        2
+    );
+}
+
+/// Catches: a withdrawal of an ask that is already answered or withdrawn accepted, or refused with a bare error.
+#[tokio::test]
+async fn withdrawing_a_closed_ask_is_refused() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool);
+    let (dan, eva) = (ctx("dan@example.com"), ctx("eva@example.com"));
+    let s = story(&h, &dan).await;
+    let ask = ask_eva(&h, &dan, &s).await;
+    let root = h.comments_for_story(&s).await.unwrap()[0].id;
+    let answer = Conversation {
+        reply_to: Some(root),
+        answers: Some(ask),
+        ..Default::default()
+    };
+    h.comment_on(&eva, &on_story(&s), "slug", None, &answer, &[])
+        .await
+        .unwrap();
+    assert!(matches!(
+        h.withdraw_ask(&dan, ask, false).await,
+        Err(HandlerError::Validation(m)) if m.contains("already answered or withdrawn")
+    ));
+}
+
+/// Catches: `answers` naming a comment that is no ask reported as a missing resource, and a "commented" entry that
+/// carries `answers: null` when nothing was answered.
+#[tokio::test]
+async fn answering_a_comment_that_is_no_ask_is_a_validation_error() {
+    let (_db, pool) = common::pg().await;
+    let (h, sink) = mk(pool);
+    let (dan, eva) = (ctx("dan@example.com"), ctx("eva@example.com"));
+    let s = story(&h, &dan).await;
+    let ask = ask_eva(&h, &dan, &s).await;
+    let root = h.comments_for_story(&s).await.unwrap()[0].id;
+    let bad = Conversation {
+        reply_to: Some(root),
+        answers: Some(root),
+        ..Default::default()
+    };
+    assert!(matches!(
+        h.comment_on(&eva, &on_story(&s), "x", None, &bad, &[]).await,
+        Err(HandlerError::Validation(m)) if m == format!("{root} is not an ask")
+    ));
+    let good = Conversation {
+        reply_to: Some(root),
+        answers: Some(ask),
+        ..Default::default()
+    };
+    h.comment_on(&eva, &on_story(&s), "y", None, &good, &[])
+        .await
+        .unwrap();
+    let log = sink.0.lock().unwrap();
+    let payloads: Vec<_> = log
+        .iter()
+        .filter(|r| r.action == "commented")
+        .map(|r| r.payload.clone())
+        .collect();
+    assert_eq!(payloads.len(), 3);
+    assert!(payloads[..2].iter().all(|p| p.get("answers").is_none()));
+    assert_eq!(payloads[2]["answers"], ask);
+}
+
+/// Catches: mentions, ask state or the answered link lost between the write and the read.
+#[tokio::test]
+async fn mentions_asks_and_answers_read_back() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool);
+    let (dan, eva) = (ctx("dan@example.com"), ctx("eva@example.com"));
+    let s = story(&h, &dan).await;
+    let (root, _) = h
+        .comment_on(
+            &dan,
+            &on_story(&s),
+            "hi",
+            None,
+            &Conversation {
+                mentions: vec!["bo@example.com".into()],
+                ..Default::default()
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    let (ask, _) = h
+        .comment_on(
+            &dan,
+            &on_story(&s),
+            "q",
+            None,
+            &Conversation {
+                reply_to: Some(root),
+                asks: vec!["eva@example.com".into()],
+                ..Default::default()
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    let w = h.waiting_on("EVA@example.com").await.unwrap();
+    assert_eq!(w.len(), 1);
+    assert_eq!(
+        (w[0].ask, w[0].thread_id, w[0].on_item.as_ref()),
+        (ask, root, Some(&s))
+    );
+    let (ans, _) = h
+        .comment_on(
+            &eva,
+            &on_story(&s),
+            "a",
+            None,
+            &Conversation {
+                reply_to: Some(root),
+                answers: Some(ask),
+                ..Default::default()
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    let all = h.comments_for_story(&s).await.unwrap();
+    let by = |id| all.iter().find(|c| c.id == id).unwrap();
+    assert_eq!(by(root).mentions, vec!["bo@example.com".to_string()]);
+    let a = by(ask).ask.clone().unwrap();
+    assert_eq!(a.state, reeve_protocol::AskState::Answered);
+    assert_eq!(
+        (a.answered_by, a.asked),
+        (Some(ans), vec!["eva@example.com".to_string()])
+    );
+    assert_eq!(by(ans).answers, Some(ask));
+    assert!(by(root).ask.is_none() && by(root).answers.is_none());
+}
+
+/// Catches: an answer and a withdrawal of one ask racing into a database error, or both succeeding. t1 withdraws
+/// and holds the ask's lock; the answer starts and must block on it; once t1 commits the answer must find the ask
+/// closed and say so.
+#[tokio::test]
+async fn an_answer_racing_a_withdrawal_loses_cleanly() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool.clone());
+    let (dan, eva) = (ctx("dan@example.com"), ctx("eva@example.com"));
+    let s = story(&h, &dan).await;
+    let ask = ask_eva(&h, &dan, &s).await;
+    let root = h.comments_for_story(&s).await.unwrap()[0].id;
+    let ports = make_planning_ports(pool.clone());
+
+    let mut t1 = pool.begin().await.unwrap();
+    assert!(
+        ports
+            .comments
+            .lock_ask(&mut t1, ask)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    ports
+        .comments
+        .set_withdrawn(&mut t1, ask, "dan@example.com", Utc::now())
+        .await
+        .unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *t1)
+        .await
+        .unwrap();
+
+    let h = Arc::new(h);
+    let (h2, s2) = (h.clone(), s.clone());
+    let answering = tokio::spawn(async move {
+        let answer = Conversation {
+            reply_to: Some(root),
+            answers: Some(ask),
+            ..Default::default()
+        };
+        h2.comment_on(&eva, &on_story(&s2), "slug", None, &answer, &[])
+            .await
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        assert!(
+            !answering.is_finished(),
+            "the answer must wait for the withdrawal"
+        );
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) AND query LIKE '%FOR UPDATE%')",
+        )
+        .bind(pid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        if waiting {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the answer never blocked on the ask"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    t1.commit().await.unwrap();
+    assert!(matches!(
+        answering.await.unwrap(),
+        Err(HandlerError::Validation(m)) if m.contains("already answered or withdrawn")
+    ));
+    let a = h.comments_for_story(&s).await.unwrap();
+    assert_eq!(
+        a.iter()
+            .find(|c| c.id == ask)
+            .unwrap()
+            .ask
+            .as_ref()
+            .unwrap()
+            .state,
+        reeve_protocol::AskState::Withdrawn
+    );
+    assert_eq!(a.len(), 2, "the losing answer wrote no comment");
+}
+
+/// Catches: a comment, reply, mention, ask or answer that changes a story's version, readiness, delivery, rank or
+/// progress (kb/ADR-0034 R6). Every kind of comment write runs between two snapshots taken the same way.
+#[tokio::test]
+async fn conversation_writes_change_nothing_the_gate_reads() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool);
+    let (dan, eva) = (ctx("dan@example.com"), ctx("eva@example.com"));
+    let i = h
+        .create_initiative(&dan, "i", "I", "", "Now", None, None, None)
+        .await
+        .unwrap()
+        .key()
+        .clone();
+    let e = h
+        .create_epic(&dan, "e", "E", Some(i.clone()), "", None)
+        .await
+        .unwrap()
+        .key()
+        .clone();
+    let s = h
+        .create_story(
+            &dan,
+            "s",
+            "S",
+            Kind::Story,
+            Some(e.clone()),
+            "",
+            vec!["ok".into()],
+            vec![],
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .key()
+        .clone();
+    let other = h
+        .create_story(
+            &dan,
+            "t",
+            "T",
+            Kind::Story,
+            Some(e.clone()),
+            "",
+            vec!["ok".into()],
+            vec![],
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .key()
+        .clone();
+    // A decision required on `s` blocks it; commenting on it must not change what the gate reads.
+    let d = h
+        .require_decision(&dan, "d", &s, "Pick", "dan@example.com", None, None)
+        .await
+        .unwrap();
+    let snapshot = || async {
+        let board: Vec<_> = h
+            .list_stories(
+                &StoryFilter::default(),
+                None,
+                None,
+                false,
+                DoneFilter::All,
+                dan.now,
+            )
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| {
+                (
+                    r.story.key,
+                    r.readiness,
+                    r.story.rank,
+                    r.story.delivery,
+                    r.story.resolution,
+                    r.story.version,
+                )
+            })
+            .collect();
+        let initiatives: Vec<_> = h
+            .list_initiatives(dan.now)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|i| (i.key, i.progress, i.version))
+            .collect();
+        // The split below is written on the epic, so the epic's version is checked too.
+        let epics: Vec<_> = h
+            .epic_dtos(None, dan.now)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| (e.key, e.version))
+            .collect();
+        (board, initiatives, epics, h.readiness(&s).await.unwrap())
+    };
+    let before = snapshot().await;
+    let ask = ask_eva(&h, &dan, &s).await;
+    let _open = ask_eva(&h, &dan, &s).await; // stays open while the snapshots are compared
+    let root = h.comments_for_story(&s).await.unwrap()[0].id;
+    let mention = Conversation {
+        reply_to: Some(root),
+        mentions: vec!["bo@example.com".into()],
+        ..Default::default()
+    };
+    h.comment_on(&dan, &on_story(&s), "cc", None, &mention, &[])
+        .await
+        .unwrap();
+    let answer = Conversation {
+        reply_to: Some(root),
+        answers: Some(ask),
+        ..Default::default()
+    };
+    h.comment_on(&eva, &on_story(&s), "a", None, &answer, &[])
+        .await
+        .unwrap();
+    let split = Conversation {
+        split_from: Some(root),
+        ..Default::default()
+    };
+    h.comment_on(
+        &dan,
+        &CommentTarget::Item(ItemType::Epic, e.clone()),
+        "moved",
+        None,
+        &split,
+        &[],
+    )
+    .await
+    .unwrap();
+    h.comment_on(
+        &eva,
+        &CommentTarget::Decision(d.id()),
+        "leaning to A",
+        None,
+        &Conversation::default(),
+        &[],
+    )
+    .await
+    .unwrap();
+    let ask2 = ask_eva(&h, &dan, &other).await;
+    h.withdraw_ask(&dan, ask2, false).await.unwrap();
+    let after = snapshot().await;
+    assert_eq!(before, after);
 }
