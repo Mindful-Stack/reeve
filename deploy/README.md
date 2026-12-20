@@ -648,7 +648,9 @@ written since that backup is lost. From this release a comment longer than 8 000
 the API and through the MCP `add_comment` alike.
 With the next release (GRA-1372) comments can also mention and ask people, and asks are answered and withdrawn; a
 rollback loses those as well. A `reeve` CLI at that release talking to a rolled-back server sends `--mention`, `--ask`,
-`--reply` and `--answers`, which the old server silently drops: the comment is stored as a plain top-level comment.
+`--reply` and `--answers`, which the old server does not know and drops. The CLI notices (the comment it gets back has no
+thread, mention or ask), reports an error naming the flags and the id of the plain comment the old server stored, and
+exits 1.
 
 Migration 1015 adds the `brief_templates` table. As for 1013, a rollback past this release restores the pre-release
 backup (see "Restore after an incident"), and every brief template created or changed since that backup is lost; a

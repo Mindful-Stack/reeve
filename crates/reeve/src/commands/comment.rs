@@ -80,11 +80,14 @@ fn render_all(cs: &[CommentDto]) -> String {
 struct Asked {
     reply: bool,
     split_from: bool,
+    mention: bool,
+    ask: bool,
+    answers: bool,
 }
 
 impl Asked {
     fn any(&self) -> bool {
-        self.reply || self.split_from
+        self.reply || self.split_from || self.mention || self.ask || self.answers
     }
 }
 
@@ -103,6 +106,15 @@ fn ignored_by_server(asked: &Asked, cs: &[CommentDto]) -> Vec<&'static str> {
     if asked.split_from && (old_server || new.split_from.is_none()) {
         ignored.push("--split-from");
     }
+    if asked.mention && new.mentions.is_empty() {
+        ignored.push("--mention");
+    }
+    if asked.ask && new.ask.is_none() {
+        ignored.push("--ask");
+    }
+    if asked.answers && new.answers.is_none() {
+        ignored.push("--answers");
+    }
     ignored
 }
 
@@ -114,7 +126,7 @@ fn check_honoured(asked: &Asked, cs: &[CommentDto]) -> Option<i32> {
     }
     let id = cs.iter().map(|c| c.id).max().unwrap_or_default();
     crate::terminal::err(&format!(
-        "error: this server is older than this CLI and ignored {}: it stored plain comment #{id}, not a reply or a split. \
+        "error: this server is older than this CLI and ignored {}: it stored comment #{id} as a plain comment, without them. \
          Ask the operator to upgrade the server.\n",
         ignored.join(", ")
     ));
@@ -138,6 +150,9 @@ pub async fn run(c: &Client, cmd: Comment, json: bool) -> anyhow::Result<i32> {
             let asked = Asked {
                 reply: reply.is_some(),
                 split_from: split_from.is_some(),
+                mention: !mention.is_empty(),
+                ask: !ask.is_empty(),
+                answers: answers.is_some(),
             };
             let out = c
                 .post::<Vec<CommentDto>>(

@@ -2703,7 +2703,11 @@ fn comment_flags_an_old_server_that_ignored_the_conversation_fields() {
         {"id": 5, "on_story": "TST-2", "on_decision": null, "author": "dan@example.com", "body": "hi",
          "at": "2026-10-31T09:01:00Z", "external_ref": null}
     ]));
-    for flag in [["--reply", "4"], ["--split-from", "4"]] {
+    for flag in [
+        ["--reply", "4"],
+        ["--split-from", "4"],
+        ["--ask", "ana@example.com"],
+    ] {
         let (url, server) = serve(vec![(
             "POST /api/v1/items/TST-2/comments",
             200,
