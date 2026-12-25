@@ -530,7 +530,7 @@ async fn link_record_validates_first_with_todays_messages() {
             "a.md",
             "kb/ADR-1",
             None,
-            "repo `a/b` is not a single repository name",
+            "a record's repository must be one plain directory name: no slash, no leading dot or dash, no whitespace and no control or direction character",
         ),
         (
             "kb",

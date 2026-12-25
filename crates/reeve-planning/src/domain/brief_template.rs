@@ -43,7 +43,7 @@ impl BriefTemplate {
         body: &str,
     ) -> Result<Self, BriefTemplateError> {
         let name = name.trim();
-        let off_the_line = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+        let off_the_line = reeve_protocol::is_off_the_line;
         if !(1..=MAX_NAME).contains(&name.chars().count()) || name.chars().any(off_the_line) {
             return Err(BriefTemplateError::Name);
         }

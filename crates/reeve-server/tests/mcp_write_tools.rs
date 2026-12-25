@@ -99,6 +99,45 @@ async fn the_api_refuses_an_idempotency_key_in_the_mcp_callers_space() {
     }
 }
 
+/// The plan prefix, at the API (GRA-984): a single create of a story, an epic or an initiative with a key shaped like
+/// a plan's (`plan:<length>:<id>:<name>`) is refused and writes nothing, so a hand-written key cannot put one plan name
+/// at two levels. The control is a key that only contains `plan:`.
+#[tokio::test]
+async fn the_api_refuses_an_idempotency_key_with_the_plan_prefix() {
+    let f = flow().await;
+    let h = &f.h;
+    let reserved = "plan:1:p:x";
+    for (path, body, control) in [
+        (
+            "/api/v1/stories",
+            json!({"idempotency_key": reserved, "title": "Planted", "kind": "story", "criteria": [], "labels": []}),
+            json!({"idempotency_key": "my-plan:1", "title": "Control", "kind": "story", "criteria": [], "labels": []}),
+        ),
+        (
+            "/api/v1/epics",
+            json!({"idempotency_key": reserved, "title": "Planted"}),
+            json!({"idempotency_key": "my-plan:2", "title": "Control"}),
+        ),
+        (
+            "/api/v1/initiatives",
+            json!({"idempotency_key": reserved, "title": "Planted", "horizon": "Now"}),
+            json!({"idempotency_key": "my-plan:3", "title": "Control", "horizon": "Now"}),
+        ),
+    ] {
+        let (status, b) = call(&h.app, Some(&h.admin_token), "POST", path, Some(body)).await;
+        assert_eq!(
+            (status, b["message"].as_str()),
+            (
+                400,
+                Some("an idempotency key must not start with plan: (reserved for reeve apply)")
+            ),
+            "{path}"
+        );
+        let (status, b) = call(&h.app, Some(&h.admin_token), "POST", path, Some(control)).await;
+        assert_eq!(status, 200, "the control on {path}: {b}");
+    }
+}
+
 /// A story as the API shows it.
 async fn story(h: &Harness, key: &str) -> Value {
     api(h, &h.admin_token, &format!("/api/v1/stories/{key}")).await

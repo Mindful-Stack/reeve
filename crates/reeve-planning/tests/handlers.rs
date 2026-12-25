@@ -1193,17 +1193,9 @@ async fn link_refuses_unconfigured_repos_and_escaping_paths() {
         .unwrap();
     // A repository need not be configured, but its name is one plain directory name, as a checker uses it.
     for (repo, path, needle) in [
-        (
-            "../../secrets",
-            "docs/adr/1.md",
-            "not a single repository name",
-        ),
-        (
-            "/home/ci/x",
-            "docs/adr/1.md",
-            "not a single repository name",
-        ),
-        ("-x", "docs/adr/1.md", "not a single repository name"),
+        ("../../secrets", "docs/adr/1.md", "one plain directory name"),
+        ("/home/ci/x", "docs/adr/1.md", "one plain directory name"),
+        ("-x", "docs/adr/1.md", "one plain directory name"),
         ("knowledge-base", "/etc/passwd", "relative"),
         ("knowledge-base", "docs/../../x.md", "`..`"),
         ("knowledge-base", "..", "`..`"),
@@ -2519,6 +2511,114 @@ async fn resolve_any_checks_native_keys_of_every_type_before_external_refs() {
             HandlerError::NotFound
         ));
     }
+}
+
+/// Catches: a create or an edit that names a title or a criterion holding a tab, a line break or a bidirectional
+/// control being stored; an item whose stored title or criterion already holds one being unable to have its other
+/// fields edited; and a plan with such a title being applied (validation runs before anything is written).
+#[tokio::test]
+async fn unsafe_titles_and_criteria_are_refused_on_write_and_stored_ones_are_left_alone() {
+    let (_c, pool) = common::pg().await;
+    let (h, _sink) = mk(pool.clone());
+    let dan = ctx("dan@example.com", false);
+    let create = |title: String, crit: String| {
+        let (h, dan) = (&h, &dan);
+        async move {
+            h.create_story(
+                dan,
+                "k",
+                &title,
+                Kind::Story,
+                None,
+                "",
+                vec![crit],
+                vec![],
+                None,
+                None,
+            )
+            .await
+        }
+    };
+    for bad in ["a\tb", "a\nb", "a\u{2028}b", "a\u{202e}b"] {
+        for (t, c) in [(bad, "ok"), ("ok", bad)] {
+            match create(t.into(), c.into()).await {
+                Err(HandlerError::Validation(m)) => assert!(m.contains("one line"), "{m}"),
+                other => panic!("{bad:?}: {other:?}"),
+            }
+        }
+    }
+    let s = create("fine".into(), "fine criterion".into())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE stories SET title = E'tab\\there', criteria = jsonb_build_array(jsonb_build_object('text', E'tab\\tcrit', 'done', false)) WHERE key = $1")
+        .bind(s.key().to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let stored = h.get_story(s.key()).await.unwrap();
+    assert_eq!(
+        stored.title(),
+        "tab\there",
+        "the fixture stores a title with a tab"
+    );
+    // Another field can be edited: the stored title and criterion are left alone.
+    let edit = |version: i64,
+                title: Option<String>,
+                criteria: Option<Vec<Criterion>>,
+                description: Option<String>| {
+        h.edit_story(
+            &dan,
+            s.key(),
+            version,
+            title,
+            description,
+            None,
+            None,
+            criteria,
+            None,
+            None,
+            None,
+            None,
+        )
+    };
+    let e = edit(
+        stored.version(),
+        None,
+        Some(stored.criteria().to_vec()),
+        Some("d".into()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (e.title(), e.criteria()[0].text.as_str()),
+        ("tab\there", "tab\tcrit")
+    );
+    // A new title or a new criterion is checked.
+    assert!(matches!(
+        edit(e.version(), Some("new\ttitle".into()), None, None).await,
+        Err(HandlerError::Validation(_))
+    ));
+    assert!(matches!(
+        edit(
+            e.version(),
+            None,
+            Some(vec![Criterion {
+                text: "x\ny".into(),
+                done: false
+            }]),
+            None
+        )
+        .await,
+        Err(HandlerError::Validation(_))
+    ));
+    // A plan is checked as a create is, before anything is written.
+    let plan: reeve_protocol::ApplyPlan = serde_json::from_value(serde_json::json!({
+        "id": "p",
+        "epics": [{"name": "e", "title": "E\tvil"}],
+        "stories": [{"name": "a", "title": "A", "epic": "e", "criteria": ["x\u{202e}y"]}]
+    }))
+    .unwrap();
+    assert!(h.apply_plan(&dan, plan).await.is_err());
 }
 
 /// The planning skills reclassify a story: `kind` on an edit changes it and leaves everything else alone.

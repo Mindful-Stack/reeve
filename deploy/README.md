@@ -532,6 +532,24 @@ From this release a `[[repos]]` name must be a single directory name: not empty,
 2. Change `name` in `reeve.toml` (for example `.github` to `github-org`; the name is the planner's own label, the `url` still names the repository) and start the new version.
 3. Relink each of those decisions under the new name: `reeve decision link <id> --repo <new name> --path <same path> --record <same record id> --household <household>` (add `--pr` if it had one). Until the relink the stored reference names a repository that is no longer configured, so the check reports it unreadable and the scheduled run fails. A relink resets the decision's check result to unchecked, which blocks the stories it guards, and checks it at once from `--household`: a directory that holds a clone of the repository at `<household>/<new name>`. The scheduled run's household is `/var/lib/reeve/household` in the server container, and its clone is still under the old name, so on a machine without such a clone (and inside the container, until the next run clones the new name) the immediate check reports the record unreadable and the command exits 1. The link is stored all the same, and the next scheduled run (within ten minutes) clones the repository under its new name and stores the result.
 
+### Upgrading: the `plan:` idempotency key prefix
+
+From this release a single create (`POST /api/v1/stories`, `/epics` and `/initiatives`, `reeve story create` and the other create commands, and the MCP create tools) refuses an idempotency key that starts with `plan:`. That prefix belongs to `reeve apply`, which stores `plan:<length of the plan id>:<plan id>:<name>` for each item it creates, so that one plan name is one item at one level. A hand-written key of that shape from a single create could put one name at two levels. Existing rows are not touched, and `reeve apply` still creates and replays its items.
+
+Before deploying, check that no stored key with the prefix was written by a single create. A plan writes `plan:<length of the plan id>:<plan id>:<name>`, and its name is one item at one level, so the same key must never be stored at two levels. Run this against the planning database; an empty result means no forged key put a name at two levels:
+
+```sql
+SELECT idempotency_key, array_agg(level ORDER BY level) AS levels
+FROM (
+  SELECT 'initiative' AS level, idempotency_key FROM initiatives WHERE idempotency_key LIKE 'plan:%'
+  UNION ALL SELECT 'epic', idempotency_key FROM epics WHERE idempotency_key LIKE 'plan:%'
+  UNION ALL SELECT 'story', idempotency_key FROM stories WHERE idempotency_key LIKE 'plan:%'
+) AS k
+GROUP BY idempotency_key HAVING count(*) > 1;
+```
+
+Then list the keys with the prefix (`SELECT key, idempotency_key FROM stories WHERE idempotency_key LIKE 'plan:%'`, and the same for `epics` and `initiatives`) and compare their plan ids with the plans that were applied: a row whose plan id no plan has is a single create's. Nothing stops the deploy otherwise: the rule refuses new keys and never reads stored ones, so a stored key stays as it is.
+
 ### Set it up
 
 1. **Repositories.** Give every `[[repos]]` entry in `reeve.toml` the `url` to clone from, without credentials in it. `docker compose exec server reeve-server repos` prints what the check will clone (`name<TAB>url`) and warns about an entry without a url. Public repositories need nothing more; private ones need a deploy key (next section).

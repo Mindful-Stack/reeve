@@ -97,6 +97,10 @@ impl<'a> Acting<'a> {
 
 /// What the idempotency key of every MCP caller starts with. Reserved: `write_key` refuses it to an API caller.
 const MCP_KEYS: &str = "mcp:";
+/// What the idempotency key of every item `reeve apply` creates starts with (`reeve_planning::plan_key`). Reserved:
+/// `write_key` refuses it to every single create, so only a plan can store a key of that shape and two plans'
+/// name-to-level check (GRA-888) cannot be sidestepped by a hand-written key.
+const PLAN_KEYS: &str = "plan:";
 
 impl Acting<'_> {
     /// Whether the call came through an MCP client: a caller with a client (`McpCaller::acting`). A caller with no
@@ -116,6 +120,11 @@ impl Acting<'_> {
     /// otherwise equal `a@example.com:x` with key `k`). Identity does not forbid one in a domain, so no key is
     /// built for such an address; the sign-in providers cannot produce one.
     pub(crate) fn write_key(&self, raw: &str) -> Result<String, AppError> {
+        if raw.starts_with(PLAN_KEYS) {
+            return Err(AppError::Validation(
+                "an idempotency key must not start with plan: (reserved for reeve apply)".into(),
+            ));
+        }
         if !self.through_mcp() {
             return if raw.starts_with(MCP_KEYS) {
                 Err(AppError::Validation(
@@ -303,6 +312,20 @@ mod tests {
             assert_eq!(stored("dan@example.com", Some("claude.ai"), &bad), rule);
         }
         assert!(stored("dan@example.com", Some("claude.ai"), &"å".repeat(100)).is_ok());
+    }
+
+    /// Catches: a hand-written key shaped like a plan's (`plan:<length>:<id>:<name>`) reaching a single create, from
+    /// the API or over MCP, and so putting one plan name at two levels. A key that only contains `plan:` is fine.
+    #[test]
+    fn a_key_starting_with_plan_is_reserved_for_apply() {
+        let rule =
+            refused("an idempotency key must not start with plan: (reserved for reeve apply)");
+        for client in [None, Some("claude.ai")] {
+            assert_eq!(stored("dan@example.com", client, "plan:1:p:x"), rule);
+            assert_eq!(stored("dan@example.com", client, "plan:"), rule);
+            assert!(stored("dan@example.com", client, "my-plan:1").is_ok());
+            assert!(stored("dan@example.com", client, "Plan:1").is_ok());
+        }
     }
 
     /// Two people can never produce one stored key. With a colon in an email the format would be ambiguous

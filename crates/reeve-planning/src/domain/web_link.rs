@@ -39,7 +39,7 @@ impl WebLink {
     /// text, and an escape sequence in a stored title would be replayed by the terminal of everyone who lists it.
     pub fn new(title: &str, url: &str) -> Result<Self, WebLinkError> {
         let title = title.trim();
-        let off_the_line = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+        let off_the_line = reeve_protocol::is_off_the_line;
         if !(1..=MAX_TITLE).contains(&title.chars().count()) || title.chars().any(off_the_line) {
             return Err(WebLinkError::Title);
         }

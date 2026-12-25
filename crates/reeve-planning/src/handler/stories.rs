@@ -332,7 +332,7 @@ impl Handlers {
             });
         }
         let title = title.unwrap_or_else(|| cur.title().into());
-        check_title(&title)?;
+        check_title_change(cur.title(), &title)?;
         let title = title.trim().to_string();
         let epic = epic.unwrap_or(cur.epic().cloned());
         if let Some(ek) = &epic {
@@ -346,6 +346,12 @@ impl Handlers {
             return Err(HandlerError::Validation(
                 "a criterion must not be blank".into(),
             ));
+        }
+        // A criterion the story already holds is kept as stored; one a request adds or rewrites follows the rule.
+        for x in &criteria {
+            if !cur.criteria().iter().any(|o| o.text == x.text) {
+                check_criterion(&x.text)?;
+            }
         }
         let mut tx = self.pool.begin().await?;
         let (r, set) = self
