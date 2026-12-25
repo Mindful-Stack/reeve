@@ -52,6 +52,7 @@
 	import ActionsMenu, { type MenuItem } from '#lib/ui/ActionsMenu.svelte';
 	import Avatar from '#lib/ui/Avatar.svelte';
 	import CopyKey from '#lib/ui/CopyKey.svelte';
+	import ResolutionHint from './ResolutionHint.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import Notice from '#lib/ui/Notice.svelte';
 	import Toggle from '#lib/ui/Toggle.svelte';
@@ -984,6 +985,13 @@
 	{@const s = story}
 	<Dialog title={s.delivery === 'done' ? `Change the resolution of ${s.key}` : `Move ${s.key} to done`} onclose={() => (askResolution = false)}>
 		<p>How was it resolved?</p>
+		<ResolutionHint
+			from={s.delivery}
+			onprogress={() => {
+				askResolution = false;
+				runMove({ to: 'in_progress' });
+			}}
+		/>
 		<div class="actions">
 			{#each resolutionsFor(s.delivery, s.resolution ?? null) as res (res)}
 				<button

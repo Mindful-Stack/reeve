@@ -371,6 +371,19 @@ textarea[data-drop] {
 	background: color-mix(in srgb, var(--foreground) 7%, transparent);
 	font-weight: 600;
 }
+/* The first column stays in view while the table scrolls sideways. It needs a surface of its own: the cells are
+   otherwise see-through, and the columns that slide under it would show. --table-surface follows the theme (and a
+   container on another surface sets it, as for the scroll covers above). The header's wash is laid over that surface. */
+[data-table-scroll] :is(th, td):first-child {
+	position: sticky;
+	left: 0;
+	background-color: var(--table-surface, var(--background));
+	/* border-collapse borders do not travel with a sticky cell: an inset line stands in for the right edge. */
+	box-shadow: inset -1px 0 var(--line);
+}
+[data-table-scroll] th:first-child {
+	background-image: linear-gradient(color-mix(in srgb, var(--foreground) 7%, transparent), color-mix(in srgb, var(--foreground) 7%, transparent));
+}
 [data-table-scroll] th:not([align]) {
 	text-align: left;
 }
@@ -389,5 +402,9 @@ textarea[data-drop] {
 	}
 	[data-table-scroll] :is(td, th[data-long-word]) {
 		overflow-wrap: anywhere;
+	}
+	[data-table-scroll] :is(th, td):first-child {
+		position: static;
+		box-shadow: none;
 	}
 }

@@ -147,3 +147,25 @@ describe('images', () => {
 		expect(box.querySelector('img')!.getAttribute('loading')).toBe('lazy');
 	});
 });
+
+describe('line breaks', () => {
+	// GRA-925: a line break typed in a description, brief or comment is a line break on screen (marked `breaks`).
+	it('shows a single typed line break as a <br>, and still splits paragraphs on a blank line', () => {
+		const el = parse('first\nsecond\n\nthird');
+		expect(el.querySelectorAll('p')).toHaveLength(2);
+		expect(el.querySelector('p')?.innerHTML).toBe('first<br>second');
+	});
+
+	it('does not add line breaks inside a table, a list item or a heading, and keeps hostile HTML sanitised', () => {
+		const t = parse('| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |');
+		expect(t.querySelectorAll('br')).toHaveLength(0);
+		expect(t.querySelectorAll('tbody tr')).toHaveLength(2);
+		const l = parse('- one\n- two\n  more\n\n# Head');
+		expect(l.querySelectorAll('li')).toHaveLength(2);
+		expect(l.querySelectorAll('li')[1].querySelectorAll('br')).toHaveLength(1);
+		expect(l.querySelector('h1')?.textContent).toBe('Head');
+		const h = parse('a\n<img src=x onerror=alert(1)>\n<style>x{}</style>b');
+		expect(h.querySelector('[onerror]')).toBeNull();
+		expect(h.querySelector('style')).toBeNull();
+	});
+});

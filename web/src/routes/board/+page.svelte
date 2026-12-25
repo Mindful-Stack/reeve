@@ -43,6 +43,7 @@
 	import NudgeBar from '#lib/components/NudgeBar.svelte';
 	import OverridePrompt from '#lib/components/OverridePrompt.svelte';
 	import StoryCard from '#lib/components/StoryCard.svelte';
+	import ResolutionHint from '#lib/components/ResolutionHint.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import Notice from '#lib/ui/Notice.svelte';
 	import PageHeader from '#lib/ui/PageHeader.svelte';
@@ -587,6 +588,14 @@
 			<p>It is {r.item.story.resolution}. A dropped story cannot become completed.</p>
 		{:else}
 			<p>How was it resolved?</p>
+			<ResolutionHint
+				from={r.item.story.delivery}
+				onprogress={() => {
+					const m = { ...r, to: 'in_progress' as const };
+					resolving = null;
+					move(m);
+				}}
+			/>
 		{/if}
 		<div class="actions">
 			<button type="button" onclick={() => (resolving = null)}>Cancel</button>

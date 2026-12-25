@@ -38,10 +38,11 @@ export const LONG_WORD_CELL = 'data-long-word';
 /** The length, in characters, from which a header's word counts as an identifier rather than an ordinary word. */
 const LONG_WORD = 20;
 
-/** Markdown to sanitised HTML. Needs a DOM (a browser, or jsdom in tests): without one DOMPurify returns its input.
+/** Markdown to sanitised HTML. A single typed line break becomes a <br> (`breaks`); a blank line still starts a paragraph.
+ *  Needs a DOM (a browser, or jsdom in tests): without one DOMPurify returns its input.
  *  Images load lazily; an attachment image not already inside a link opens its full size in a new tab. */
 export function renderMarkdown(md: string): string {
-	const html = marked.parse(md, { async: false, gfm: true });
+	const html = marked.parse(md, { async: false, gfm: true, breaks: true });
 	const body = DOMPurify.sanitize(html, { ...CONFIG, RETURN_DOM: true }) as unknown as HTMLElement;
 	if (typeof body?.querySelectorAll !== 'function') return String(body ?? '');
 	for (const img of body.querySelectorAll('img')) {
