@@ -1322,9 +1322,6 @@ async fn conversation_writes_change_nothing_the_gate_reads() {
     h.withdraw_ask(&dan, ask2, false).await.unwrap();
     // GRA-1054: an edit of a comment and an ask, and a removal of a thread's first comment, change nothing either.
     h.edit_comment(&dan, root, "schema, again?").await.unwrap();
-    h.edit_comment(&dan, _open, "which column, really?")
-        .await
-        .unwrap();
     h.remove_comment(&dan, root).await.unwrap();
     let after = snapshot().await;
     assert_eq!(before, after);
@@ -1503,42 +1500,35 @@ async fn removing_an_open_ask_withdraws_it() {
     assert_eq!(actions(&sink, "comment_removed").len(), 1);
 }
 
-/// Catches (GRA-1054): an ask edited after it was answered or withdrawn (the answer would then answer other words),
-/// or an edit that changes who is asked.
+/// Catches (r124): an ask edited at all. An answer names the ask, not the words its person read, so an edit could make
+/// an answer close a question nobody answered; an ask is removed (which withdraws it) and asked again instead.
 #[tokio::test]
-async fn an_ask_is_edited_only_while_it_is_open() {
+async fn an_ask_is_never_edited() {
     let (_db, pool) = common::pg().await;
-    let (h, _) = mk(pool);
+    let (h, sink) = mk(pool);
     let (dan, eva) = (ctx("dan@example.com"), ctx("eva@example.com"));
     let s = story(&h, &dan).await;
-    let ask = ask_eva(&h, &dan, &s).await;
-    h.edit_comment(&dan, ask, "which column, exactly?")
-        .await
-        .unwrap();
-    let w = h.waiting_on("eva@example.com").await.unwrap();
-    assert_eq!(
-        (w.len(), w[0].excerpt.as_str()),
-        (1, "which column, exactly?")
-    );
-    let root = h.comments_for_story(&s).await.unwrap()[0].id;
+    let open = ask_eva(&h, &dan, &s).await;
+    let answered = ask_eva(&h, &dan, &s).await;
+    let all = h.comments_for_story(&s).await.unwrap();
+    let root = all.iter().find(|c| c.id == answered).unwrap().thread_id;
     let answer = Conversation {
-        reply_to: Some(root),
-        answers: Some(ask),
+        reply_to: root,
+        answers: Some(answered),
         ..Default::default()
     };
     h.comment_on(&eva, &on_story(&s), "slug", None, &answer, &[])
         .await
         .unwrap();
-    assert!(matches!(
-        h.edit_comment(&dan, ask, "something else").await,
-        Err(HandlerError::Validation(m)) if m.contains("only while it is open")
-    ));
-    let withdrawn = ask_eva(&h, &dan, &s).await;
-    h.withdraw_ask(&dan, withdrawn, false).await.unwrap();
-    assert!(matches!(
-        h.edit_comment(&dan, withdrawn, "something else").await,
-        Err(HandlerError::Validation(m)) if m.contains("only while it is open")
-    ));
+    for ask in [open, answered] {
+        assert!(matches!(
+            h.edit_comment(&dan, ask, "something else").await,
+            Err(HandlerError::Validation(m)) if m.contains("an ask can't be edited")
+        ));
+    }
+    let w = h.waiting_on("eva@example.com").await.unwrap();
+    assert_eq!((w.len(), w[0].excerpt.as_str()), (1, "which column?"));
+    assert!(actions(&sink, "comment_edited").is_empty());
 }
 
 /// Catches (GRA-1054): an edit that skips the new-comment checks (blank, too long), or an unchanged text that
@@ -1593,4 +1583,82 @@ async fn a_removed_comment_cannot_hold_text() {
         sqlstate(&e),
         ("23514".into(), Some("comments_removed_has_no_body".into()))
     );
+}
+
+/// Catches (r124): an answer to an ask rewritten or removed by its person's automation token or a connected app.
+/// An answer is written only interactively (kb/ADR-0034 R3), so changing it is held to the same rule; the same answer
+/// is tried with each token kind.
+#[tokio::test]
+async fn an_answer_is_changed_only_interactively() {
+    let (_db, pool) = common::pg().await;
+    let (h, sink) = mk(pool);
+    let (dan, eva) = (ctx("dan@example.com"), ctx("eva@example.com"));
+    let s = story(&h, &dan).await;
+    let ask = ask_eva(&h, &dan, &s).await;
+    let root = h.comments_for_story(&s).await.unwrap()[0].id;
+    let answer = Conversation {
+        reply_to: Some(root),
+        answers: Some(ask),
+        ..Default::default()
+    };
+    let (ans, _) = h
+        .comment_on(&eva, &on_story(&s), "slug", None, &answer, &[])
+        .await
+        .unwrap();
+    let before = sink.0.lock().unwrap().len();
+    for c in [
+        ctx_via("eva@example.com", Via::Automation, None),
+        ctx_via("eva@example.com", Via::Interactive, Some("claude.ai")),
+    ] {
+        assert!(matches!(
+            h.edit_comment(&c, ans, "id").await,
+            Err(HandlerError::Validation(m)) if m.contains("interactively")
+        ));
+        assert!(matches!(
+            h.remove_comment(&c, ans).await,
+            Err(HandlerError::Validation(m)) if m.contains("interactively")
+        ));
+    }
+    assert_eq!(
+        sink.0.lock().unwrap().len(),
+        before,
+        "a refusal logs nothing"
+    );
+    let c = h
+        .comments_for_story(&s)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|c| c.id == ans)
+        .unwrap();
+    assert_eq!((c.body.as_str(), c.removed_at), ("slug", None));
+    // Interactively, the person who answered still may.
+    h.edit_comment(&eva, ans, "slug, lower case").await.unwrap();
+}
+
+/// Catches (r124): a stale edit (another tab's, or a delayed retry) overwriting newer text. An edit may name the
+/// revision it read; a different one is a conflict naming the current revision, unless the text is already the one
+/// sent (a retry of the edit that made it). Without a revision an edit is applied as before.
+#[tokio::test]
+async fn an_edit_from_a_stale_revision_is_a_conflict() {
+    let (_db, pool) = common::pg().await;
+    let (h, sink) = mk(pool);
+    let dan = ctx("dan@example.com");
+    let s = story(&h, &dan).await;
+    let id = plain(&h, &dan, &on_story(&s), "v1", None).await;
+    assert_eq!(h.comments_for_story(&s).await.unwrap()[0].revision, 1);
+    h.edit_comment_at(&dan, id, "v2", Some(1)).await.unwrap();
+    assert_eq!(h.comments_for_story(&s).await.unwrap()[0].revision, 2);
+    assert!(matches!(
+        h.edit_comment_at(&dan, id, "v2 from the other tab", Some(1))
+            .await,
+        Err(HandlerError::Conflict { current: 2 })
+    ));
+    h.edit_comment_at(&dan, id, "v2", Some(1)).await.unwrap();
+    let c = &h.comments_for_story(&s).await.unwrap()[0];
+    assert_eq!((c.body.as_str(), c.revision), ("v2", 2));
+    assert_eq!(actions(&sink, "comment_edited").len(), 1);
+    h.edit_comment_at(&dan, id, "v3", None).await.unwrap();
+    h.remove_comment(&dan, id).await.unwrap();
+    assert_eq!(h.comments_for_story(&s).await.unwrap()[0].revision, 4);
 }

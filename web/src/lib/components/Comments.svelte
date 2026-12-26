@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { api, ApiError, Refused, unwrap } from '#lib/api/client.ts';
+	import { api, ApiError, Conflict, Refused, unwrap } from '#lib/api/client.ts';
 	import type { Comment } from '#lib/api/types.ts';
 	import { fullLabel } from '#lib/board.ts';
 	import { age, errorMessage, short } from '#lib/format.ts';
@@ -34,46 +34,64 @@
 	);
 
 	/** GRA-1054: only a comment's author may edit or remove it (the server refuses anyone else, admins included), so
-	 *  the controls show on the signed-in person's own comments only, and never on a removed one. */
+	 *  the controls show on the signed-in person's own comments only, and never on a removed one. An ask is never
+	 *  edited (r124: an answer names the ask, not the words its person read): it can only be removed. */
 	const mine = (c: Comment): boolean =>
 		!c.removed_at && session.me != null && c.author.toLowerCase() === session.me.email.toLowerCase();
+	const editable = (c: Comment): boolean => mine(c) && !c.ask;
 
-	let editing = $state<number | null>(null);
+	/** The comment being edited, and the revision the draft is saved over: the one it was opened at, or, after a
+	 *  conflict, the newer one the person chose to overwrite by saving again. */
+	let editing = $state<{ id: number; revision?: number } | null>(null);
 	let editBody = $state('');
+	let editError = $state<string | null>(null);
 	let changing = $state(false);
 
+	// A live reload can remove the comment, make it no longer editable or take it away: the editor closes, so neither its
+	// old text nor its Save outlives the comment it was for.
+	$effect(() => {
+		const e = editing;
+		if (e && !comments.some((c) => c.id === e.id && editable(c))) editing = null;
+	});
+
 	function startEdit(c: Comment) {
-		editing = c.id;
+		editing = { id: c.id, revision: c.revision };
 		editBody = c.body;
+		editError = null;
 		error = null;
 	}
 
-	/** Runs one edit or removal and hands the thread it answers to the drawer, as a post does. */
-	async function change(send: () => Promise<Comment[]>) {
-		changing = true;
-		error = null;
-		try {
-			const thread = await send();
-			editing = null;
-			onposted(thread);
-		} catch (err) {
-			error = err instanceof ApiError ? err.message : errorMessage(err);
-		} finally {
-			changing = false;
-		}
-	}
-
-	function saveEdit(e: SubmitEvent, c: Comment) {
+	function saveEdit(e: SubmitEvent) {
 		e.preventDefault();
 		const text = editBody.trim();
-		if (!text || changing) return;
-		void change(() => unwrap(api.PATCH('/api/v1/comments/{id}', { params: { path: { id: c.id } }, body: { body: text } })));
+		const at = editing;
+		if (!text || changing || !at) return;
+		changing = true;
+		editError = null;
+		unwrap(api.PATCH('/api/v1/comments/{id}', { params: { path: { id: at.id } }, body: { body: text, revision: at.revision } }))
+			.then((thread) => {
+				editing = null;
+				onposted(thread);
+			})
+			.catch((err: unknown) => {
+				if (err instanceof Conflict) {
+					// The draft stays; saving again overwrites the newer text on purpose.
+					editing = { id: at.id, revision: err.current };
+					editError = 'This comment changed since you opened it. Your text is kept: save again to replace the newer one.';
+				} else editError = err instanceof ApiError ? err.message : errorMessage(err);
+			})
+			.finally(() => (changing = false));
 	}
 
 	function remove(c: Comment) {
 		if (changing) return;
-		if (!confirm('Remove this comment? Its text is removed for everyone; the thread keeps a note that you removed it.')) return;
-		void change(() => unwrap(api.DELETE('/api/v1/comments/{id}', { params: { path: { id: c.id } } })));
+		if (!confirm('Remove this comment? Its text leaves the thread for everyone, but earlier versions of it stay in the activity history.')) return;
+		changing = true;
+		error = null;
+		unwrap(api.DELETE('/api/v1/comments/{id}', { params: { path: { id: c.id } } }))
+			.then((thread) => onposted(thread))
+			.catch((err: unknown) => (error = err instanceof ApiError ? err.message : errorMessage(err)))
+			.finally(() => (changing = false));
 	}
 
 	async function post(e: SubmitEvent) {
@@ -117,19 +135,23 @@
 					>{:else if c.edited_at}
 					· <span title={new Date(c.edited_at).toLocaleString()}>edited</span>{/if}</span
 			>
-			{#if editing === c.id}
-				<form class="edit" onsubmit={(e) => saveEdit(e, c)}>
+			{#if c.removed_at}
+				<!-- A removed comment is its marker alone, whatever was open on it. -->
+			{:else if editing?.id === c.id}
+				<form class="edit" onsubmit={saveEdit}>
 					<textarea rows="3" bind:value={editBody} disabled={changing} aria-label="edit comment {c.id}"></textarea>
+					<p class="muted note">The earlier text stays in the activity history.</p>
+					{#if editError}<p class="error" role="alert">{editError}</p>{/if}
 					<div class="actions">
 						<button type="button" disabled={changing} onclick={() => (editing = null)}>Cancel</button>
 						<button type="submit" disabled={changing || !editBody.trim()}>Save</button>
 					</div>
 				</form>
-			{:else if !c.removed_at}
+			{:else}
 				<CommentBody markdown={c.body} />
 				{#if mine(c)}
 					<div class="actions">
-						<button type="button" class="link" disabled={changing} onclick={() => startEdit(c)}>Edit</button>
+						{#if editable(c)}<button type="button" class="link" disabled={changing} onclick={() => startEdit(c)}>Edit</button>{/if}
 						<button type="button" class="link" disabled={changing} onclick={() => remove(c)}>Remove</button>
 					</div>
 				{/if}
@@ -184,6 +206,10 @@
 		display: flex;
 		gap: 0.5rem;
 		justify-content: flex-end;
+	}
+	.note {
+		margin: 0;
+		font-size: 12px;
 	}
 	.link {
 		border: none;

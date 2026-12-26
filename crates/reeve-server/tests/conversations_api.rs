@@ -457,3 +457,71 @@ async fn only_the_author_edits_or_removes_through_the_api() {
     .await;
     assert_eq!(st, 404);
 }
+
+/// Catches (r124): an edit or removal answer that sends another author's local agent session (kb/ADR-0034 R5), or a
+/// stale edit not refused as a conflict. The thread holds two authors' sessions; the caller's own comes back, the
+/// other's is redacted while its agent flag stays.
+#[tokio::test]
+async fn edit_and_remove_answers_redact_other_authors_sessions_and_refuse_a_stale_edit() {
+    let h = harness().await;
+    let s = new_story(&h, "s-redact").await;
+    let path = format!("/api/v1/items/{s}/comments");
+    post(
+        &h,
+        &path,
+        json!({"body": "admin's", "local_agent_session": "admin-sess"}),
+    )
+    .await;
+    let (st, posted) = call(
+        &h.app,
+        Some(&h.victim_token),
+        "POST",
+        &path,
+        Some(json!({"body": "bob's", "local_agent_session": "bob-sess"})),
+    )
+    .await;
+    assert_eq!(st, 200, "{posted}");
+    let id = posted["value"][1]["id"].as_i64().unwrap();
+    assert_eq!(posted["value"][1]["revision"], 1);
+    let check = |answer: &serde_json::Value| {
+        let cs = answer["value"].as_array().unwrap();
+        assert_eq!(cs.len(), 2, "{answer}");
+        assert_eq!(
+            (
+                cs[0]["agent"].as_bool(),
+                cs[0]["local_agent_session"].is_null()
+            ),
+            (Some(true), true),
+            "{answer}"
+        );
+        assert_eq!(cs[1]["local_agent_session"], "bob-sess", "{answer}");
+    };
+    let one = format!("/api/v1/comments/{id}");
+    let (st, edited) = call(
+        &h.app,
+        Some(&h.victim_token),
+        "PATCH",
+        &one,
+        Some(json!({"body": "bob's, fixed", "revision": 1})),
+    )
+    .await;
+    assert_eq!(st, 200, "{edited}");
+    check(&edited);
+    assert_eq!(edited["value"][1]["revision"], 2);
+    let (st, stale) = call(
+        &h.app,
+        Some(&h.victim_token),
+        "PATCH",
+        &one,
+        Some(json!({"body": "an old draft", "revision": 1})),
+    )
+    .await;
+    assert_eq!(
+        (st, stale["code"].as_str(), stale["current"].as_i64()),
+        (409, Some("conflict"), Some(2)),
+        "{stale}"
+    );
+    let (st, removed) = call(&h.app, Some(&h.victim_token), "DELETE", &one, None).await;
+    assert_eq!(st, 200, "{removed}");
+    check(&removed);
+}

@@ -7,7 +7,7 @@ import { comment as commentDto, me } from '#lib/test/fixtures.ts';
 import { session } from '#lib/me.svelte.ts';
 import Comments from './Comments.svelte';
 
-const net = vi.hoisted(() => ({ sent: [] as string[], bodies: [] as unknown[], hold: null as Promise<void> | null }));
+const net = vi.hoisted(() => ({ sent: [] as string[], bodies: [] as unknown[], hold: null as Promise<void> | null, answer: null as unknown }));
 // The client captures `fetch` when it is created, so the fake goes in before the real module loads (#lib/test/net.ts).
 vi.mock('#lib/api/client.ts', async (orig) => {
 	const { installFetch } = await import('#lib/test/net.ts');
@@ -18,7 +18,8 @@ vi.mock('#lib/api/client.ts', async (orig) => {
 			if (net.hold) await net.hold;
 			return { id: 'img1', url: '/api/v1/attachments/img1', filename: 'shot.png', content_type: 'image/png', byte_size: 4, uploaded_by: 'dan@example.com', uploaded_at: '2026-11-10T09:00:00Z' };
 		}
-		return [];
+		if (method !== 'POST' && net.answer instanceof Response) return net.answer;
+		return method === 'POST' ? [] : (net.answer ?? []);
 	});
 	return orig();
 });
@@ -33,6 +34,7 @@ afterEach(() => {
 	app = null;
 	document.body.innerHTML = '';
 	session.me = null;
+	net.answer = null;
 	vi.restoreAllMocks();
 });
 
@@ -121,12 +123,17 @@ describe('Comments edit and remove', () => {
 	}
 	const buttons = (li: Element) => [...li.querySelectorAll('button')].map((b) => b.textContent);
 
-	it('offers edit and remove on the signed-in person’s own comments only', () => {
+	it('offers edit and remove on the signed-in person’s own comments only, and no edit on an ask', () => {
 		session.me = me({ email: 'Dan@Example.com' });
-		mountThread([commentDto({ id: 1, author: 'dan@example.com', body: 'mine' }), commentDto({ id: 2, author: 'eva@example.com', body: 'hers' })]);
-		const [mine, hers] = document.body.querySelectorAll('.thread > li');
+		mountThread([
+			commentDto({ id: 1, author: 'dan@example.com', body: 'mine' }),
+			commentDto({ id: 2, author: 'eva@example.com', body: 'hers' }),
+			commentDto({ id: 3, author: 'dan@example.com', body: 'which?', ask: { asked: ['eva@example.com'], state: 'answered', answered_by: 4 } })
+		]);
+		const [mine, hers, ask] = document.body.querySelectorAll('.thread > li');
 		expect(buttons(mine)).toEqual(['Edit', 'Remove']);
 		expect(buttons(hers)).toEqual([]);
+		expect(buttons(ask)).toEqual(['Remove']);
 	});
 
 	it('offers nothing before the signed-in person is known, nor on a removed comment', () => {
@@ -146,38 +153,68 @@ describe('Comments edit and remove', () => {
 		expect(document.body.querySelector('.thread > li')!.textContent).toContain('edited');
 	});
 
-	it('edits through PATCH on the comment and hands the thread back', async () => {
+	function startEditing(id: number, body: string, revision = 1) {
 		session.me = me({ email: 'dan@example.com' });
 		net.sent = [];
 		net.bodies = [];
-		let thread: Comment[] | null = null;
-		mountThread([commentDto({ id: 7, author: 'dan@example.com', body: 'teh plan' })], (t) => (thread = t));
+		const got: Comment[][] = [];
+		mountThread([commentDto({ id, author: 'dan@example.com', body, revision })], (t) => got.push(t));
 		const li = document.body.querySelector('.thread > li')!;
 		[...li.querySelectorAll('button')].find((b) => b.textContent === 'Edit')!.click();
 		flushSync();
+		return { li, got };
+	}
+	function save(li: Element, text: string) {
 		const area = li.querySelector<HTMLTextAreaElement>('textarea')!;
-		expect(area.value).toBe('teh plan');
-		area.value = 'the plan';
+		area.value = text;
 		area.dispatchEvent(new Event('input'));
 		flushSync();
 		li.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
-		await vi.waitFor(() => expect(thread).not.toBeNull());
+	}
+
+	it('edits through PATCH with the revision it read, warns that the earlier text stays, and hands back the server’s thread', async () => {
+		const answered = [commentDto({ id: 7, author: 'dan@example.com', body: 'the plan', edited_at: '2026-10-02T00:00:00Z', revision: 4 })];
+		net.answer = answered;
+		const { li, got } = startEditing(7, 'teh plan', 3);
+		expect(li.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('teh plan');
+		expect(li.textContent).toContain('The earlier text stays in the activity history');
+		save(li, 'the plan');
+		await vi.waitFor(() => expect(got).toHaveLength(1));
+		expect(got[0]).toEqual(answered);
 		expect(net.sent).toEqual(['PATCH /api/v1/comments/7']);
-		expect(net.bodies.at(-1)).toEqual({ body: 'the plan' });
+		expect(net.bodies.at(-1)).toEqual({ body: 'the plan', revision: 3 });
 	});
 
-	it('removes through DELETE on the comment, after asking', async () => {
+	it('keeps the draft on a stale edit and saves it over the newer text only when asked again', async () => {
+		const { json } = await import('#lib/test/net.ts');
+		net.answer = json({ outcome: 'error', code: 'conflict', message: 'version conflict: current is 5', current: 5 }, 409);
+		const { li, got } = startEditing(7, 'v3', 3);
+		save(li, 'my draft');
+		await vi.waitFor(() => expect(li.querySelector('[role=alert]')?.textContent).toContain('changed since you opened it'));
+		expect(got).toEqual([]);
+		expect(li.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('my draft');
+		net.answer = [commentDto({ id: 7, body: 'my draft', revision: 6 })];
+		li.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+		await vi.waitFor(() => expect(got).toHaveLength(1));
+		expect(net.bodies.at(-1)).toEqual({ body: 'my draft', revision: 5 });
+	});
+
+	it('removes through DELETE on the comment, after a warning that earlier versions stay, and hands back the server’s thread', async () => {
 		session.me = me({ email: 'dan@example.com' });
 		net.sent = [];
+		const answered = [commentDto({ id: 7, author: 'dan@example.com', body: '', removed_at: '2026-10-02T00:00:00Z' })];
+		net.answer = answered;
 		const ask = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
-		let thread: Comment[] | null = null;
-		mountThread([commentDto({ id: 7, author: 'dan@example.com', body: 'oops' })], (t) => (thread = t));
+		const got: Comment[][] = [];
+		mountThread([commentDto({ id: 7, author: 'dan@example.com', body: 'oops' })], (t) => got.push(t));
 		const remove = () => [...document.body.querySelectorAll('.thread button')].find((b) => b.textContent === 'Remove') as HTMLButtonElement;
 		remove().click();
 		expect(net.sent).toEqual([]);
 		remove().click();
-		await vi.waitFor(() => expect(thread).not.toBeNull());
+		await vi.waitFor(() => expect(got).toHaveLength(1));
+		expect(got[0]).toEqual(answered);
 		expect(ask).toHaveBeenCalledTimes(2);
+		expect(ask.mock.calls[0][0]).toContain('earlier versions of it stay in the activity history');
 		expect(net.sent).toEqual(['DELETE /api/v1/comments/7']);
 	});
 });

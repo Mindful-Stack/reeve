@@ -85,7 +85,8 @@ async fn decision_add(
 }
 
 /// GRA-1054: the author edits a comment's text; anyone else, admins included, is refused (403). Answers the comments
-/// on what it is on, as an add does. The same text again writes nothing.
+/// on what it is on, as an add does. The same text again writes nothing. A `revision` the comment is no longer at is
+/// a conflict (409) naming the current one.
 #[utoipa::path(patch, path = "/comments/{id}", params(("id" = i64, Path)), request_body = EditComment, responses((status = 200, body = Response<Vec<CommentDto>>), (status = 403, body = Response<Empty>, description = "not the comment's author")))]
 async fn comment_edit(
     State(s): State<AppState>,
@@ -93,7 +94,10 @@ async fn comment_edit(
     ApiPath(id): ApiPath<i64>,
     ApiJson(b): ApiJson<EditComment>,
 ) -> Result<Json<Response<Vec<CommentDto>>>, AppError> {
-    let on = s.handlers.edit_comment(&c.ctx(), id, &b.body).await?;
+    let on = s
+        .handlers
+        .edit_comment_at(&c.ctx(), id, &b.body, b.revision)
+        .await?;
     Ok(ok(
         crate::actions::list_comments(&s, &c.acting(), &on).await?
     ))

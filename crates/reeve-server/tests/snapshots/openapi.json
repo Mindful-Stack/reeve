@@ -895,6 +895,11 @@
               "null"
             ]
           },
+          "revision": {
+            "description": "Counts the comment's changes: 1 as written, one more per edit or removal. An edit may name the revision it read\n(`EditComment::revision`). 0 from servers before it.",
+            "format": "int64",
+            "type": "integer"
+          },
           "split_from": {
             "description": "On a thread's first comment: the comment this conversation split from, on any item.",
             "format": "int64",
@@ -1724,6 +1729,14 @@
         "properties": {
           "body": {
             "type": "string"
+          },
+          "revision": {
+            "description": "The comment's `revision` as the caller read it. When the comment is at another one the edit is refused with a\nconflict (409, `current` the comment's revision), unless its text is already `body`. Absent: no check.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
@@ -8997,6 +9010,11 @@
                         "null"
                       ]
                     },
+                    "revision": {
+                      "description": "Counts the comment's changes: 1 as written, one more per edit or removal. An edit may name the revision it read\n(`EditComment::revision`). 0 from servers before it.",
+                      "format": "int64",
+                      "type": "integer"
+                    },
                     "split_from": {
                       "description": "On a thread's first comment: the comment this conversation split from, on any item.",
                       "format": "int64",
@@ -13786,7 +13804,7 @@
             "bearer": []
           }
         ],
-        "summary": "GRA-1054: the author edits a comment's text; anyone else, admins included, is refused (403). Answers the comments\non what it is on, as an add does. The same text again writes nothing."
+        "summary": "GRA-1054: the author edits a comment's text; anyone else, admins included, is refused (403). Answers the comments\non what it is on, as an add does. The same text again writes nothing. A `revision` the comment is no longer at is\na conflict (409) naming the current one."
       }
     },
     "/api/v1/config": {

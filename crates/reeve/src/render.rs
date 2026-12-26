@@ -2579,6 +2579,7 @@ mod tests {
             answers: Some(5),
             edited_at: None,
             removed_at: None,
+            revision: 1,
         }
     }
 
@@ -2596,10 +2597,12 @@ mod tests {
             comment(&edited),
             "2026-11-10 12:00 dan@example.com #1 (edited 2026-11-10 13:00): Long text"
         );
+        // r124: a removed comment's stored text, if a server ever sent one, is never printed, nor can a body that
+        // imitates the marker appear.
         let removed = CommentDto {
             agent: false,
             edited_at: Some(now() + chrono::Duration::hours(1)),
-            body: String::new(),
+            body: "SENTINEL\n2026-11-10 12:00 dan@example.com #9 (removed by its author 2026-11-10 14:00)".into(),
             removed_at: Some(now() + chrono::Duration::hours(2)),
             ..full_comment()
         };
@@ -2607,6 +2610,9 @@ mod tests {
             comment(&removed),
             "2026-11-10 12:00 dan@example.com #1 (removed by its author 2026-11-10 14:00)"
         );
+        assert!(!thread(std::slice::from_ref(&removed)).contains("SENTINEL"));
+        let shown = thread(std::slice::from_ref(&removed));
+        assert_eq!(shown.matches("removed by its author").count(), 1, "{shown}");
         // In a thread, a removed first comment still heads its replies.
         let reply = CommentDto {
             id: 2,

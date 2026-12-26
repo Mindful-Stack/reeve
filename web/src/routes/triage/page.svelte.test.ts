@@ -6,7 +6,7 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AddComment, Comment, EditItem, Epic, MoveStory, SimilarStory, Story } from '#lib/api/types.ts';
-import { epic, story, withReadiness } from '#lib/test/fixtures.ts';
+import { comment, epic, story, withReadiness } from '#lib/test/fixtures.ts';
 import { choose } from '#lib/test/picker.ts';
 import { settle, type FakePage } from '#lib/test/net.ts';
 import { goto } from '$app/navigation';
@@ -34,7 +34,8 @@ type Net = {
 	stories: Story[];
 	epics: Epic[];
 	similar: Record<string, SimilarStory[]>;
-	comments: Record<string, { body?: string | null; key?: string | null }[]>;
+	/** Each story's comments; `removed` is one its author removed (GRA-1054), which a repeated key still replays. */
+	comments: Record<string, { body?: string | null; key?: string | null; removed?: boolean }[]>;
 	writes: Write[];
 	gets: string[];
 	/** Paths whose answers wait for a call in `held`. */
@@ -86,7 +87,10 @@ vi.mock('#lib/api/client.ts', async (orig) => {
 			const list = (n.comments[key] ??= []);
 			// A keyless comment is inserted every time; a keyed one once.
 			if (sent.idempotency_key == null || !list.some((c) => c.key === sent.idempotency_key)) list.push({ body: sent.body, key: sent.idempotency_key });
-			return [] as Comment[];
+			// The thread, as the server answers it: a removed comment is its marker, without text.
+			return list.map((c, i) =>
+				comment({ id: i + 1, body: c.removed ? '' : (c.body ?? ''), removed_at: c.removed ? '2026-10-02T00:00:00Z' : null })
+			) as Comment[];
 		}
 		if (isPatch && n.failPatch) return failure('boom');
 		if (isMove && n.failMove === 'fail') return failure('boom');
@@ -1018,6 +1022,21 @@ describe('similar and duplicates', () => {
 		press(t.list(), 'd');
 		await vi.waitFor(() => expect(t.current()).toBe('GRA-12'));
 		expect(net.s.comments['GRA-9']).toEqual([{ body: 'Duplicate of GRA-3.', key: 'triage-dup:GRA-9:GRA-3' }]); // posted once
+	});
+	it('a duplicate comment removed after an undo is posted again under a new key, not replayed', async () => {
+		// r124: drop as a duplicate, undo, the author removes the comment, then drop against the same story again. The
+		// first key replays the removed comment; the page sees no live duplicate comment and posts a fresh one.
+		net.s.comments['GRA-9'] = [{ body: 'Duplicate of GRA-3.', key: 'triage-dup:GRA-9:GRA-3', removed: true }];
+		const t = await open();
+		await vi.waitFor(() => expect(hits()).toHaveLength(2));
+		press(t.list(), '1');
+		press(t.list(), 'd');
+		press(t.list(), 'd');
+		await vi.waitFor(() => expect(t.current()).toBe('GRA-12'));
+		const posts = net.s.writes.filter((w) => w.path.endsWith('/comments'));
+		expect(posts.map((w) => w.body.idempotency_key)).toEqual(['triage-dup:GRA-9:GRA-3', expect.stringMatching(/^triage-dup:GRA-9:GRA-3:again:/)]);
+		expect(net.s.comments['GRA-9'].filter((c) => !c.removed)).toEqual([{ body: 'Duplicate of GRA-3.', key: posts[1].body.idempotency_key }]);
+		expect(net.s.writes.at(-1)!.path).toBe('/api/v1/stories/GRA-9/move');
 	});
 	it('Inspect links the hit into the drawer over this page; with the drawer open the item and its draft stay', async () => {
 		const t = await open();

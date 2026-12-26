@@ -6,7 +6,7 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { api, Conflict, unwrap } from '#lib/api/client.ts';
-	import type { EditItem, Epic, SimilarStory, Story } from '#lib/api/types.ts';
+	import type { Comment, EditItem, Epic, SimilarStory, Story } from '#lib/api/types.ts';
 	import { COLUMN_LABEL, fullLabel, KINDS } from '#lib/board.ts';
 	import TriageItem from '#lib/components/TriageItem.svelte';
 	import { hasDrawer, storyHref } from '#lib/drawer.ts';
@@ -273,15 +273,19 @@
 		notice = { text: draft.duplicateOf ? `Marked as a duplicate of ${draft.duplicateOf}.` : 'Duplicate mark cleared.' };
 	}
 
+	/** Posts the duplicate comment and checks the thread then holds it, live and as written. Its key makes a retry
+	 *  safe, but it also replays a comment its author has since edited or removed (GRA-1054); then one more is posted
+	 *  under a key of its own, so the drop never goes ahead without the comment that says why. */
 	async function commentDuplicate(key: string, dup: string): Promise<boolean> {
+		const text = duplicateText(dup);
+		const send = (idempotency_key: string) =>
+			unwrap(api.POST('/api/v1/stories/{key}/comments', { params: { path: { key } }, body: { body: text, idempotency_key } }));
+		const holds = (thread: Comment[]) => thread.some((c) => !c.removed_at && c.body === text);
 		try {
-			await unwrap(
-				api.POST('/api/v1/stories/{key}/comments', {
-					params: { path: { key } },
-					body: { body: duplicateText(dup), idempotency_key: duplicateCommentKey(key, dup) }
-				})
-			);
-			return true;
+			if (holds(await send(duplicateCommentKey(key, dup)))) return true;
+			if (holds(await send(`${duplicateCommentKey(key, dup)}:again:${crypto.randomUUID()}`))) return true;
+			notice = { text: `${key} was not dropped: the duplicate comment is not in its thread.` };
+			return false;
 		} catch (e) {
 			notice = { text: `${key} was not dropped: the comment failed: ${errorMessage(e)}` };
 			return false;

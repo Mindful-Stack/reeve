@@ -2821,6 +2821,12 @@ fn comment_edit_and_rm_reach_the_wire() {
     );
     let (line, _) = capture(&["comment", "rm", "4"]);
     assert!(line.starts_with("DELETE /api/v1/comments/4 "), "{line}");
+    // r124: --revision names the revision the edit was read at.
+    let (_, body) = capture(&["comment", "edit", "4", "--body", "x", "--revision", "3"]);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+        serde_json::json!({"body": "x", "revision": 3})
+    );
     for args in [
         &["comment", "edit", "4", "--body", "x"][..],
         &["comment", "rm", "4"][..],

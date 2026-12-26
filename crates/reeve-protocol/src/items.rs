@@ -368,12 +368,20 @@ pub struct CommentDto {
     /// Only the author removes a comment, so `author` is who removed it.
     #[serde(default)]
     pub removed_at: Option<DateTime<Utc>>,
+    /// Counts the comment's changes: 1 as written, one more per edit or removal. An edit may name the revision it read
+    /// (`EditComment::revision`). 0 from servers before it.
+    #[serde(default)]
+    pub revision: i64,
 }
 
 /// `PATCH /api/v1/comments/{id}`: the comment's new text. Only its author may edit it (GRA-1054).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct EditComment {
     pub body: String,
+    /// The comment's `revision` as the caller read it. When the comment is at another one the edit is refused with a
+    /// conflict (409, `current` the comment's revision), unless its text is already `body`. Absent: no check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

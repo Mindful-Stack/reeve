@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    Answerer, ChangeRefused, CommentChange, CommentTarget, Conversation, NewComment, check_answer,
-    check_body, check_change,
+    Answerer, ChangeRefused, Changer, CommentChange, CommentTarget, Conversation, NewComment,
+    check_answer, check_body, check_change,
 };
 use reeve_protocol::Via;
 use reeve_protocol::{CommentDto, Key};
@@ -281,8 +281,9 @@ impl Handlers {
         Ok(())
     }
 
-    /// GRA-1054: the author edits a comment's text. Checked like a new comment's; an ask only while it is open, and
-    /// only its text (its people stay as asked). Mentions stay as created and nobody is told. The activity entry
+    /// GRA-1054: the author edits a comment's text. Checked like a new comment's. An ask is never edited (r124: an
+    /// answer names the ask, not the words its person read); an answer only interactively, as it was written
+    /// (kb/ADR-0034 R3). Mentions stay as created and nobody is told. The activity entry
     /// keeps the earlier text (`previous_body`). The same text again writes nothing. Answers what the comment is on.
     pub async fn edit_comment(
         &self,
@@ -290,7 +291,20 @@ impl Handlers {
         id: i64,
         body: &str,
     ) -> Result<CommentTarget, HandlerError> {
-        self.change_comment(c, id, CommentChange::Edit(body)).await
+        self.edit_comment_at(c, id, body, None).await
+    }
+
+    /// `edit_comment` from the comment's `revision` as the caller read it: at another revision the edit is a
+    /// `Conflict` naming the current one, unless the text is already `body` (r124).
+    pub async fn edit_comment_at(
+        &self,
+        c: &Ctx,
+        id: i64,
+        body: &str,
+        revision: Option<i64>,
+    ) -> Result<CommentTarget, HandlerError> {
+        self.change_comment(c, id, CommentChange::Edit { body, revision })
+            .await
     }
 
     /// GRA-1054: the author removes a comment. Its row stays in the thread as a marker (who: its author; when:
@@ -311,11 +325,16 @@ impl Handlers {
         let Some((facts, on)) = self.ports.comments.lock_comment(&mut tx, id).await? else {
             return Err(HandlerError::NotFound);
         };
-        let changes = check_change(&facts, &reeve_protocol::normalise_email(&c.actor), change)
-            .map_err(|r| match r {
-                ChangeRefused::NotTheAuthor => HandlerError::Forbidden,
-                ChangeRefused::Invalid(m) => HandlerError::Validation(m),
-            })?;
+        let email = reeve_protocol::normalise_email(&c.actor);
+        let by = Changer {
+            email: &email,
+            interactive: c.via == Via::Interactive && c.client.is_none(),
+        };
+        let changes = check_change(&facts, by, change).map_err(|r| match r {
+            ChangeRefused::NotTheAuthor => HandlerError::Forbidden,
+            ChangeRefused::Invalid(m) => HandlerError::Validation(m),
+            ChangeRefused::Stale { current } => HandlerError::Conflict { current },
+        })?;
         if !changes {
             tx.rollback().await?;
             return Ok(on);
@@ -323,7 +342,7 @@ impl Handlers {
         let (entity, key) = entity_of(&on);
         let mut payload = serde_json::json!({"comment_id": id, "thread_id": facts.thread_id});
         let action = match change {
-            CommentChange::Edit(body) => {
+            CommentChange::Edit { body, .. } => {
                 self.ports
                     .comments
                     .edit_comment(&mut tx, id, body.trim(), c.now)

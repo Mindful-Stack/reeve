@@ -210,8 +210,9 @@ impl CommentRepo for PgPlanningRepo {
         // A comment never changes thread, so the thread read above is still its thread once locked.
         self.lock_thread(tx, thread).await?;
         let row = sqlx::query(&format!(
-            "SELECT author, body, thread_id, removed_at IS NOT NULL AS removed, \
-               EXISTS (SELECT 1 FROM asks a WHERE a.comment_id = comments.id) AS is_ask, {TARGET_COLS} \
+            "SELECT author, body, thread_id, revision, removed_at IS NOT NULL AS removed, \
+               EXISTS (SELECT 1 FROM asks a WHERE a.comment_id = comments.id) AS is_ask, \
+               EXISTS (SELECT 1 FROM asks x WHERE x.answered_by = comments.id) AS answers, {TARGET_COLS} \
              FROM comments WHERE id = $1 FOR UPDATE"
         ))
         .bind(id)
@@ -229,6 +230,8 @@ impl CommentRepo for PgPlanningRepo {
                 thread_id: row.get("thread_id"),
                 removed: row.get("removed"),
                 ask_open,
+                answers: row.get("answers"),
+                revision: row.get("revision"),
             },
             target_from(&row),
         )))
@@ -242,7 +245,7 @@ impl CommentRepo for PgPlanningRepo {
         at: DateTime<Utc>,
     ) -> Result<(), RepoError> {
         let n = sqlx::query(
-            "UPDATE comments SET body = $2, edited_at = $3 WHERE id = $1 AND removed_at IS NULL",
+            "UPDATE comments SET body = $2, edited_at = $3, revision = revision + 1 WHERE id = $1 AND removed_at IS NULL",
         )
         .bind(id)
         .bind(body)
@@ -264,7 +267,7 @@ impl CommentRepo for PgPlanningRepo {
         at: DateTime<Utc>,
     ) -> Result<(), RepoError> {
         let n = sqlx::query(
-            "UPDATE comments SET body = '', removed_at = $2 WHERE id = $1 AND removed_at IS NULL",
+            "UPDATE comments SET body = '', removed_at = $2, revision = revision + 1 WHERE id = $1 AND removed_at IS NULL",
         )
         .bind(id)
         .bind(at)

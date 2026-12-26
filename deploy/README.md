@@ -290,7 +290,6 @@ Once the endpoint is on, what people read in Reeve can leave the instance throug
 - A person can attach web links to an initiative, an epic or a story: a title and a web address, both free text, which can name a person or point at a page about one. Everyone signed in can read them, and so can an app a person connected, when that person reads the item through it. An app connected with read and change can also add and remove web links, and item links between items, as that person: a title or an address the person gives the app is stored here and in the activity log as described below, after it was sent to the app's provider. Each add and each removal is an entry in the activity log that holds the title and the address, and the entry stays after the web link is removed. An address with a user name or a password in its user-information part (`https://name:password@host/`) is refused. Anything else in an address is stored, a token or another secret in its path, its query or its fragment (the part after `#`) included, and so is any text in a title: it is kept by the activity entries after the web link is removed, and it is sent to the apps a person connected. The title is stored trimmed and the address in its normalised form (the host in lower case, a default port dropped, characters that need it percent-encoded). This part adds no column that holds an email address. The export an admin takes (`reeve export`, and the one `scripts/backup.sh` publishes beside each dump) lists every web link with its title and address.
 - A comment written from a person's local coding agent can carry that agent's session identifier, which the person's own command line sends from inside a herdr pane. Only the comment's author can read it, in every view, the admin export included; everyone else sees only that an agent wrote the comment. Erasing a person blanks `comments.local_agent_session` on their comments, along with the rest of what the erasure covers. The database dump an operator restores from holds it, as it holds the rest of the comment.
 - Comments can name people. A mention or an ask stores the email address of each person named, who must be an allowed user, and an ask keeps who answered or withdrew it and when. Everyone signed in can read them on the item, and `reeve waiting` lists the open asks that wait on a person. New columns that hold an email address: `ask_recipients.email`, `comment_mentions.email`, `asks.withdrawn_by`. Erasing a person (by hand, in the database) replaces each of these with a placeholder unique per person, because the email is part of the primary key of `ask_recipients` and `comment_mentions`, and blanks `asks.withdrawn_by`, as it blanks a comment's author.
-- A comment's author can edit or remove it; nobody else can, an admin included. An edit replaces the text and keeps when it was edited; the activity entry of each edit keeps the text as it was before that edit, and every signed-in person can read it in the activity log, so an earlier wording is never taken back by an edit. A removal empties the comment's text in the database at once and leaves a marker in its thread that says its author removed it, and when; the removal's own activity entry holds no text. The activity entries of the comment's earlier edits keep their earlier texts, and the dumps taken before the removal keep the text, until they are rotated out: a request to erase a comment's text is complete only once both are gone, and erasing it from the activity log is done by hand, as the rest of an erasure is. This part adds no column that holds an email address (who removed a comment is its author).
 
 Set `[mcp] privacy_url` to the statement's https address: the approval page links it beside the choice a person makes. Unset, the page shows no link.
 
@@ -314,6 +313,25 @@ In this order:
 4. Restart the server. One person connects an app and reads a story through it; the activity log shows the approval, naming the app by its client id (with its host and name), and the connection is listed under "Connected apps" on the Tokens page. The person also adds a comment through the app (with a connection that may read and change) and checks that its entry in the activity feed names the app ("via <client>").
 
 To turn it off again, set `enabled = false` and restart: `/mcp`, the two documents, `/oauth/authorize`, `/oauth/token`, `/oauth/register` and the approval page's API routes answer 404 (signing in to Reeve itself is unaffected). That ends no connection: each stays listed and works again if the endpoint is turned back on before it ends. To end every one, run `reeve-server --config <reeve.toml> connections-revoke-all` while the server is stopped (`docker compose run --rm --no-deps server connections-revoke-all` on the reference stack); each is logged as a `connection_revoked` entry with reason `restored`, the only reason the command writes.
+
+## What your privacy statement must say about edited and removed comments
+
+This applies to every instance, with or without the MCP endpoint. Revised 2026-12-26 (GRA-1054); when this part changes,
+its date changes with it (kb/ADR-0019 R1).
+
+- A comment's author can edit or remove it; nobody else can, an admin included. An edit replaces the text and keeps
+  when it was edited. The activity entry of each edit keeps the text as it was before that edit, and every signed-in
+  person can read it in the activity log: an edit never takes an earlier wording back.
+- A removal empties the comment's text in the database at once and leaves a marker in its thread that says its author
+  removed it, and when; the removal's own activity entry holds no text. The text the comment had before its last edit,
+  and every earlier one, stays in the activity log as described above. So it stays in every JSON export an admin
+  takes (`reeve export`, and the one `scripts/backup.sh` publishes beside each dump) and in every database dump,
+  including those taken after the removal, because both hold the whole activity log. The comment's last text before
+  the removal is in no activity entry, but every dump and export taken before the removal holds it.
+- Erasing a comment's text is therefore done by hand, as the rest of an erasure is: empty the comment's row as a
+  removal does, and replace `previous_body` in each of its `comment_edited` activity entries (their `payload` names the
+  comment by `comment_id`). It is complete only once every dump and export taken before that erasure has been rotated
+  out. This part adds no column that holds an email address (who removed a comment is its author).
 
 ## CLI distribution
 
@@ -642,7 +660,7 @@ image that made the backup, then upgrade); only a restore rehearsal that exports
 with the 0.10.0 image sees the mark fields differ, so rehearse against the new image with a backup taken after the
 deploy.
 
-Migration 1017 adds `edited_at` and `removed_at` to `comments` (GRA-1054), so a comment's author can edit or remove it
+Migration 1017 adds `edited_at`, `removed_at` and `revision` to `comments` (GRA-1054), so a comment's author can edit or remove it
 (`reeve comment edit`, `reeve comment rm`, and the card drawer). As for 1013, a rollback past this release restores the
 pre-release backup (see "Restore after an incident"), and every edit and removal since that backup is lost: a removed
 comment's text comes back with the restore. A CLI older than this release cannot edit or remove a comment and shows a
