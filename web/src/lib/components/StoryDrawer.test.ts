@@ -283,6 +283,24 @@ describe('StoryDrawer relations', () => {
 		expect(document.body.querySelectorAll('button[aria-label="Remove block by RV-6"]')).toHaveLength(1);
 	});
 
+	// An older server sends no `blocked_by_titled`: the blocker row shows its key alone (GRA-885).
+	it('shows the key alone for a blocker when the server sent no titles', async () => {
+		net.answers.of = (url, method) => {
+			if (url.pathname !== '/api/v1/stories/RV-5') return answer(url, method);
+			const dto: Partial<typeof story> = storyDto({ ...story, blocked_by: ['RV-6'] });
+			delete dto.blocked_by_titled;
+			return dto;
+		};
+		app = mount(StoryDrawer, { target: document.body, props: { storyKey: 'RV-5', onclose: () => {} } });
+		const link = await vi.waitFor(() => {
+			flushSync();
+			const a = document.body.querySelector('ul.blockers a');
+			expect(a).not.toBeNull();
+			return a!;
+		});
+		expect(link.textContent?.trim()).toBe('●story RV-6');
+	});
+
 	it('writes with the story\'s own key when the drawer was opened by an external reference', async () => {
 		net.answers.of = (url, method) => {
 			if (method === 'DELETE') return [];

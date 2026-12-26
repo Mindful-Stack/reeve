@@ -3393,7 +3393,26 @@ async fn the_story_list_costs_the_same_with_no_blockers_and_with_five() {
     let (_c, pool) = common::pg_counted().await;
     let (h, _sink) = mk(pool.clone());
     let c = ctx("dan@example.com", false);
-    let keys = seed_board(&h, "a", 6, 1).await;
+    // Plain creates: `seed_board` already blocks each story by the one before it, so it has no "none" case.
+    let mut keys = Vec::new();
+    for i in 0..6 {
+        let st = h
+            .create_story(
+                &c,
+                &format!("n{i}"),
+                "S",
+                Kind::Chore,
+                None,
+                "",
+                vec![],
+                vec![],
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        keys.push(st.key().clone());
+    }
     let list = || {
         let h = h.clone();
         async move {
@@ -3411,6 +3430,11 @@ async fn the_story_list_costs_the_same_with_no_blockers_and_with_five() {
     };
     list().await; // warm up
     let none = common::statements(&pool, list).await;
+    assert_eq!(
+        h.story_dto(&keys[0], Utc::now()).await.unwrap().blocked_by,
+        vec![],
+        "the control: no story is blocked yet"
+    );
     for b in &keys[1..] {
         h.add_block(&c, &keys[0], b).await.unwrap();
     }
