@@ -40,7 +40,9 @@ export function groupBacklog(
 	}
 	const known = new Set(epics.map((e) => e.key));
 	const orphans = rows.filter((s) => s.story.epic && !known.has(s.story.epic));
-	const sections = groupByInitiative(buckets, initiatives, epics, (e) => e.initiative ?? null, 'No initiative')
+	// A closed epic (GRA-570) is listed only for the rows it holds: its done stories under All.
+	const listed = epics.filter((e) => !e.closed || byEpic.has(e.key));
+	const sections = groupByInitiative(buckets, initiatives, listed, (e) => e.initiative ?? null, 'No initiative')
 		.map((g) => ({
 			key: g.key,
 			title: g.title,

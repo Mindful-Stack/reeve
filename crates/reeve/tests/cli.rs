@@ -3931,6 +3931,7 @@ fn epic_show_prints_the_urgent_line_after_the_first_line() {
         discovery_complete: None,
         external_ref: None,
         version: 1,
+        closed: None,
         urgent_mark: None,
         urgent_sources: vec![reeve_protocol::ItemRefDto {
             key: "ABC-3".parse().unwrap(),
@@ -4091,6 +4092,7 @@ fn epic_urgent_with_a_blank_reason_posts_null() {
         discovery_complete: None,
         external_ref: None,
         version: 1,
+        closed: None,
         urgent_mark: None,
         urgent_sources: vec![reeve_protocol::ItemRefDto {
             key: "ABC-40".parse().unwrap(),
@@ -5197,6 +5199,7 @@ fn promised_epic(past: bool) -> serde_json::Value {
         discovery_complete: None,
         external_ref: None,
         version: 1,
+        closed: None,
         urgent_mark: None,
         urgent_sources: vec![],
         promise: Some(reeve_protocol::EpicPromiseDto {
@@ -7473,4 +7476,133 @@ fn output_to_a_closed_pipe_keeps_the_commands_own_status() {
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(!err.contains("writing standard output"), "{args:?} {err}");
     }
+}
+
+/// `epic close` (GRA-570) sends the resolution, the epic merged into and the move on the close route; `epic reopen`
+/// and `epic ls --all` reach their routes. Catches a flag that never reaches the wire.
+#[test]
+fn epic_close_reopen_and_ls_all_reach_their_routes() {
+    let (line, body) = capture(&[
+        "epic",
+        "close",
+        "TST-4",
+        "--resolution",
+        "merged",
+        "--into",
+        "SCRUM-9",
+        "--move-stories",
+    ]);
+    assert!(
+        line.starts_with("POST ") && line.contains("/epics/TST-4/close "),
+        "{line}"
+    );
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        v,
+        serde_json::json!({"resolution": "merged", "merged_into": "SCRUM-9", "move_stories": true})
+    );
+    let (_, body) = capture(&["epic", "close", "TST-4", "--resolution", "completed"]);
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        v,
+        serde_json::json!({"resolution": "completed", "merged_into": null, "move_stories": false})
+    );
+    let (line, _) = capture(&["epic", "reopen", "TST-4"]);
+    assert!(
+        line.starts_with("POST ") && line.contains("/epics/TST-4/reopen "),
+        "{line}"
+    );
+    let (line, _) = capture(&["epic", "ls", "--all"]);
+    assert!(line.contains("/epics?include_closed=true "), "{line}");
+    let (line, _) = capture(&["epic", "ls", "--all", "--initiative", "TST-1"]);
+    assert!(
+        line.contains("/epics?initiative=TST-1&include_closed=true "),
+        "{line}"
+    );
+    let (line, _) = capture(&["epic", "ls"]);
+    assert!(line.contains("/epics "), "{line}");
+}
+
+/// A merge without the epic it went into, the epic named without a merge, and a move without a merge are usage
+/// errors (exit 1) before any request. Catches a CLI that leaves them to the server or sends them at all.
+#[test]
+fn epic_close_flags_that_do_not_fit_the_resolution_are_usage_errors() {
+    for args in [
+        &["epic", "close", "TST-4", "--resolution", "merged"][..],
+        &[
+            "epic",
+            "close",
+            "TST-4",
+            "--resolution",
+            "dropped",
+            "--into",
+            "TST-9",
+        ][..],
+        &[
+            "epic",
+            "close",
+            "TST-4",
+            "--resolution",
+            "completed",
+            "--move-stories",
+        ][..],
+        &["epic", "close", "TST-4"][..],
+    ] {
+        let out = reeve_cmd()
+            .env("REEVE_URL", "http://127.0.0.1:9")
+            .env("REEVE_TOKEN", "reeve_test")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("error:"),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// A close refused for open stories exits 2 and names them, in text and in `--json` (kb/ADR-0005 R3). Catches a
+/// refusal printed without its stories or exiting as a failure.
+#[test]
+fn a_close_refused_for_open_stories_exits_2_naming_them() {
+    let refused = serde_json::json!({"outcome": "refused", "overridable": false,
+        "reasons": [{"reason": "epic_has_open_stories", "stories": ["TST-7", "TST-8"]}]});
+    let (url, server) = serve(vec![(
+        "POST /api/v1/epics/TST-4/close",
+        422,
+        refused.clone(),
+    )]);
+    let out = reeve_at(
+        &url,
+        &["epic", "close", "TST-4", "--resolution", "completed"],
+    );
+    server.join().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("the epic has open stories; finish, drop or move them first: TST-7, TST-8"),
+        "{err}"
+    );
+    let (url, server) = serve(vec![(
+        "POST /api/v1/epics/TST-4/close",
+        422,
+        refused.clone(),
+    )]);
+    let out = reeve_at(
+        &url,
+        &[
+            "--json",
+            "epic",
+            "close",
+            "TST-4",
+            "--resolution",
+            "completed",
+        ],
+    );
+    server.join().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v, refused);
 }

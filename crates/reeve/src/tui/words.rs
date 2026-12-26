@@ -50,6 +50,8 @@ pub fn short(r: &Reason) -> String {
         Reason::SprintNotDraft => "sprint not draft".into(),
         Reason::SprintClosed => "sprint closed".into(),
         Reason::InteractiveOnly => "interactive only".into(),
+        Reason::EpicHasOpenStories { .. } => "epic has open stories".into(),
+        Reason::EpicClosed { epic } => format!("epic {epic} closed"),
     }
 }
 

@@ -142,6 +142,7 @@ mod tests {
             "brief".into(),
             None,
             None,
+            None,
             2,
         );
         let later = Epic::from_persisted(
@@ -149,6 +150,7 @@ mod tests {
             "Theirs".into(),
             Some(key("TST-3")),
             "their brief".into(),
+            None,
             None,
             None,
             3,

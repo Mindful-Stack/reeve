@@ -43,6 +43,7 @@
 	import UrgentLine from '#lib/components/UrgentLine.svelte';
 	import Picker from '#lib/ui/Picker.svelte';
 	import { keyed } from '#lib/picker.ts';
+	import { openEpics } from '#lib/epic.ts';
 	import PromiseDialog from '#lib/components/PromiseDialog.svelte';
 	import PromiseLine from '#lib/components/PromiseLine.svelte';
 	import ClearPromiseDialog from '#lib/components/ClearPromiseDialog.svelte';
@@ -173,7 +174,8 @@
 
 	async function loadEpics() {
 		try {
-			epics = await unwrap(api.GET('/api/v1/epics'));
+			// Closed epics too (GRA-570), for the titles of a story's epic; the Epic picker offers open ones.
+			epics = await unwrap(api.GET('/api/v1/epics', { params: { query: { include_closed: true } } }));
 		} catch (e) {
 			notice = `Could not load the epics: ${errorMessage(e)}`;
 		}
@@ -837,7 +839,7 @@
 				{#if editing.has('epic')}
 					<span class="name" aria-hidden="true">Epic</span>
 					<form id="drawer-epic-form" onsubmit={saveEpic} onkeydown={cancelOnEscape('epic')}>
-						<Picker label="Epic" options={keyed(epics)} bind:value={epic} empty="No epic" disabled={locked('epic')} />
+						<Picker label="Epic" options={keyed(openEpics(epics))} bind:value={epic} empty="No epic" disabled={locked('epic')} />
 						<button type="button" disabled={locked('epic')} onclick={() => cancel('epic')}>Cancel</button>
 						<button type="submit" disabled={busy}>Save</button>
 					</form>

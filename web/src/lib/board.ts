@@ -90,7 +90,9 @@ export const SHORT = {
 	sprint_not_active: () => 'sprint not active',
 	sprint_not_draft: () => 'sprint not draft',
 	sprint_closed: () => 'sprint closed',
-	interactive_only: () => 'interactive only'
+	interactive_only: () => 'interactive only',
+	epic_has_open_stories: () => 'epic has open stories',
+	epic_closed: (r) => `epic ${r.epic} closed`
 } satisfies Labels;
 
 /** What the blocker is doing and who can unblock it (kb/ADR-0027). */
@@ -126,7 +128,9 @@ export const FULL = {
 	sprint_not_active: () => 'the sprint is not active',
 	sprint_not_draft: () => "only a draft sprint's goals can be removed",
 	sprint_closed: () => 'the sprint is closed',
-	interactive_only: () => 'only an interactive user may do this'
+	interactive_only: () => 'only an interactive user may do this',
+	epic_has_open_stories: (r) => `the epic has open stories; finish, drop or move them first: ${r.stories.join(', ')}`,
+	epic_closed: (r) => `epic ${r.epic} is closed; reopen it first`
 } satisfies Labels;
 
 function render(labels: Labels, r: Reason): string {

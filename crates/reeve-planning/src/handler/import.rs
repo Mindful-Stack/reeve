@@ -153,6 +153,7 @@ impl Handlers {
             probe.brief().into(),
             self.mark(c, e.discovery_complete),
             Some(r.clone()),
+            None,
             1,
         );
         let inserted = self

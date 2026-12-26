@@ -59,6 +59,43 @@ async fn discovery(
     Ok(ok(s.handlers.epic_dto(&key, c.ctx().now).await?))
 }
 
+/// Closes the epic as completed, dropped or merged into another epic (GRA-570). Refused `epic_has_open_stories`,
+/// naming them, while it has stories that are not done, unless a merge asks to `move_stories` into the epic it names;
+/// refused `epic_closed` when it is closed another way or the epic it names is closed. Closing it again the same way
+/// changes nothing.
+#[utoipa::path(post, path = "/epics/{key}/close", params(("key" = String, Path)), request_body = CloseEpic, responses((status = 200, body = Response<EpicClosed>)))]
+async fn close(
+    State(s): State<AppState>,
+    c: Caller,
+    ApiPath(key): ApiPath<String>,
+    ApiJson(b): ApiJson<CloseEpic>,
+) -> Result<Json<Response<EpicClosed>>, AppError> {
+    let key = s.handlers.resolve_ref(&key, ItemType::Epic).await?;
+    let into =
+        crate::actions::resolve_opt(&s.handlers, b.merged_into.as_ref(), ItemType::Epic).await?;
+    let ctx = c.ctx();
+    let (_, moved) = s
+        .handlers
+        .close_epic(&ctx, &key, b.resolution, into, b.move_stories)
+        .await?;
+    Ok(ok(EpicClosed {
+        epic: s.handlers.epic_dto(&key, ctx.now).await?,
+        moved,
+    }))
+}
+/// Reopens a closed epic (GRA-570); reopening an open one changes nothing. Stories a merge moved stay where they went.
+#[utoipa::path(post, path = "/epics/{key}/reopen", params(("key" = String, Path)), responses((status = 200, body = Response<EpicDto>)))]
+async fn reopen(
+    State(s): State<AppState>,
+    c: Caller,
+    ApiPath(key): ApiPath<String>,
+) -> Result<Json<Response<EpicDto>>, AppError> {
+    let key = s.handlers.resolve_ref(&key, ItemType::Epic).await?;
+    let ctx = c.ctx();
+    s.handlers.reopen_epic(&ctx, &key).await?;
+    Ok(ok(s.handlers.epic_dto(&key, ctx.now).await?))
+}
+
 /// Advisory findings: computed on read, never stored, never consulted by a move.
 #[utoipa::path(get, path = "/epics/{key}/findings", params(("key" = String, Path)), responses((status = 200, body = Response<Vec<Finding>>)))]
 async fn findings(
@@ -134,5 +171,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(list, create))
         .routes(routes!(get, edit))
         .routes(routes!(discovery))
+        .routes(routes!(close))
+        .routes(routes!(reopen))
         .routes(routes!(findings))
 }

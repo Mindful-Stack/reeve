@@ -11,6 +11,25 @@ pub struct DiscoveryMarkDto {
     pub by: String,
 }
 
+/// How and when an epic was closed (GRA-570). `merged_into` is set exactly when `resolution` is `merged`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct EpicClosedDto {
+    pub at: DateTime<Utc>,
+    pub by: String,
+    pub resolution: EpicResolution,
+    #[serde(default)]
+    #[schema(required = true)]
+    pub merged_into: Option<Key>,
+}
+
+/// `POST /epics/{key}/close`: the epic as the close left it, and the open stories it moved into the epic it was
+/// merged into (empty unless the request asked for the move).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct EpicClosed {
+    pub epic: EpicDto,
+    pub moved: Vec<Key>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct InitiativeDto {
     pub key: Key,
@@ -62,6 +81,11 @@ pub struct EpicDto {
     pub discovery_complete: Option<DiscoveryMarkDto>,
     pub external_ref: Option<String>,
     pub version: i64,
+    /// Set while the epic is closed (GRA-570): a closed epic is left out of the epic list unless it asks for closed
+    /// ones. Servers always send it; JSON without it (an older server) reads as open.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub closed: Option<EpicClosedDto>,
     /// The urgent mark stored on this item, fresh or stale (kb/ADR-0024). Servers always send it.
     #[serde(default)]
     #[schema(required = true)]

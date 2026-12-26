@@ -97,6 +97,12 @@ fn epic_dto_carries_every_field() {
             by: "disc@x".into(),
         }),
         Some("SCRUM-2".into()),
+        Some(EpicClosure {
+            at: t(8),
+            by: "closer@x".into(),
+            resolution: reeve_protocol::EpicResolution::Merged,
+            merged_into: Some(k("ABC-9")),
+        }),
         6,
     );
     assert_eq!(
@@ -104,8 +110,9 @@ fn epic_dto_carries_every_field() {
         json!({
             "key": "ABC-2", "title": "Title", "initiative": "ABC-1", "brief": "Brief",
             "discovery_complete": {"at": "2026-11-09T07:00:00Z", "by": "disc@x"},
-            "external_ref": "SCRUM-2", "version": 6, "urgent_mark": null, "urgent_sources": [],
-            "promise": null
+            "external_ref": "SCRUM-2", "version": 6,
+            "closed": {"at": "2026-11-09T08:00:00Z", "by": "closer@x", "resolution": "merged", "merged_into": "ABC-9"},
+            "urgent_mark": null, "urgent_sources": [], "promise": null
         })
     );
 }

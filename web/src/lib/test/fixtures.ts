@@ -75,6 +75,7 @@ export function epic(over: Partial<Epic> = {}): Epic {
 		discovery_complete: null,
 		external_ref: null,
 		version: 1,
+		closed: null,
 		urgent_mark: null,
 		urgent_sources: [],
 		promise: null,

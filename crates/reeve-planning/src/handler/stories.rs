@@ -184,7 +184,7 @@ impl Handlers {
             return Ok((attachments, Some(k)));
         }
         if let Some(ek) = epic {
-            self.ports.epics.get_epic(ek).await?;
+            self.open_epic(ek).await?;
         }
         Ok((attachments, None))
     }
@@ -336,7 +336,12 @@ impl Handlers {
         let title = title.trim().to_string();
         let epic = epic.unwrap_or(cur.epic().cloned());
         if let Some(ek) = &epic {
-            self.ports.epics.get_epic(ek).await?;
+            // A story already in a closed epic stays editable; only placing one there is refused.
+            if Some(ek) == cur.epic() {
+                self.ports.epics.get_epic(ek).await?;
+            } else {
+                self.open_epic(ek).await?;
+            }
         }
         let mut criteria = criteria.unwrap_or_else(|| cur.criteria().to_vec());
         for x in criteria.iter_mut() {
@@ -393,6 +398,16 @@ impl Handlers {
         tx.commit().await?;
         // Never a read after the commit, which another writer can land before.
         Ok(written)
+    }
+
+    /// The epic `key` names exists and is open: a closed epic takes no story (GRA-570).
+    async fn open_epic(&self, key: &Key) -> Result<(), HandlerError> {
+        if self.ports.epics.get_epic(key).await?.closure().is_some() {
+            return Err(HandlerError::Refused(vec![Reason::EpicClosed {
+                epic: key.clone(),
+            }]));
+        }
+        Ok(())
     }
 
     pub async fn get_story(&self, key: &Key) -> Result<Story, HandlerError> {

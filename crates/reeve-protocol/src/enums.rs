@@ -57,6 +57,27 @@ pub enum Resolution {
     Dropped,
 }
 
+/// Why an epic was closed (GRA-570): its work is finished, it was given up, or its work went into another epic. An
+/// epic's own word, apart from a story's delivery resolution (kb/ADR-0002 R4), which it does not extend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EpicResolution {
+    Completed,
+    Dropped,
+    Merged,
+}
+
+impl EpicResolution {
+    /// The wire word, as stored and as an activity entry names it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EpicResolution::Completed => "completed",
+            EpicResolution::Dropped => "dropped",
+            EpicResolution::Merged => "merged",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TokenKind {

@@ -34,7 +34,7 @@
 	import Toggle from '#lib/ui/Toggle.svelte';
 	import { blockerCell } from '#lib/strip.ts';
 	import { epicCounts, sumCounts } from '#lib/initiative.ts';
-	import { epicStripDecisions, pollsChecks } from '#lib/epic.ts';
+	import { closedSentence, epicStripDecisions, pollsChecks } from '#lib/epic.ts';
 	import { SvelteSet } from 'svelte/reactivity';
 	import { errorMessage, short } from '#lib/format.ts';
 	import { decisionHref, storyHref } from '#lib/drawer.ts';
@@ -601,6 +601,19 @@
 			<p class="banner" role="status">
 				<span>This epic belongs to no initiative.</span>
 				{#if !editingDetails}<button type="button" onclick={() => startDetails('initiative')}>Choose an initiative</button>{/if}
+			</p>
+		{/if}
+
+		{#if ep.closed}
+			<p class="banner" role="status" aria-label="Closed">
+				<span
+					>{closedSentence(ep.closed)} Closed by {short(ep.closed.by)} on {new Date(ep.closed.at).toLocaleDateString(undefined, {
+						day: 'numeric',
+						month: 'short',
+						year: 'numeric'
+					})}.</span
+				>
+				{#if ep.closed.merged_into}<a href="/epics/{encodeURIComponent(ep.closed.merged_into)}">Open {ep.closed.merged_into}</a>{/if}
 			</p>
 		{/if}
 
