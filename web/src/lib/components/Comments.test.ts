@@ -3,7 +3,8 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Comment } from '#lib/api/types.ts';
-import { comment as commentDto } from '#lib/test/fixtures.ts';
+import { comment as commentDto, me } from '#lib/test/fixtures.ts';
+import { session } from '#lib/me.svelte.ts';
 import Comments from './Comments.svelte';
 
 const net = vi.hoisted(() => ({ sent: [] as string[], bodies: [] as unknown[], hold: null as Promise<void> | null }));
@@ -31,6 +32,8 @@ afterEach(() => {
 	if (app) unmount(app);
 	app = null;
 	document.body.innerHTML = '';
+	session.me = null;
+	vi.restoreAllMocks();
 });
 
 function render(body: string): HTMLElement {
@@ -106,5 +109,75 @@ describe('Comments images', () => {
 		flushSync();
 		const add = [...document.body.querySelectorAll('button')].find((b) => b.textContent === 'Add image')!;
 		expect(add.type).toBe('button');
+	});
+});
+
+// GRA-1054: the author edits or removes their own comment; the thread shows an edited one as edited and a removed one
+// as a marker without text.
+describe('Comments edit and remove', () => {
+	function mountThread(cs: Comment[], onposted: (t: Comment[]) => void = () => {}) {
+		app = mount(Comments, { target: document.body, props: { itemKey: 'ABC-6', comments: cs, onposted } });
+		flushSync();
+	}
+	const buttons = (li: Element) => [...li.querySelectorAll('button')].map((b) => b.textContent);
+
+	it('offers edit and remove on the signed-in person’s own comments only', () => {
+		session.me = me({ email: 'Dan@Example.com' });
+		mountThread([commentDto({ id: 1, author: 'dan@example.com', body: 'mine' }), commentDto({ id: 2, author: 'eva@example.com', body: 'hers' })]);
+		const [mine, hers] = document.body.querySelectorAll('.thread > li');
+		expect(buttons(mine)).toEqual(['Edit', 'Remove']);
+		expect(buttons(hers)).toEqual([]);
+	});
+
+	it('offers nothing before the signed-in person is known, nor on a removed comment', () => {
+		mountThread([commentDto({ id: 1, author: 'dan@example.com', body: 'mine' })]);
+		expect(buttons(document.body.querySelector('.thread > li')!)).toEqual([]);
+		unmount(app!);
+		session.me = me({ email: 'dan@example.com' });
+		mountThread([commentDto({ id: 1, author: 'dan@example.com', body: '', removed_at: '2026-10-02T00:00:00Z' })]);
+		const li = document.body.querySelector('.thread > li')!;
+		expect(buttons(li)).toEqual([]);
+		expect(li.textContent).toContain('removed by its author');
+		expect(li.querySelector('.comment-body')).toBeNull();
+	});
+
+	it('marks an edited comment as edited', () => {
+		mountThread([commentDto({ id: 1, author: 'dan@example.com', body: 'x', edited_at: '2026-10-02T00:00:00Z' })]);
+		expect(document.body.querySelector('.thread > li')!.textContent).toContain('edited');
+	});
+
+	it('edits through PATCH on the comment and hands the thread back', async () => {
+		session.me = me({ email: 'dan@example.com' });
+		net.sent = [];
+		net.bodies = [];
+		let thread: Comment[] | null = null;
+		mountThread([commentDto({ id: 7, author: 'dan@example.com', body: 'teh plan' })], (t) => (thread = t));
+		const li = document.body.querySelector('.thread > li')!;
+		[...li.querySelectorAll('button')].find((b) => b.textContent === 'Edit')!.click();
+		flushSync();
+		const area = li.querySelector<HTMLTextAreaElement>('textarea')!;
+		expect(area.value).toBe('teh plan');
+		area.value = 'the plan';
+		area.dispatchEvent(new Event('input'));
+		flushSync();
+		li.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+		await vi.waitFor(() => expect(thread).not.toBeNull());
+		expect(net.sent).toEqual(['PATCH /api/v1/comments/7']);
+		expect(net.bodies.at(-1)).toEqual({ body: 'the plan' });
+	});
+
+	it('removes through DELETE on the comment, after asking', async () => {
+		session.me = me({ email: 'dan@example.com' });
+		net.sent = [];
+		const ask = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+		let thread: Comment[] | null = null;
+		mountThread([commentDto({ id: 7, author: 'dan@example.com', body: 'oops' })], (t) => (thread = t));
+		const remove = () => [...document.body.querySelectorAll('.thread button')].find((b) => b.textContent === 'Remove') as HTMLButtonElement;
+		remove().click();
+		expect(net.sent).toEqual([]);
+		remove().click();
+		await vi.waitFor(() => expect(thread).not.toBeNull());
+		expect(ask).toHaveBeenCalledTimes(2);
+		expect(net.sent).toEqual(['DELETE /api/v1/comments/7']);
 	});
 });

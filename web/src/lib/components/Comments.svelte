@@ -7,6 +7,7 @@
 	import CommentBody from '#lib/components/CommentBody.svelte';
 	import ImageUploadsRow from '#lib/components/ImageUploadsRow.svelte';
 	import { ImageUploads, attachable } from '#lib/attach.svelte.ts';
+	import { session } from '#lib/me.svelte.ts';
 
 	// A story's comment thread, oldest first, and the form that adds to it. Posting replaces the thread with the one the
 	// server returns, then tells the drawer (which reloads the activity).
@@ -31,6 +32,49 @@
 		() => body,
 		(t) => (body = t)
 	);
+
+	/** GRA-1054: only a comment's author may edit or remove it (the server refuses anyone else, admins included), so
+	 *  the controls show on the signed-in person's own comments only, and never on a removed one. */
+	const mine = (c: Comment): boolean =>
+		!c.removed_at && session.me != null && c.author.toLowerCase() === session.me.email.toLowerCase();
+
+	let editing = $state<number | null>(null);
+	let editBody = $state('');
+	let changing = $state(false);
+
+	function startEdit(c: Comment) {
+		editing = c.id;
+		editBody = c.body;
+		error = null;
+	}
+
+	/** Runs one edit or removal and hands the thread it answers to the drawer, as a post does. */
+	async function change(send: () => Promise<Comment[]>) {
+		changing = true;
+		error = null;
+		try {
+			const thread = await send();
+			editing = null;
+			onposted(thread);
+		} catch (err) {
+			error = err instanceof ApiError ? err.message : errorMessage(err);
+		} finally {
+			changing = false;
+		}
+	}
+
+	function saveEdit(e: SubmitEvent, c: Comment) {
+		e.preventDefault();
+		const text = editBody.trim();
+		if (!text || changing) return;
+		void change(() => unwrap(api.PATCH('/api/v1/comments/{id}', { params: { path: { id: c.id } }, body: { body: text } })));
+	}
+
+	function remove(c: Comment) {
+		if (changing) return;
+		if (!confirm('Remove this comment? Its text is removed for everyone; the thread keeps a note that you removed it.')) return;
+		void change(() => unwrap(api.DELETE('/api/v1/comments/{id}', { params: { path: { id: c.id } } })));
+	}
 
 	async function post(e: SubmitEvent) {
 		e.preventDefault();
@@ -67,9 +111,29 @@
 		<li>
 			<span class="muted"
 				><span title={c.author}>{short(c.author)}</span> ·
-				<span title={new Date(c.at).toLocaleString()}>{age(c.at)}</span></span
+				<span title={new Date(c.at).toLocaleString()}>{age(c.at)}</span
+				>{#if c.removed_at}
+					· <span title={new Date(c.removed_at).toLocaleString()}>removed by its author {age(c.removed_at)}</span
+					>{:else if c.edited_at}
+					· <span title={new Date(c.edited_at).toLocaleString()}>edited</span>{/if}</span
 			>
-			<CommentBody markdown={c.body} />
+			{#if editing === c.id}
+				<form class="edit" onsubmit={(e) => saveEdit(e, c)}>
+					<textarea rows="3" bind:value={editBody} disabled={changing} aria-label="edit comment {c.id}"></textarea>
+					<div class="actions">
+						<button type="button" disabled={changing} onclick={() => (editing = null)}>Cancel</button>
+						<button type="submit" disabled={changing || !editBody.trim()}>Save</button>
+					</div>
+				</form>
+			{:else if !c.removed_at}
+				<CommentBody markdown={c.body} />
+				{#if mine(c)}
+					<div class="actions">
+						<button type="button" class="link" disabled={changing} onclick={() => startEdit(c)}>Edit</button>
+						<button type="button" class="link" disabled={changing} onclick={() => remove(c)}>Remove</button>
+					</div>
+				{/if}
+			{/if}
 		</li>
 	{:else}
 		<li class="muted">No comments yet.</li>
@@ -115,6 +179,19 @@
 	form > button {
 		justify-self: end;
 		min-width: 7rem;
+	}
+	.actions {
+		display: flex;
+		gap: 0.5rem;
+		justify-content: flex-end;
+	}
+	.link {
+		border: none;
+		background: none;
+		padding: 0;
+		color: var(--muted);
+		font-size: 12px;
+		cursor: pointer;
 	}
 	textarea {
 		font: inherit;
