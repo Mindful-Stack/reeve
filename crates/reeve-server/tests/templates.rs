@@ -955,3 +955,80 @@ async fn an_edit_fills_a_blank_brief_from_a_template_and_never_replaces_one() {
         "{b}"
     );
 }
+
+/// A blank brief at version 1. An edit names a template under version 2, which the item does not have yet: the
+/// action reads the blank brief at version 1, and while it looks the template up (held on a lock the test takes on
+/// `brief_templates`), another writer saves a brief, which makes version 2. The edit must not then fill the brief
+/// from the template over that writer's text: the blank brief it judged was not the version it names, so it is
+/// refused with Conflict at its read. Goes red if `edited_brief` stops comparing the version it read with the one
+/// the edit names: the handler then rereads version 2, finds it is the edit's version and writes the template.
+#[tokio::test]
+async fn a_template_never_fills_over_a_brief_written_after_it_judged_the_brief_blank() {
+    let h = harness().await;
+    for level in ["initiative", "epic"] {
+        template(&h, level, "Tech debt", DEBT).await;
+        let (st, made) = create(&h, level, &format!("{level}-race"), json!({})).await;
+        assert_eq!(st, 200, "{made}");
+        let made = made["value"].clone();
+        let (path, version) = (
+            format!("/api/v1/{level}s/{}", key(&made)),
+            made["version"].as_i64().unwrap(),
+        );
+        let mut hold = h.state.pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE brief_templates IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *hold)
+            .await
+            .unwrap();
+        let edit = tokio::spawn({
+            let (app, token, path) = (h.app.clone(), h.admin_token.clone(), path.clone());
+            async move {
+                call(
+                    &app,
+                    Some(&token),
+                    "PATCH",
+                    &path,
+                    Some(json!({"version": version + 1, "template": "Tech debt"})),
+                )
+                .await
+            }
+        });
+        // The edit has answered (refused at its read) or waits on the lock, past its read of the brief.
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let waiting: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()",
+                )
+                .fetch_one(&h.state.pool)
+                .await
+                .unwrap();
+                if edit.is_finished() || waiting == 1 {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the edit neither answered nor waited on the lock");
+        // The other writer's brief, as an edit writes it.
+        sqlx::query(&format!(
+            "UPDATE {level}s SET brief = 'Theirs', version = version + 1 WHERE key = $1 AND version = $2"
+        ))
+        .bind(key(&made))
+        .bind(version)
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+        hold.commit().await.unwrap();
+        let (st, b) = edit.await.unwrap();
+        let after = api(&h, &h.admin_token, &path).await;
+        assert_eq!(
+            after["brief"], "Theirs",
+            "{level}: the template overwrote it: {b}"
+        );
+        assert_eq!(
+            (st, &b["code"], &b["current"]),
+            (409, &json!("conflict"), &json!(version)),
+            "{level}: {b}"
+        );
+    }
+}

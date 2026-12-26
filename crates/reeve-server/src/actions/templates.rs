@@ -114,13 +114,15 @@ pub(super) async fn starting_brief(
 /// with `template`, the body of the level's template of that name, and only while the stored brief is blank after
 /// trimming. The create's rule holds: a brief that is not blank beside a template is refused, and a blank one counts
 /// as none given. A template never replaces a brief, so a stored brief that is not blank refuses the edit before
-/// anything is written. Read outside the edit's transaction, which is safe: a brief written in between bumps the
-/// version, and the edit the caller's version names is refused with Conflict.
+/// anything is written. Read outside the edit's transaction, so the brief judged blank must be the version the edit
+/// names: another version is refused with Conflict here, and a brief written after this read bumps the version,
+/// which the handler refuses with Conflict.
 pub(super) async fn edited_brief(
     state: &AppState,
     level: BriefTemplateLevel,
     key: &Key,
     now: chrono::DateTime<chrono::Utc>,
+    version: i64,
     brief: Option<String>,
     template: Option<&str>,
 ) -> Result<Option<String>, AppError> {
@@ -132,10 +134,21 @@ pub(super) async fn edited_brief(
             "give a brief or a template, not both: a template only fills a brief that was not given".into(),
         ));
     }
-    let stored = match level {
-        BriefTemplateLevel::Initiative => state.handlers.initiative_dto(key, now).await?.brief,
-        BriefTemplateLevel::Epic => state.handlers.epic_dto(key, now).await?.brief,
+    let (stored, current) = match level {
+        BriefTemplateLevel::Initiative => {
+            let i = state.handlers.initiative_dto(key, now).await?;
+            (i.brief, i.version)
+        }
+        BriefTemplateLevel::Epic => {
+            let e = state.handlers.epic_dto(key, now).await?;
+            (e.brief, e.version)
+        }
     };
+    // The blank brief judged here must be the one the edit replaces: else a brief written between this read and the
+    // handler's would be the edit's version, and the template would go over it.
+    if current != version {
+        return Err(AppError::Conflict { current });
+    }
     if !stored.trim().is_empty() {
         return Err(AppError::Validation(format!(
             "the brief of {key} is not blank: a template only fills a blank brief; edit the brief itself, or empty it first"

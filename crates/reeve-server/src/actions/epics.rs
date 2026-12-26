@@ -111,6 +111,7 @@ pub(crate) async fn edit_epic(
         BriefTemplateLevel::Epic,
         &key,
         who.ctx.now,
+        b.version,
         b.brief,
         b.template.as_deref(),
     )

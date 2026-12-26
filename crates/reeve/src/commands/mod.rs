@@ -36,6 +36,20 @@ pub fn asks_for_default(
     brief.is_none() && template.is_none() && !no_template
 }
 
+/// An edit that named `--template` and was answered ok with the brief still blank came from a server older than the
+/// template on an edit (GRA-917): it dropped the field and wrote the rest. A template's text is never blank, so a
+/// server that applied one never answers that. Says so and answers exit 1; None when the template was applied.
+pub fn template_ignored(key: &Key, version: i64, brief: &str) -> Option<i32> {
+    if !brief.trim().is_empty() {
+        return None;
+    }
+    crate::terminal::err(&format!(
+        "error: this server is older than this CLI and ignored --template: it saved {key} as version {version} with \
+         the brief still empty. Ask the operator to upgrade the server.\n"
+    ));
+    Some(1)
+}
+
 /// A text argument (a brief, a description) given inline, or read from a file whose contents are sent unchanged, so no
 /// shell quoting stands between an agent's Markdown and the server; the path `-` reads stdin. Clap keeps the two
 /// exclusive.

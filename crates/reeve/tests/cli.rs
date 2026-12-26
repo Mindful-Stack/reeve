@@ -7196,6 +7196,73 @@ fn an_edit_sends_the_template_it_names_and_refuses_it_beside_a_brief() {
     }
 }
 
+/// Catches a new CLI that sends `--template` to a server from before GRA-917: that server drops the unknown field,
+/// writes the edit (a new version) and answers ok with the brief still blank. The CLI must not report that as the
+/// template applied: it exits 1 and says the server ignored `--template`. A server that filled the brief: exit 0.
+#[test]
+fn an_edit_flags_an_old_server_that_ignored_the_template() {
+    let ini = |brief: &str| {
+        serde_json::json!({"key": "TST-1", "title": "T", "brief": brief, "horizon": "Now", "target_month": null,
+            "owner": null, "discovery_complete": null, "progress": null, "external_ref": null, "version": 4})
+    };
+    let epic = |brief: &str| {
+        serde_json::json!({"key": "TST-2", "title": "T", "initiative": null, "brief": brief,
+            "discovery_complete": null, "external_ref": null, "version": 4})
+    };
+    for (route, args, answer) in [
+        (
+            "PATCH /api/v1/initiatives/TST-1",
+            &[
+                "initiative",
+                "edit",
+                "TST-1",
+                "--version",
+                "3",
+                "--template",
+                "Tech debt",
+            ][..],
+            &ini as &dyn Fn(&str) -> serde_json::Value,
+        ),
+        (
+            "PATCH /api/v1/epics/TST-2",
+            &[
+                "epic",
+                "edit",
+                "TST-2",
+                "--version",
+                "3",
+                "--template",
+                "Tech debt",
+            ][..],
+            &epic,
+        ),
+    ] {
+        for json in [false, true] {
+            let args = [args, if json { &["--json"][..] } else { &[][..] }].concat();
+            let (url, server) = serve(vec![(route, 200, ok(answer(" \n")))]);
+            let out = reeve_at(&url, &args);
+            server.join().unwrap();
+            let err = stderr_text(&out);
+            assert_eq!(out.status.code(), Some(1), "{args:?}: {err}");
+            assert!(
+                err.contains("older than this CLI")
+                    && err.contains("ignored --template")
+                    && err.contains("version 4"),
+                "{args:?}: {err}"
+            );
+        }
+        let (url, server) = serve(vec![(route, 200, ok(answer("## Debt\n")))]);
+        let out = reeve_at(&url, args);
+        server.join().unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            stderr_text(&out)
+        );
+    }
+}
+
 /// What stored text must not be able to do to a terminal: clear the screen, start a line of its own, reorder what
 /// follows.
 const HOSTILE: &str = "a\u{1b}[2Jb\r\nc\u{202e}d";

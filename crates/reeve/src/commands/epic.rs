@@ -72,8 +72,8 @@ pub enum Epic {
         #[arg(long, conflicts_with = "brief", value_name = "PATH")]
         brief_file: Option<std::path::PathBuf>,
         /// Fill a blank brief from the epic brief template with this name (`reeve template ls --level epic`),
-        /// compared without regard to case. Refused when the brief is not blank (empty after trimming): a template
-        /// never replaces a brief.
+        /// compared without regard to case. The existing brief must be empty after trimming: a template never
+        /// replaces a brief.
         #[arg(long, conflicts_with_all = ["brief", "brief_file"], value_name = "NAME")]
         template: Option<String>,
         /// Move the epic to this initiative.
@@ -258,12 +258,17 @@ pub async fn run(c: &Client, e: Epic, json: bool) -> anyhow::Result<i32> {
                 external_ref,
                 ..Default::default()
             };
-            finish(
-                c.patch::<EpicDto>(&format!("/epics/{key}"), serde_json::to_value(edit)?)
-                    .await?,
-                json,
-                crate::render::epic,
-            )
+            let asked = edit.template.is_some();
+            let out = c
+                .patch::<EpicDto>(&format!("/epics/{key}"), serde_json::to_value(edit)?)
+                .await?;
+            if asked
+                && let crate::client::Outcome::Ok(e) = &out
+                && let Some(code) = super::template_ignored(&e.key, e.version, &e.brief)
+            {
+                return Ok(code);
+            }
+            finish(out, json, crate::render::epic)
         }
         Epic::Discovery {
             key,
