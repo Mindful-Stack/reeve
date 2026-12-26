@@ -1845,8 +1845,8 @@ async fn a_story_owner_must_be_an_allowed_user() {
 
 /// An initiative's owner is set on create and edit, cleared with null, and must be an allowed user, as a story's
 /// must. Only an owner the request names is judged: a stored owner outside the allowlist is kept by an edit that
-/// does not name the owner, and can be cleared. Import and plan apply do not run the check: they do not go through
-/// the shared actions, and an imported owner is whoever the other tool had.
+/// does not name the owner, and can be cleared. Plan apply runs it in `actions::apply_plan` (tests/plans.rs); the import
+/// does not, and an imported owner is whoever the other tool had.
 #[tokio::test]
 async fn an_initiative_owner_must_be_an_allowed_user() {
     const EVE: &str = "eve@elsewhere.org";
@@ -1910,7 +1910,7 @@ async fn an_initiative_owner_must_be_an_allowed_user() {
     assert_eq!(st, 200, "{b}");
     assert_eq!(b["value"]["owner"], serde_json::Value::Null);
 
-    // The two exemptions, which also store what the rest of the test needs: an owner outside the allowlist.
+    // The import is exempt, which also stores what the rest of the test needs: an owner outside the allowlist.
     let (st, b) = send(
         "POST",
         "/api/v1/import/initiatives".into(),
@@ -1923,44 +1923,41 @@ async fn an_initiative_owner_must_be_an_allowed_user() {
         "/api/v1/initiatives/{}",
         b["value"]["key"].as_str().unwrap()
     );
-    let (st, b) = send(
-        "POST",
-        "/api/v1/plans".into(),
-        json!({"id":"owner-plan","initiatives":[{"name":"planned","title":"Planned","horizon":"Now","owner":EVE}]}),
-    )
-    .await;
-    assert_eq!(st, 200, "plan apply is exempt: {b}");
-    let planned = format!(
-        "/api/v1/initiatives/{}",
-        b["value"]["items"][0]["key"].as_str().unwrap()
-    );
 
     // A stored owner who is not allowed: kept by an edit that does not name the owner, refused when named again,
     // and removed by a clear.
-    for path in [imported, planned] {
-        let (_, stored) = call(&h.app, Some(&h.admin_token), "GET", &path, None).await;
-        assert_eq!(
-            stored["value"]["owner"], EVE,
-            "the control, {path}: {stored}"
-        );
-        let v = stored["value"]["version"].as_i64().unwrap();
-        let (st, b) = send(
-            "PATCH",
-            path.clone(),
-            json!({"version":v,"title":"Renamed"}),
-        )
-        .await;
-        assert_eq!(st, 200, "{path}: {b}");
-        assert_eq!(
-            b["value"]["owner"], EVE,
-            "a title-only edit keeps the stored owner"
-        );
-        let (st, b) = send("PATCH", path.clone(), json!({"version":v + 1,"owner":EVE})).await;
-        assert_eq!(st, 400, "naming that owner again is judged: {b}");
-        let (st, b) = send("PATCH", path.clone(), json!({"version":v + 1,"owner":null})).await;
-        assert_eq!(st, 200, "{path}: {b}");
-        assert_eq!(b["value"]["owner"], serde_json::Value::Null);
-    }
+    let (_, stored) = call(&h.app, Some(&h.admin_token), "GET", &imported, None).await;
+    assert_eq!(
+        stored["value"]["owner"], EVE,
+        "the control, {imported}: {stored}"
+    );
+    let v = stored["value"]["version"].as_i64().unwrap();
+    let (st, b) = send(
+        "PATCH",
+        imported.clone(),
+        json!({"version":v,"title":"Renamed"}),
+    )
+    .await;
+    assert_eq!(st, 200, "{imported}: {b}");
+    assert_eq!(
+        b["value"]["owner"], EVE,
+        "a title-only edit keeps the stored owner"
+    );
+    let (st, b) = send(
+        "PATCH",
+        imported.clone(),
+        json!({"version":v + 1,"owner":EVE}),
+    )
+    .await;
+    assert_eq!(st, 400, "naming that owner again is judged: {b}");
+    let (st, b) = send(
+        "PATCH",
+        imported.clone(),
+        json!({"version":v + 1,"owner":null}),
+    )
+    .await;
+    assert_eq!(st, 200, "{imported}: {b}");
+    assert_eq!(b["value"]["owner"], serde_json::Value::Null);
 }
 
 /// A target month a request names must be `YYYY-MM` with a month 01 to 12, on create and on edit: anything else

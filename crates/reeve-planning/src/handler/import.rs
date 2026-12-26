@@ -84,7 +84,11 @@ impl Handlers {
         i: ImportInitiative,
     ) -> Result<Imported, HandlerError> {
         let r = check_item_ref(&i.external_ref, &self.settings.key_prefix)?;
-        let owner = i.owner.map(|e| reeve_protocol::normalise_email(&e));
+        // A blank owner is no owner (lore/knowledge/domain/planning.md, on initiative owners), as for a story below.
+        let owner = i
+            .owner
+            .map(|e| reeve_protocol::normalise_email(&e))
+            .filter(|e| !e.is_empty());
         // Validated before anything is looked up, so a malformed row is refused even on a re-run.
         let probe = Initiative::new(
             Key::new(&self.settings.key_prefix, 1).expect("prefix validated by config"),

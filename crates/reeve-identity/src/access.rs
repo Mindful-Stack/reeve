@@ -227,7 +227,10 @@ pub fn parse_domain(raw: &str) -> Result<String, String> {
         || v.contains('@')
         || v.chars().any(|c| c.is_whitespace() || c.is_control())
     {
-        return Err(format!("{:?} is not a domain", raw.trim()));
+        return Err(format!(
+            "{:?} is not a domain",
+            reeve_protocol::echo(raw.trim())
+        ));
     }
     Ok(v)
 }
@@ -243,7 +246,11 @@ pub fn parse_email(raw: &str) -> Result<String, String> {
         None => false,
     };
     if !ok || v.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(format!("{:?} is not an email address", raw.trim()));
+        // Repeated bounded (`echo`), as every refusal's value is: an address under the length cap can still be long.
+        return Err(format!(
+            "{:?} is not an email address",
+            reeve_protocol::echo(raw.trim())
+        ));
     }
     Ok(v)
 }
