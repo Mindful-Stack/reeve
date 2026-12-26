@@ -6543,7 +6543,7 @@ fn link_ls_escapes_control_characters_in_text_and_keeps_them_in_json() {
     server.join().unwrap();
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        "web links:\n  Report\\u{1b}[2J\\u{1b}[Hfake output  http://example.com/\n"
+        "web links:\n  - Report\\u{1b}[2J\\u{1b}[Hfake output  http://example.com/\n"
     );
     let (url, server) = serve(vec![(
         "GET /api/v1/items/TST-12/links",
@@ -6590,7 +6590,7 @@ fn link_add_and_rm_with_a_url_work_on_web_links() {
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        "web links:\n  Scenario page  http://example.com/\n"
+        "web links:\n  - Scenario page  http://example.com/\n"
     );
 
     // rm --url: a GET, then a DELETE by the id the listing gave. The typed URL is another spelling of the stored one.
@@ -6641,7 +6641,7 @@ fn link_add_and_rm_with_a_url_work_on_web_links() {
     // The item's web links follow, as after a removal, so the person sees the stored spelling.
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        "no web link with that URL: nothing removed\nweb links:\n  Scenario page  http://example.com/\n"
+        "no web link with that URL: nothing removed\nweb links:\n  - Scenario page  http://example.com/\n"
     );
     // On an item with none, the same line says so.
     let (url, server) = serve(vec![(

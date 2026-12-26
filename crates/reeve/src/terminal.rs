@@ -389,8 +389,8 @@ mod tests {
 
     /// How many characters `line` escapes: all 65 of Unicode `Cc`, the two separators, the twelve bidirectional
     /// controls (79 in all, the set `crates/reeve/tests/tui_scripted.rs` holds a copy of, and pins by count and sum
-    /// of code points, because this module is private) and the 386 invisible ones, which only the CLI escapes. The sum tells one character swapped for
-    /// another, which the count alone would not.
+    /// of code points, because this module is private) and the 386 invisible ones, which only the CLI escapes. The
+    /// sum tells one character swapped for another, which the count alone would not.
     #[test]
     fn line_escapes_465_characters_as_the_tui_pins_copy_says() {
         let escaped: Vec<u32> = (0..=0x10FFFF)
@@ -398,7 +398,7 @@ mod tests {
             .collect();
         assert_eq!(escaped.len(), 465);
         assert_eq!(escaped.iter().sum::<u32>(), 338_221_395);
-        // The 79 the TUI's copy pins are the same as before; the 136 invisible ones are the CLI's alone.
+        // The 79 the TUI's copy pins are the same as before; the 386 invisible ones are the CLI's alone.
         let before: Vec<_> = escaped
             .iter()
             .filter(|&&c| !char::from_u32(c).is_some_and(is_invisible))

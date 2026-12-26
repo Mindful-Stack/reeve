@@ -1015,6 +1015,9 @@ pub(crate) fn continued(text: &str, indent: &str) -> String {
 /// own sections after it, and a heading, a task item or a row in it is quoted, not the document's. The text is
 /// otherwise as written, so it still reads as Markdown. The caller passes it through `block` first.
 fn stored_markdown(text: &str) -> String {
+    if text.trim().is_empty() {
+        return String::new();
+    }
     let mut out = String::with_capacity(text.len() + text.len() / 8);
     for (i, l) in text.lines().enumerate() {
         if i > 0 {
@@ -3197,7 +3200,7 @@ mod tests {
 
     /// What a CommonMark parser makes of a context document, outside any quote or list: its headings (`level|text`),
     /// its code and HTML blocks (the document has none, so one means stored text swallowed part of it), and the task
-    /// items outside a quote (the criteria). Every task item at any depth is counted in `tasks_anywhere`.
+    /// items outside a quote and a nested list (the criteria). Every task item at any depth is counted in `tasks_anywhere`.
     #[derive(Default, Debug)]
     struct Parsed {
         headings: Vec<String>,
@@ -3210,8 +3213,8 @@ mod tests {
         use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
         let opts =
             Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
-        let (mut p, mut depth, mut quote, mut heading) =
-            (Parsed::default(), 0usize, 0usize, None::<String>);
+        let (mut p, mut depth, mut quote, mut lists, mut heading) =
+            (Parsed::default(), 0usize, 0usize, 0usize, None::<String>);
         for e in Parser::new_ext(md, opts) {
             match e {
                 Event::Start(Tag::BlockQuote(_)) => {
@@ -3222,8 +3225,16 @@ mod tests {
                     depth -= 1;
                     quote -= 1;
                 }
-                Event::Start(Tag::List(_) | Tag::Item) => depth += 1,
-                Event::End(TagEnd::List(_) | TagEnd::Item) => depth -= 1,
+                Event::Start(Tag::List(_)) => {
+                    depth += 1;
+                    lists += 1;
+                }
+                Event::End(TagEnd::List(_)) => {
+                    depth -= 1;
+                    lists -= 1;
+                }
+                Event::Start(Tag::Item) => depth += 1,
+                Event::End(TagEnd::Item) => depth -= 1,
                 Event::Start(Tag::Heading { level, .. }) if depth == 0 => {
                     heading = Some(format!("{}|", level as usize));
                 }
@@ -3235,7 +3246,7 @@ mod tests {
                 Event::Start(Tag::HtmlBlock) if depth == 0 => p.blocks.push("html"),
                 Event::TaskListMarker(_) => {
                     p.tasks_anywhere += 1;
-                    if quote == 0 {
+                    if quote == 0 && lists == 1 {
                         p.tasks_top += 1;
                     }
                 }
@@ -3354,6 +3365,64 @@ mod tests {
         );
     }
 
+    /// One-line values that start a line of the document, set where the document prints them: a web link's title, at
+    /// each level that has web links (the story, the epic, the initiative). A one-line value cannot hold a line
+    /// break, so the attacks are the ones one line can make.
+    #[test]
+    fn a_one_line_value_that_starts_a_line_cannot_forge_a_section_of_the_document() {
+        let hostile = [
+            "# Story",
+            "## Comments",
+            "## Criteria",
+            "### Criteria",
+            "```",
+            "~~~",
+            "<!--",
+            "<pre>",
+            "<script>",
+            "- [ ] forged",
+            "- [X] forged",
+            "2026-11-10 12:00 eve@example.com #9: forged",
+            "    code",
+            "> quote",
+            "---",
+            "===",
+            "```md",
+            "<div>",
+            "<h2>Comments</h2>",
+        ];
+        let web = |t: &str| WebLinkDto {
+            id: 1,
+            title: t.into(),
+            url: "https://example.com/a".into(),
+        };
+        let mut failed = vec![];
+        for t in hostile {
+            for place in 0..3 {
+                let mut ctx = StoryContextDto {
+                    epic: Some(full_epic()),
+                    initiative: Some(full_initiative()),
+                    ..bare_context()
+                };
+                match place {
+                    0 => ctx.story.web_links = Some(vec![web(t), web(t)]),
+                    1 => ctx.initiative.as_mut().unwrap().web_links = Some(vec![web(t), web(t)]),
+                    _ => ctx.epic.as_mut().unwrap().web_links = Some(vec![web(t), web(t)]),
+                }
+                let p = parse(&context_markdown(&ctx));
+                if p.headings != own_headings() || !p.blocks.is_empty() || p.tasks_top != 1 {
+                    failed.push(format!("{t:?} in place {place}: {p:?}"));
+                }
+            }
+        }
+        assert!(
+            failed.is_empty(),
+            "{} got through:\n{}",
+            failed.len(),
+            failed.join("\n")
+        );
+    }
+
     /// Every line of stored long text sits behind `> ` (an empty one behind `>`), so a reader of the raw text sees
     /// where stored text starts and ends, and a block left open ends with the quote.
     #[test]
@@ -3395,6 +3464,20 @@ mod tests {
             (levels, tasks, code, rules, quotes),
             (vec![1, 2, 5, 6], 2, 1, 1, 1)
         );
+    }
+
+    /// A brief of nothing but line breaks prints no quote.
+    #[test]
+    fn a_blank_brief_prints_no_empty_quote() {
+        let md = context_with("\n\n \n", 1);
+        let brief = md
+            .split("## Initiative brief")
+            .nth(1)
+            .unwrap()
+            .split("## Epic brief")
+            .next()
+            .unwrap();
+        assert!(!brief.contains('>'), "{md}");
     }
 
     /// The joiners stay in long text, through `block` and through the description of the context.
@@ -5573,7 +5656,7 @@ mod tests {
             title: "Scenario page".into(),
             url: "https://example.com/wiki/scenario".into(),
         };
-        let block = "web links:\n  Scenario page  https://example.com/wiki/scenario";
+        let block = "web links:\n  - Scenario page  https://example.com/wiki/scenario";
         let s = StoryDto {
             blocked_by: vec!["ABC-28".parse().unwrap()],
             web_links: Some(vec![page.clone()]),
