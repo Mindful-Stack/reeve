@@ -1081,6 +1081,32 @@ mod tests {
         assert!(has(&rows, "epic for ● ABC-1 story"), "{rows:#?}");
     }
 
+    /// A blocker that is not on the board (another page, or done and filtered out) has no row to read a title from, so
+    /// the drawer prints the title the story carries (`blocked_by_titled`); a server that sent none prints the key
+    /// alone (GRA-885). Catches the drawer dropping the carried title, or dropping the blocker with no title.
+    #[test]
+    fn the_drawer_names_an_off_board_blocker_by_the_title_the_story_carries() {
+        for (titled, want) in [(true, "ABC-99 Billing account"), (false, "ABC-99")] {
+            let mut gra1 = owned(story("ABC-1", Todo, 1), "dan@example.com");
+            gra1.story.blocked_by = vec![key("ABC-99")];
+            if titled {
+                gra1.story.blocked_by_titled = vec![reeve_protocol::BlockerDto {
+                    key: key("ABC-99"),
+                    title: "Billing account".into(),
+                }];
+            }
+            let mut sim = Sim::loaded(TokenKind::Interactive, vec![gra1]);
+            sim.press(KeyCode::Enter, KeyModifiers::NONE);
+            let (rows, _) = sim.render(120, 30);
+            let row = rows
+                .iter()
+                .find(|r| r.contains("ABC-99"))
+                .unwrap_or_else(|| panic!("{rows:#?}"));
+            assert!(row.contains(want), "{rows:#?}");
+            assert_eq!(row.contains("Billing"), titled, "{rows:#?}");
+        }
+    }
+
     #[test]
     fn the_urgent_prompt_is_titled_with_the_tagged_key_and_prefilled() {
         let mut marked = urgent(owned(story("ABC-1", Todo, 1), "dan@example.com"));

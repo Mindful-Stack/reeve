@@ -45,6 +45,7 @@ export function story(over: Partial<Story> = {}): Story {
 		labels: [],
 		rank: 0,
 		blocked_by: [],
+		blocked_by_titled: [],
 		prs: [],
 		goals: [],
 		urgent_mark: null,

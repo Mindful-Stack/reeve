@@ -1,0 +1,250 @@
+{
+  "$comment": "An activity entry's words, row for row: web/src/lib/format.test.ts (actionLabel) and crates/reeve/src/activity.rs (the CLI's `<level> activity` and the TUI ticker) both read this file, so the two clients cannot drift. `words` null: the entry reads as the plain action. A promise's rows are in promise.fixture.json.",
+  "rows": [
+    {
+      "action": "attachment_added",
+      "payload": {
+        "attachment_id": "x",
+        "filename": "shot.png"
+      },
+      "words": "added attachment shot.png"
+    },
+    {
+      "action": "attachment_removed",
+      "payload": {
+        "filename": "shot.png"
+      },
+      "words": "deleted attachment shot.png"
+    },
+    {
+      "action": "attachment_removed",
+      "payload": null,
+      "words": "deleted attachment"
+    },
+    {
+      "action": "item_link_added",
+      "payload": {
+        "type": "follows",
+        "from": "ABC-12",
+        "to": "ABC-7"
+      },
+      "words": "added item link: ABC-12 follows ABC-7"
+    },
+    {
+      "action": "item_link_removed",
+      "payload": {
+        "type": "follows",
+        "from": "ABC-12",
+        "to": "ABC-7"
+      },
+      "words": "removed item link: ABC-12 follows ABC-7"
+    },
+    {
+      "action": "item_link_added",
+      "payload": {
+        "type": "relates_to",
+        "from": "ABC-3",
+        "to": "ABC-9"
+      },
+      "words": "added item link: ABC-3 relates to ABC-9"
+    },
+    {
+      "action": "item_link_added",
+      "payload": {
+        "type": "follows",
+        "from": "ABC-12"
+      },
+      "words": "added item link"
+    },
+    {
+      "action": "item_link_removed",
+      "payload": {
+        "type": "blocks",
+        "from": "ABC-12",
+        "to": "ABC-7"
+      },
+      "words": "removed item link"
+    },
+    {
+      "action": "item_link_added",
+      "payload": {
+        "type": 7,
+        "from": "ABC-12",
+        "to": "ABC-7"
+      },
+      "words": "added item link"
+    },
+    {
+      "action": "web_link_added",
+      "payload": {
+        "id": 4,
+        "title": "Scenario page",
+        "url": "https://example.com/wiki/scenario"
+      },
+      "words": "added web link Scenario page"
+    },
+    {
+      "action": "web_link_removed",
+      "payload": {
+        "id": 4,
+        "title": "Scenario page",
+        "url": "https://example.com/wiki/scenario"
+      },
+      "words": "removed web link Scenario page (https://example.com/wiki/scenario)"
+    },
+    {
+      "action": "web_link_removed",
+      "payload": {
+        "title": "Scenario page"
+      },
+      "words": "removed web link Scenario page"
+    },
+    {
+      "action": "web_link_added",
+      "payload": null,
+      "words": "added web link"
+    },
+    {
+      "action": "web_link_removed",
+      "payload": {
+        "title": ""
+      },
+      "words": "removed web link"
+    },
+    {
+      "action": "brief_template_created",
+      "payload": {
+        "level": "initiative",
+        "name": "Scenario"
+      },
+      "words": "created the initiative brief template Scenario"
+    },
+    {
+      "action": "brief_template_edited",
+      "payload": {
+        "level": "initiative",
+        "name": "Scenario",
+        "fields": ["name"],
+        "from": "Old name"
+      },
+      "words": "edited the initiative brief template Scenario (was Old name)"
+    },
+    {
+      "action": "brief_template_removed",
+      "payload": {
+        "level": "initiative",
+        "name": "Scenario",
+        "was_default": true
+      },
+      "words": "removed the initiative brief template Scenario"
+    },
+    {
+      "action": "brief_template_default_set",
+      "payload": {
+        "level": "epic",
+        "name": "Tech debt",
+        "replaced": 3
+      },
+      "words": "made the epic brief template Tech debt the default"
+    },
+    {
+      "action": "brief_template_default_cleared",
+      "payload": {
+        "level": "initiative",
+        "name": "Scenario"
+      },
+      "words": "stopped using the initiative brief template Scenario as the default"
+    },
+    {
+      "action": "brief_template_created",
+      "payload": {},
+      "words": "created the brief template"
+    },
+    {
+      "action": "brief_template_renamed",
+      "payload": {
+        "level": "initiative",
+        "name": "Scenario"
+      },
+      "words": null
+    },
+    {
+      "action": "edited",
+      "payload": {
+        "fields": ["epic"],
+        "from": {
+          "epic": "ABC-3"
+        },
+        "to": {
+          "epic": "ABC-9"
+        }
+      },
+      "words": "edited and moved from epic ABC-3 to ABC-9"
+    },
+    {
+      "action": "edited",
+      "payload": {
+        "fields": ["initiative"],
+        "from": {
+          "initiative": null
+        },
+        "to": {
+          "initiative": "ABC-9"
+        }
+      },
+      "words": "edited and moved to initiative ABC-9"
+    },
+    {
+      "action": "edited",
+      "payload": {
+        "fields": ["title"]
+      },
+      "words": null
+    },
+    {
+      "action": "moved",
+      "payload": {
+        "from": "in_progress",
+        "to": "done",
+        "resolution": "completed"
+      },
+      "words": "moved to done (completed)"
+    },
+    {
+      "action": "moved",
+      "payload": {
+        "owner": "ann@example.com"
+      },
+      "words": "moved, now owned by ann@example.com"
+    },
+    {
+      "action": "moved",
+      "payload": null,
+      "words": null
+    },
+    {
+      "action": "blocked_by",
+      "payload": {
+        "blocker": "ABC-8"
+      },
+      "words": "added blocker ABC-8"
+    },
+    {
+      "action": "unblocked",
+      "payload": {
+        "blocker": "ABC-8"
+      },
+      "words": "removed blocker ABC-8"
+    },
+    {
+      "action": "unblocked",
+      "payload": null,
+      "words": null
+    },
+    {
+      "action": "goal_linked",
+      "payload": {},
+      "words": null
+    }
+  ]
+}

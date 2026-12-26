@@ -347,21 +347,66 @@ impl Handlers {
                 "a criterion must not be blank".into(),
             ));
         }
+        let kind = kind.unwrap_or(cur.kind());
+        let description = description.unwrap_or_else(|| cur.description().into());
+        let owner = owner
+            .map(|o| o.map(|e| reeve_protocol::normalise_email(&e)))
+            .unwrap_or(cur.owner().map(String::from));
+        let labels = labels.unwrap_or_else(|| cur.labels().to_vec());
+        // The entry names every field the edit changed, as an epic's does (`fields`; an external reference is
+        // recorded beside it by `with_ref`). Only a move to another epic or out of one carries values, the epic it
+        // left and joined (null for none): it changes which discovery mark and required decisions this story waits
+        // on, and a bare `edited` would not tell it from a retitle. Other fields are named, never copied.
+        let mut fields: Vec<&str> = [
+            ("title", title != cur.title()),
+            ("description", description != cur.description()),
+            ("kind", kind != cur.kind()),
+            ("epic", epic.as_ref() != cur.epic()),
+            ("criteria", criteria != cur.criteria()),
+            ("owner", owner.as_deref() != cur.owner()),
+            ("labels", labels != cur.labels()),
+        ]
+        .into_iter()
+        .filter_map(|(field, changed)| changed.then_some(field))
+        .collect();
+        let moved_epic = epic.as_ref() != cur.epic();
+        let (left, joined) = (
+            cur.epic().map(ToString::to_string),
+            epic.as_ref().map(ToString::to_string),
+        );
         let mut tx = self.pool.begin().await?;
         let (r, set) = self
             .set_ref(&mut tx, key, cur.external_ref(), external_ref)
             .await?;
+        // A reorder changes a story's rank without bumping its version, so the read above can be stale on rank alone:
+        // compare against the row this transaction locks, where the UPDATE below would have taken its lock anyway.
+        if let Some(r) = rank {
+            let locked = self
+                .ports
+                .stories
+                .get_story_for_update(&mut tx, key)
+                .await?;
+            if r != locked.rank() {
+                fields.push("rank");
+            }
+        }
+        let mut payload = serde_json::json!({});
+        if !fields.is_empty() {
+            payload["fields"] = serde_json::json!(fields);
+        }
+        if moved_epic {
+            payload["from"] = serde_json::json!({"epic": left});
+            payload["to"] = serde_json::json!({"epic": joined});
+        }
         let next = Story::from_persisted(
             cur.key().clone(),
             title,
-            kind.unwrap_or(cur.kind()),
+            kind,
             epic,
-            description.unwrap_or_else(|| cur.description().into()),
+            description,
             criteria,
-            owner
-                .map(|o| o.map(|e| reeve_protocol::normalise_email(&e)))
-                .unwrap_or(cur.owner().map(String::from)),
-            labels.unwrap_or_else(|| cur.labels().to_vec()),
+            owner,
+            labels,
             cur.rank(),
             cur.delivery(),
             cur.resolution(),
@@ -386,7 +431,7 @@ impl Handlers {
                     "story",
                     &key.to_string(),
                     "edited",
-                    with_ref(serde_json::json!({}), set.as_deref()),
+                    with_ref(payload, set.as_deref()),
                 ),
             )
             .await?;
@@ -928,7 +973,12 @@ impl Handlers {
             .iter()
             .map(|s| {
                 let mut dto = StoryDto::from(s);
-                dto.blocked_by = blockers.remove(s.key()).unwrap_or_default();
+                dto.blocked_by_titled = blockers.remove(s.key()).unwrap_or_default();
+                dto.blocked_by = dto
+                    .blocked_by_titled
+                    .iter()
+                    .map(|b| b.key.clone())
+                    .collect();
                 dto.prs = prs
                     .remove(s.key())
                     .unwrap_or_default()
@@ -1029,7 +1079,10 @@ impl Handlers {
             .blockers_of_many(tx, std::slice::from_ref(key))
             .await?
             .remove(key)
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into_iter()
+            .map(|b| b.key)
+            .collect::<Vec<_>>();
         let mut stories = vec![s];
         stories.extend(self.ports.reads.stories_by_keys(tx, &blocker_keys).await?);
         let mut dtos = self

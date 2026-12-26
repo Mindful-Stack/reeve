@@ -1671,6 +1671,11 @@ export interface components {
         BlockEdge: {
             blocker: components["schemas"]["KeyRef"];
         };
+        /** @description A story that blocks another, with its title, so a row can say what it is waiting on without a second read. */
+        BlockerDto: {
+            key: components["schemas"]["Key"];
+            title: string;
+        };
         /** @description A brief template as every member reads it. `version` is what an edit must name; the default mark changes none. */
         BriefTemplateDto: {
             /** @description Markdown, as it was written. */
@@ -4155,6 +4160,11 @@ export interface components {
             outcome: "ok";
             value: {
                 blocked_by: components["schemas"]["Key"][];
+                /**
+                 * @description The same stories, in the same order, each with its title (GRA-885). Added beside `blocked_by`, which keeps its
+                 *     shape, so an older client reads a newer server and a newer client an older one (JSON without it reads as none).
+                 */
+                blocked_by_titled: components["schemas"]["BlockerDto"][];
                 criteria: components["schemas"]["CriterionDto"][];
                 delivery: components["schemas"]["DeliveryState"];
                 description: string;
@@ -5177,6 +5187,11 @@ export interface components {
         };
         StoryDto: {
             blocked_by: components["schemas"]["Key"][];
+            /**
+             * @description The same stories, in the same order, each with its title (GRA-885). Added beside `blocked_by`, which keeps its
+             *     shape, so an older client reads a newer server and a newer client an older one (JSON without it reads as none).
+             */
+            blocked_by_titled: components["schemas"]["BlockerDto"][];
             criteria: components["schemas"]["CriterionDto"][];
             delivery: components["schemas"]["DeliveryState"];
             description: string;

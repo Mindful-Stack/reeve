@@ -3386,6 +3386,86 @@ async fn list_stories_costs_the_same_for_three_and_twelve_stories() {
     assert_eq!(marked.story.urgent_sources.len(), 1, "the mark is active");
 }
 
+/// The list reads each story's blockers and their titles in one statement, whatever the number of blockers: a list of
+/// stories with none costs what one with five costs (GRA-885). The read itself, `blockers_of_many`, is measured too and
+/// is exactly one statement with none and with five: a second query run either way would leave the two list counts
+/// equal (Codex on PR #111). Goes red if the titles are read by a statement of their own.
+#[tokio::test]
+async fn the_story_list_costs_the_same_with_no_blockers_and_with_five() {
+    let (_c, pool) = common::pg_counted().await;
+    let (h, _sink) = mk(pool.clone());
+    let c = ctx("dan@example.com", false);
+    // Plain creates: `seed_board` already blocks each story by the one before it, so it has no "none" case.
+    let mut keys = Vec::new();
+    for i in 0..6 {
+        let st = h
+            .create_story(
+                &c,
+                &format!("n{i}"),
+                "S",
+                Kind::Chore,
+                None,
+                "",
+                vec![],
+                vec![],
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        keys.push(st.key().clone());
+    }
+    let list = || {
+        let h = h.clone();
+        async move {
+            h.list_stories(
+                &StoryFilter::default(),
+                None,
+                None,
+                false,
+                DoneFilter::All,
+                Utc::now(),
+            )
+            .await
+            .unwrap();
+        }
+    };
+    // The read alone, on a transaction opened outside the count (its BEGIN and ROLLBACK are statements too).
+    let read_alone = |want: usize| {
+        let (h, pool, keys) = (h.clone(), pool.clone(), keys.clone());
+        async move {
+            let mut tx = pool.begin().await.unwrap();
+            let tx_ref = &mut tx;
+            let read = common::statements(&pool, move || async move {
+                let got = h.ports.reads.blockers_of_many(tx_ref, &keys).await.unwrap();
+                assert_eq!(
+                    got.values().map(Vec::len).sum::<usize>(),
+                    want,
+                    "the control"
+                );
+            })
+            .await;
+            tx.rollback().await.unwrap();
+            // Less what the count costs with nothing in it (its own reset call).
+            read - common::statements(&pool, || async {}).await
+        }
+    };
+    list().await; // warm up
+    let none = common::statements(&pool, list).await;
+    assert_eq!(
+        h.story_dto(&keys[0], Utc::now()).await.unwrap().blocked_by,
+        vec![],
+        "the control: no story is blocked yet"
+    );
+    assert_eq!(read_alone(0).await, 1, "no blockers: one statement");
+    for b in &keys[1..] {
+        h.add_block(&c, &keys[0], b).await.unwrap();
+    }
+    let five = common::statements(&pool, list).await;
+    assert_eq!(none, five);
+    assert_eq!(read_alone(5).await, 1, "five blockers: one statement");
+}
+
 /// The context reads its blockers in a fixed number of statements: five blockers cost what one costs, and they come
 /// in key-number order.
 #[tokio::test]
@@ -14376,4 +14456,298 @@ async fn a_replayed_plan_and_a_single_create_never_wait_on_the_idempotency_lock(
         "known limit, not wanted (GRA-984): a single create under a plan's key at another level is not stopped"
     );
     holder.rollback().await.unwrap();
+}
+
+/// GRA-771: a move that makes its mover the owner (kb/ADR-0027 R6) names the new owner in the `moved` entry; a move that
+/// keeps the owner it found logs as before. Goes red if the entry stops carrying `owner`.
+#[tokio::test]
+async fn a_move_that_assigns_the_mover_as_owner_names_the_owner_in_its_entry() {
+    let (_db, pool) = common::pg().await;
+    let (h, sink) = mk(pool);
+    let (dan, ann) = (ctx("dan@example.com", false), ctx("ann@example.com", false));
+    let epic = ready_epic(&h, &dan).await;
+    let mk_story = |case: &'static str| {
+        let (h, dan, epic) = (h.clone(), dan.clone(), epic.clone());
+        async move {
+            h.create_story(
+                &dan,
+                case,
+                "S",
+                Kind::Story,
+                Some(epic),
+                "",
+                vec!["works".into()],
+                vec![],
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+        }
+    };
+    let last_moved = |key: &Key| {
+        sink.0
+            .lock()
+            .unwrap()
+            .iter()
+            .rfind(|a| a.action == "moved" && a.entity_key == key.to_string())
+            .unwrap()
+            .clone()
+    };
+    let s = mk_story("unowned").await;
+    h.move_story(&ann, s.key(), 1, DeliveryState::InProgress, None, None)
+        .await
+        .unwrap();
+    assert_eq!(last_moved(s.key()).payload["owner"], "ann@example.com");
+
+    // An owned story keeps its owner when someone else moves it: nothing to name.
+    let s = mk_story("owned").await;
+    let s = h
+        .edit_story(
+            &dan,
+            s.key(),
+            1,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(Some("dan@example.com".into())),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    h.move_story(&ann, s.key(), 2, DeliveryState::InProgress, None, None)
+        .await
+        .unwrap();
+    assert!(last_moved(s.key()).payload.get("owner").is_none());
+}
+
+/// GRA-905: a story edit that moves it to another epic or out of one records the epic it left and joined; one that
+/// does not move it keeps the empty payload. Goes red if the entry stays bare.
+#[tokio::test]
+async fn a_story_edit_that_moves_it_records_the_epic_it_left_and_joined() {
+    let (_db, pool) = common::pg().await;
+    let (h, sink) = mk(pool);
+    let dan = ctx("dan@example.com", false);
+    let a = ready_epic(&h, &dan).await;
+    let b = h
+        .create_epic(&dan, "other", "Other", None, "", None)
+        .await
+        .unwrap()
+        .key()
+        .clone();
+    let s = h
+        .create_story(
+            &dan,
+            "s",
+            "S",
+            Kind::Story,
+            Some(a.clone()),
+            "",
+            vec!["works".into()],
+            vec![],
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let key = s.key().clone();
+    let name = |k: Option<&Key>| serde_json::json!({"epic": k.map(ToString::to_string)});
+    // (the title sent, the epic sent, the move expected as (left, joined))
+    type Step<'a> = (
+        Option<&'a str>,
+        Option<Option<Key>>,
+        Option<(Option<&'a Key>, Option<&'a Key>)>,
+    );
+    let steps: Vec<Step> = vec![
+        (Some("Retitled"), None, None),
+        (None, Some(Some(a.clone())), None),
+        (None, Some(Some(b.clone())), Some((Some(&a), Some(&b)))),
+        (None, Some(None), Some((Some(&b), None))),
+        (None, Some(Some(a.clone())), Some((None, Some(&a)))),
+    ];
+    for (n, (title, epic, expected)) in steps.into_iter().enumerate() {
+        let version = s.version() + n as i64;
+        h.edit_story(
+            &dan,
+            &key,
+            version,
+            title.map(String::from),
+            None,
+            None,
+            epic,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let entry = sink.0.lock().unwrap().last().unwrap().clone();
+        assert_eq!(entry.action, "edited", "step {n}");
+        match expected {
+            Some((from, to)) => {
+                assert_eq!(
+                    entry.payload["fields"],
+                    serde_json::json!(["epic"]),
+                    "step {n}"
+                );
+                assert_eq!(entry.payload["from"], name(from), "step {n}");
+                assert_eq!(entry.payload["to"], name(to), "step {n}");
+            }
+            None => {
+                // `fields` names every field the edit changed, as an epic's does: a retitle says "title", no change none.
+                let want = (n == 0).then(|| serde_json::json!(["title"]));
+                assert_eq!(entry.payload.get("fields"), want.as_ref(), "step {n}");
+                assert!(entry.payload.get("from").is_none(), "step {n}");
+                assert!(entry.payload.get("to").is_none(), "step {n}");
+            }
+        }
+    }
+}
+
+/// Codex on PR #111: a reorder changes a story's rank without bumping its version, so an edit that read rank r, then
+/// waited while a reorder moved the story to r + 1, and then writes r explicitly, changes the rank. Its entry must
+/// say so: the rank compared is the one the write transaction locked, not the one read before it. Goes red if the
+/// edit compares against its earlier read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_story_edit_compares_rank_with_the_row_it_locked_not_an_earlier_read() {
+    let (_db, pool) = common::pg().await;
+    let (h, sink) = mk(pool.clone());
+    let dan = ctx("dan@example.com", false);
+    let s = h
+        .create_story(
+            &dan,
+            "s",
+            "S",
+            Kind::Story,
+            None,
+            "",
+            vec!["works".into()],
+            vec![],
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let (key, read_rank, version) = (s.key().clone(), s.rank(), s.version());
+
+    // The reorder: the rank moves, the version does not, and it is not committed until the edit has read the row.
+    let mut reorder = pool.begin().await.unwrap();
+    sqlx::query("UPDATE stories SET rank = rank + 1 WHERE key = $1")
+        .bind(key.to_string())
+        .execute(&mut *reorder)
+        .await
+        .unwrap();
+    let edit = tokio::spawn({
+        let (h, dan, key) = (h.clone(), dan.clone(), key.clone());
+        async move {
+            h.edit_story(
+                &dan,
+                &key,
+                version,
+                Some("Retitled".into()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(read_rank),
+                None,
+            )
+            .await
+        }
+    });
+    wait_until_blocked(&pool).await;
+    reorder.commit().await.unwrap();
+    let written = tokio::time::timeout(PAUSE, edit)
+        .await
+        .expect("the edit never finished")
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        written.rank(),
+        read_rank,
+        "the control: the edit wrote the rank it read"
+    );
+    let entry = sink.0.lock().unwrap().last().unwrap().clone();
+    assert_eq!(entry.action, "edited");
+    assert_eq!(
+        entry.payload["fields"],
+        serde_json::json!(["title", "rank"]),
+        "the reorder moved it, so writing the old rank changed it"
+    );
+}
+
+/// GRA-885: a story's `blocked_by_titled` carries each blocker's title beside `blocked_by`, which keeps its keys, in
+/// key-number order, in a list and in a single read. Goes red if the title is dropped, left empty or missing from the list.
+#[tokio::test]
+async fn blocked_by_carries_each_blockers_title() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool);
+    let dan = ctx("dan@example.com", false);
+    let mut keys = vec![];
+    for (id, title) in [
+        ("s", "Held"),
+        ("b1", "First blocker"),
+        ("b2", "Second blocker"),
+    ] {
+        let st = h
+            .create_story(
+                &dan,
+                id,
+                title,
+                Kind::Chore,
+                None,
+                "",
+                vec![],
+                vec![],
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        keys.push(st.key().clone());
+    }
+    h.add_block(&dan, &keys[0], &keys[2]).await.unwrap();
+    h.add_block(&dan, &keys[0], &keys[1]).await.unwrap();
+    let want = vec![
+        reeve_protocol::BlockerDto {
+            key: keys[1].clone(),
+            title: "First blocker".into(),
+        },
+        reeve_protocol::BlockerDto {
+            key: keys[2].clone(),
+            title: "Second blocker".into(),
+        },
+    ];
+    let one = h.story_dto(&keys[0], Utc::now()).await.unwrap();
+    assert_eq!(one.blocked_by_titled, want);
+    assert_eq!(
+        one.blocked_by,
+        vec![keys[1].clone(), keys[2].clone()],
+        "blocked_by keeps its shape: the keys, in the same order"
+    );
+    let list = h
+        .list_stories(
+            &StoryFilter::default(),
+            None,
+            None,
+            false,
+            DoneFilter::All,
+            Utc::now(),
+        )
+        .await
+        .unwrap();
+    let held = list.iter().find(|r| r.story.key == keys[0]).unwrap();
+    assert_eq!(
+        held.story.blocked_by_titled, want,
+        "the list carries them too"
+    );
 }

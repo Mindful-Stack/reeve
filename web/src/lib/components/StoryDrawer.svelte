@@ -904,8 +904,9 @@
 				{:else}
 					<ul class="blockers" aria-labelledby={label}>
 						{#each s.blocked_by as b (b)}
+							{@const title = s.blocked_by_titled?.find((t) => t.key === b)?.title}
 							<li>
-								<a data-sveltekit-reset="false" href={storyHref(page.url, b)}><Glyph level="story" />{b}</a>
+								<a data-sveltekit-reset="false" href={storyHref(page.url, b)}><Glyph level="story" />{b}{#if title}{' '}{title}{/if}</a>
 								<button type="button" aria-label="Remove block by {b}" disabled={busy} onclick={() => removeBlocker(b)}>Remove</button>
 							</li>
 						{/each}

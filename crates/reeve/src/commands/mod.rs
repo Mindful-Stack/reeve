@@ -382,6 +382,43 @@ pub fn finish<T: Serialize>(out: Outcome<T>, json: bool, render: impl Fn(&T) -> 
     terminal::status(written, out.exit_code())
 }
 
+/// `reeve <level> activity <KEY>`: the item's activity entries, newest first, in the web client's words. The key is
+/// read first (`collection` is the route's plural, `entity_type` the level's name in the log), because an entry records
+/// the instance key and the argument may be an external reference; an unknown key answers as `show` does.
+pub async fn activity(
+    c: &Client,
+    json: bool,
+    (collection, entity_type): (&str, &str),
+    key: &reeve_protocol::KeyRef,
+    limit: i64,
+) -> anyhow::Result<i32> {
+    let item = match c
+        .get::<serde_json::Value>(&format!("/{collection}/{key}"))
+        .await?
+    {
+        Outcome::Ok(v) => v,
+        other => {
+            return Ok(finish(
+                sprint::carry::<_, Vec<reeve_protocol::ActivityEntryDto>>(other),
+                json,
+                |_| String::new(),
+            ));
+        }
+    };
+    let Some(instance_key) = item.get("key").and_then(|k| k.as_str()) else {
+        anyhow::bail!("the server's answer for {key} carries no key");
+    };
+    let q = [
+        ("entity_type", entity_type.to_string()),
+        ("entity_key", instance_key.to_string()),
+        ("limit", limit.to_string()),
+    ];
+    let out = c
+        .get_query::<Vec<reeve_protocol::ActivityEntryDto>>("/activity", &q)
+        .await?;
+    Ok(finish(out, json, |es| crate::activity::log(es)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::asks_for_default;

@@ -96,18 +96,40 @@ function itemLinkWords(action: string, payload: unknown): string {
 	return type === undefined || from == null || to == null ? `${verb} item link` : `${verb} item link: ${from} ${linkTypeText(type)} ${to}`;
 }
 
-/** An `edited` entry's words when the edit moved an epic to another initiative or out of one: the payload names
- *  every changed field (`fields`, which then holds "initiative") and the key it left and joined (`from.initiative`,
- *  `to.initiative`, null for none). Null for every other edit, a retitle or a new brief included, which reads as
- *  "edited". */
-function epicMoveWords(payload: unknown): string | null {
+/** An `edited` entry's words when the edit moved an item: an epic to another initiative or out of one, a story to
+ *  another epic or out of one. The payload names every changed field (`fields`, which then holds "initiative" or
+ *  "epic") and the key it left and joined (`from.<field>`, `to.<field>`, null for none). Null for every other edit,
+ *  a retitle or a new brief included, which reads as "edited". */
+function editMoveWords(payload: unknown): string | null {
 	const fields = payloadField(payload, 'fields');
-	if (!Array.isArray(fields) || !fields.includes('initiative')) return null;
-	const from = nonEmpty(payloadField(payloadField(payload, 'from'), 'initiative'));
-	const to = nonEmpty(payloadField(payloadField(payload, 'to'), 'initiative'));
-	if (from != null && to != null) return `edited and moved from initiative ${from} to ${to}`;
-	if (to != null) return `edited and moved to initiative ${to}`;
-	return from == null ? null : `edited and taken out of initiative ${from}`;
+	if (!Array.isArray(fields)) return null;
+	for (const level of ['initiative', 'epic']) {
+		if (!fields.includes(level)) continue;
+		const from = nonEmpty(payloadField(payloadField(payload, 'from'), level));
+		const to = nonEmpty(payloadField(payloadField(payload, 'to'), level));
+		if (from != null && to != null) return `edited and moved from ${level} ${from} to ${to}`;
+		if (to != null) return `edited and moved to ${level} ${to}`;
+		if (from != null) return `edited and taken out of ${level} ${from}`;
+	}
+	return null;
+}
+
+/** A `moved` entry's words: the state it moved to (with its resolution for done), and the owner when the move made
+ *  its mover the owner (the payload's `owner`). Null for a payload with neither, which reads as "moved". */
+function movedWords(payload: unknown): string | null {
+	const to = nonEmpty(payloadField(payload, 'to'));
+	const owner = nonEmpty(payloadField(payload, 'owner'));
+	if (to == null && owner == null) return null;
+	const resolution = nonEmpty(payloadField(payload, 'resolution'));
+	const state = to == null ? '' : ` to ${to.replaceAll('_', ' ')}${to === 'done' && resolution != null ? ` (${resolution.replaceAll('_', ' ')})` : ''}`;
+	return `moved${state}${owner == null ? '' : `, now owned by ${owner}`}`;
+}
+
+/** A blocker entry's words: the blocker's key is the payload's `blocker`. Null without one. */
+function blockerWords(action: string, payload: unknown): string | null {
+	const blocker = nonEmpty(payloadField(payload, 'blocker'));
+	if (blocker == null) return null;
+	return `${action === 'blocked_by' ? 'added' : 'removed'} blocker ${blocker}`;
 }
 
 /** A brief template entry: what happened to which template. The entry's key is the template's id; its payload
@@ -128,8 +150,8 @@ function briefTemplateWords(action: string, payload: unknown): string | null {
 }
 
 /** An activity entry's action in its own words: an attachment's names its file, a promise's its date and recipient, an
- *  item link's its two items and its name, a web link's its title and, once removed, its URL, a brief template's its level and name, an epic's edit that moved
- *  it its two initiatives (from the payload); null
+ *  item link's its two items and its name, a web link's its title and, once removed, its URL, a brief template's its level and name, an edit that moved an epic or a story its two
+ *  initiatives or epics, a move that made its mover the owner its owner, a blocker's its key (from the payload); null
  *  for every other action, which reads as `plainAction`. The one place an action is worded. `key` names the item in a
  *  promise's words, where the note is not already about one item (`freshNote`). */
 export function actionLabel(action: string, payload: unknown, key?: string): string | null {
@@ -149,7 +171,9 @@ export function actionLabel(action: string, payload: unknown, key?: string): str
 		return `removed web link${named}${url == null ? '' : ` (${url})`}`;
 	}
 	if (action.startsWith('brief_template_')) return briefTemplateWords(action, payload);
-	if (action === 'edited') return epicMoveWords(payload);
+	if (action === 'edited') return editMoveWords(payload);
+	if (action === 'moved') return movedWords(payload);
+	if (action === 'blocked_by' || action === 'unblocked') return blockerWords(action, payload);
 	return null;
 }
 

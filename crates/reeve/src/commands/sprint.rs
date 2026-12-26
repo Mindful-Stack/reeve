@@ -69,7 +69,7 @@ struct Shown {
 }
 
 /// An outcome of another type carried through unchanged (a failed read ends the command with its own answer).
-fn carry<A, B>(o: Outcome<A>) -> Outcome<B> {
+pub(super) fn carry<A, B>(o: Outcome<A>) -> Outcome<B> {
     match o {
         Outcome::Ok(_) => unreachable!("only failures are carried"),
         Outcome::Refused {

@@ -31,6 +31,7 @@ pub fn story(k: &str, state: DeliveryState, version: i64) -> StoryWithReadiness 
             labels: vec![],
             rank: 0,
             blocked_by: vec![],
+            blocked_by_titled: vec![],
             delivery: state,
             resolution: None,
             external_ref: None,

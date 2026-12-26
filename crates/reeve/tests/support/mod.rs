@@ -209,6 +209,7 @@ pub fn story(
             labels: vec![],
             rank: 0,
             blocked_by: vec![],
+            blocked_by_titled: vec![],
             delivery: state,
             resolution: None,
             external_ref: None,

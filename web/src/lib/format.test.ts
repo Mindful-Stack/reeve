@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { age, dateLabel, dayLabel, errorMessage, month, sameEmail, short } from './format.ts';
+import activity from './activity.fixture.json';
 import words from './promise.fixture.json';
 
 const now = Date.parse('2026-10-26T12:00:00Z');
@@ -104,6 +105,27 @@ describe('actionLabel', () => {
 		}
 	});
 
+	// Catches a story's move between epics read as a bare "edited" (GRA-905), a move that made its mover the owner
+	// read as a bare "moved" (GRA-771), and a blocker entry that does not name the blocker (GRA-885).
+	it('says which epic an edited story left and joined, who became owner and which blocker', async () => {
+		const { actionLabel } = await import('./format.ts');
+		const moved = (from: string | null, to: string | null) => ({ fields: ['epic'], from: { epic: from }, to: { epic: to } });
+		expect(actionLabel('edited', moved('ABC-3', 'ABC-9'))).toBe('edited and moved from epic ABC-3 to ABC-9');
+		expect(actionLabel('edited', moved(null, 'ABC-9'))).toBe('edited and moved to epic ABC-9');
+		expect(actionLabel('edited', moved('ABC-3', null))).toBe('edited and taken out of epic ABC-3');
+		expect(actionLabel('edited', moved(null, null))).toBeNull();
+		expect(actionLabel('moved', { from: 'todo', to: 'in_progress', owner: 'ann@example.com' })).toBe('moved to in progress, now owned by ann@example.com');
+		expect(actionLabel('moved', { from: 'todo', to: 'in_progress', resolution: null })).toBe('moved to in progress');
+		expect(actionLabel('moved', { from: 'in_progress', to: 'done', resolution: 'completed' })).toBe('moved to done (completed)');
+		expect(actionLabel('moved', { owner: 'ann@example.com' })).toBe('moved, now owned by ann@example.com');
+		expect(actionLabel('moved', { owner: '' })).toBeNull();
+		expect(actionLabel('blocked_by', { blocker: 'ABC-8' })).toBe('added blocker ABC-8');
+		expect(actionLabel('unblocked', { blocker: 'ABC-8' })).toBe('removed blocker ABC-8');
+		// An entry without the key reads as the plain action.
+		expect(actionLabel('blocked_by', {})).toBeNull();
+		expect(actionLabel('unblocked', null)).toBeNull();
+	});
+
 	// The account activity page's label() delegates to actionLabel, so these are its words too (it has no test file). The
 	// rows live in promise.fixture.json, which the TUI ticker's tests (crates/reeve/src/promise.rs) read too.
 	const activityRows = words.activity as { label: string; action: string; payload: unknown; plain: string; keyed: string }[];
@@ -153,6 +175,13 @@ describe('actionLabel', () => {
 		expect(actionLabel('brief_template_created', {})).toBe('created the brief template');
 		expect(actionLabel('brief_template_default_cleared', {})).toBe('stopped using the brief template as the default');
 	});
+	// The rows live in activity.fixture.json, which the CLI's words (crates/reeve/src/activity.rs) read too, so the
+	// activity log reads the same in the terminal and the browser.
+	const sharedRows = activity.rows as { action: string; payload: unknown; words: string | null }[];
+	it.each(sharedRows.map((r) => [r.action, JSON.stringify(r.payload), r.payload, r.words] as const))('%s %s', async (action, _, payload, want) => {
+		const { actionLabel } = await import('./format.ts');
+		expect(actionLabel(action, payload)).toBe(want);
+	});
 	it('has no words for any other action, which reads as plainAction', async () => {
 		const { actionLabel, plainAction } = await import('./format.ts');
 		for (const a of ['moved', 'goal_linked', 'override']) expect(actionLabel(a, null, 'ABC-12')).toBeNull();
@@ -163,14 +192,14 @@ describe('actionLabel', () => {
 describe('entryAction', () => {
 	it('adds the client a write was made through, to worded and plain actions alike', async () => {
 		const { entryAction } = await import('./format.ts');
-		expect(entryAction('moved', { from: 'todo', to: 'in_progress', client: 'claude.ai' })).toBe('moved via claude.ai');
+		expect(entryAction('moved', { from: 'todo', to: 'in_progress', client: 'claude.ai' })).toBe('moved to in progress via claude.ai');
 		expect(entryAction('goal_linked', { client: 'chatgpt.com' })).toBe('goal linked via chatgpt.com');
 		expect(entryAction('attachment_added', { filename: 'shot.png', client: 'claude.ai' })).toBe('added attachment shot.png via claude.ai');
 		expect(entryAction('web_link_added', { title: 'Scenario page', client: 'claude.ai' })).toBe('added web link Scenario page via claude.ai');
 	});
 	it('reads as before without a client', async () => {
 		const { entryAction } = await import('./format.ts');
-		expect(entryAction('moved', { from: 'todo', to: 'in_progress' })).toBe('moved');
+		expect(entryAction('moved', { from: 'todo', to: 'in_progress' })).toBe('moved to in progress');
 		expect(entryAction('attachment_added', { filename: 'shot.png' })).toBe('added attachment shot.png');
 		for (const payload of [null, undefined, 'text', {}, { client: '' }, { client: 7 }, { client: null }]) expect(entryAction('edited', payload)).toBe('edited');
 	});

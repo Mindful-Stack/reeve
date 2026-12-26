@@ -249,6 +249,7 @@ describe('StoryDrawer relations', () => {
 				? storyDto({
 						...story,
 						blocked_by: ['RV-6'],
+						blocked_by_titled: [{ key: 'RV-6', title: 'Dunning run' }],
 						links: [itemLink({ type: 'follows', direction: 'in', label: 'is followed by', item: { key: 'RV-9', level: 'story', title: 'Dunning' } })],
 						web_links: [webLink({ id: 4, title: 'Scenario page', url: 'https://example.com/wiki/scenario' })]
 					})
@@ -270,6 +271,8 @@ describe('StoryDrawer relations', () => {
 		expect(relations.querySelector('.sublabel')?.textContent).toBe('Item links');
 		// The blocker controls moved in whole.
 		expect(relations.querySelector('button[aria-label="Remove block by RV-6"]')).not.toBeNull();
+		// GRA-885: a blocker row shows the key and the title, as an item link row does.
+		expect(relations.querySelector('ul.blockers a')?.textContent).toContain('RV-6 Dunning run');
 		expect(relations.querySelector('#drawer-blocker-edit')?.textContent?.trim()).toBe('+ Add blocker');
 		// The item link opens the other story over the same view; its Remove names the server's wording.
 		expect(relations.querySelector('a[href="/board?story=RV-9"]')?.textContent).toContain('Dunning');
@@ -278,6 +281,24 @@ describe('StoryDrawer relations', () => {
 		// One place for blockers: the old section is gone, not doubled.
 		expect([...document.body.querySelectorAll('h3')].map((h) => h.textContent?.trim())).not.toContain('Blocked by');
 		expect(document.body.querySelectorAll('button[aria-label="Remove block by RV-6"]')).toHaveLength(1);
+	});
+
+	// An older server sends no `blocked_by_titled`: the blocker row shows its key alone (GRA-885).
+	it('shows the key alone for a blocker when the server sent no titles', async () => {
+		net.answers.of = (url, method) => {
+			if (url.pathname !== '/api/v1/stories/RV-5') return answer(url, method);
+			const dto: Partial<typeof story> = storyDto({ ...story, blocked_by: ['RV-6'] });
+			delete dto.blocked_by_titled;
+			return dto;
+		};
+		app = mount(StoryDrawer, { target: document.body, props: { storyKey: 'RV-5', onclose: () => {} } });
+		const link = await vi.waitFor(() => {
+			flushSync();
+			const a = document.body.querySelector('ul.blockers a');
+			expect(a).not.toBeNull();
+			return a!;
+		});
+		expect(link.textContent?.trim()).toBe('●story RV-6');
 	});
 
 	it('writes with the story\'s own key when the drawer was opened by an external reference', async () => {

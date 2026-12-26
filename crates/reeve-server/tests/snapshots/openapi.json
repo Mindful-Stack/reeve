@@ -473,6 +473,22 @@
         ],
         "type": "object"
       },
+      "BlockerDto": {
+        "description": "A story that blocks another, with its title, so a row can say what it is waiting on without a second read.",
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/Key"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "title"
+        ],
+        "type": "object"
+      },
       "BriefTemplateDto": {
         "description": "A brief template as every member reads it. `version` is what an edit must name; the default mark changes none.",
         "properties": {
@@ -8171,6 +8187,13 @@
                     },
                     "type": "array"
                   },
+                  "blocked_by_titled": {
+                    "description": "The same stories, in the same order, each with its title (GRA-885). Added beside `blocked_by`, which keeps its\nshape, so an older client reads a newer server and a newer client an older one (JSON without it reads as none).",
+                    "items": {
+                      "$ref": "#/components/schemas/BlockerDto"
+                    },
+                    "type": "array"
+                  },
                   "criteria": {
                     "items": {
                       "$ref": "#/components/schemas/CriterionDto"
@@ -8311,6 +8334,7 @@
                   "labels",
                   "rank",
                   "blocked_by",
+                  "blocked_by_titled",
                   "delivery",
                   "version",
                   "prs",
@@ -11435,6 +11459,13 @@
             },
             "type": "array"
           },
+          "blocked_by_titled": {
+            "description": "The same stories, in the same order, each with its title (GRA-885). Added beside `blocked_by`, which keeps its\nshape, so an older client reads a newer server and a newer client an older one (JSON without it reads as none).",
+            "items": {
+              "$ref": "#/components/schemas/BlockerDto"
+            },
+            "type": "array"
+          },
           "criteria": {
             "items": {
               "$ref": "#/components/schemas/CriterionDto"
@@ -11575,6 +11606,7 @@
           "labels",
           "rank",
           "blocked_by",
+          "blocked_by_titled",
           "delivery",
           "version",
           "prs",

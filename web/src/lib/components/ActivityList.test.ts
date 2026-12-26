@@ -46,6 +46,6 @@ describe('ActivityList', () => {
 			}
 		});
 		flushSync();
-		expect([...document.body.querySelectorAll('.action')].map((e) => e.textContent)).toEqual(['moved via claude.ai', 'moved']);
+		expect([...document.body.querySelectorAll('.action')].map((e) => e.textContent)).toEqual(['moved to in review via claude.ai', 'moved to in progress']);
 	});
 });

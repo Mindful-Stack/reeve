@@ -156,7 +156,13 @@ impl State {
                     ""
                 };
                 self.override_for = None;
-                format!("{k} → {to}{tag} · {who}")
+                // A move that made its mover the owner names the owner (kb/ADR-0027 R6, GRA-771).
+                let owner = e.payload["owner"]
+                    .as_str()
+                    .filter(|o| !o.is_empty())
+                    .map(|o| format!(" · owner: {}", words::local_part(o)))
+                    .unwrap_or_default();
+                format!("{k} → {to}{tag} · {who}{owner}")
             }
             "urgent_marked" => {
                 self.override_for = None;
@@ -179,7 +185,10 @@ impl State {
             }
             other => {
                 self.override_for = None;
-                format!("{k} {} · {who}", other.replace('_', " "))
+                // The web's words where it has them: an edit that moved an item, a blocker added or removed.
+                let words = crate::activity::words(other, &e.payload, None)
+                    .unwrap_or_else(|| other.replace('_', " "));
+                format!("{k} {words} · {who}")
             }
         };
         // kb/ADR-0029 R9: a write made through an MCP client names it, as the web's activity views do.
@@ -992,6 +1001,73 @@ mod tests {
                 "ABC-7",
                 serde_json::json!({"item_type": "epic", "previous": prev}),
                 "anna cleared the promise on epic ABC-7",
+            ),
+        ] {
+            assert_eq!(ticker_after(action, entity, key, payload), want);
+        }
+    }
+
+    /// GRA-911, GRA-905, GRA-885, GRA-771: an edit that moved an item, a blocker added or removed and a move that made
+    /// its mover the owner read in words, as the web does, not as a bare "edited", "blocked by" or "moved". An entry
+    /// written before the payload carried them reads as it always did.
+    #[test]
+    fn the_ticker_words_moves_blockers_and_new_owners() {
+        for (action, entity, key, payload, want) in [
+            (
+                "edited",
+                "epic",
+                "ABC-9",
+                serde_json::json!({"fields": ["initiative"], "from": {"initiative": "ABC-3"}, "to": {"initiative": "ABC-4"}}),
+                "epic ABC-9 edited and moved from initiative ABC-3 to ABC-4 · anna",
+            ),
+            (
+                "edited",
+                "story",
+                "ABC-1",
+                serde_json::json!({"fields": ["epic"], "from": {"epic": null}, "to": {"epic": "ABC-4"}}),
+                "ABC-1 edited and moved to epic ABC-4 · anna",
+            ),
+            (
+                "edited",
+                "story",
+                "ABC-1",
+                serde_json::json!({}),
+                "ABC-1 edited · anna",
+            ),
+            (
+                "blocked_by",
+                "story",
+                "ABC-1",
+                serde_json::json!({"blocker": "ABC-8"}),
+                "ABC-1 added blocker ABC-8 · anna",
+            ),
+            (
+                "unblocked",
+                "story",
+                "ABC-1",
+                serde_json::json!({"blocker": "ABC-8"}),
+                "ABC-1 removed blocker ABC-8 · anna",
+            ),
+            (
+                "blocked_by",
+                "story",
+                "ABC-1",
+                serde_json::json!({}),
+                "ABC-1 blocked by · anna",
+            ),
+            (
+                "moved",
+                "story",
+                "ABC-1",
+                serde_json::json!({"from": "todo", "to": "in_progress", "owner": "ann@example.com"}),
+                "ABC-1 → in progress · anna · owner: ann",
+            ),
+            (
+                "moved",
+                "story",
+                "ABC-1",
+                serde_json::json!({"from": "todo", "to": "in_progress"}),
+                "ABC-1 → in progress · anna",
             ),
         ] {
             assert_eq!(ticker_after(action, entity, key, payload), want);
