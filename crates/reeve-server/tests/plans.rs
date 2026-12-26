@@ -429,13 +429,13 @@ async fn a_plan_links_items_of_any_level_and_reapplying_it_creates_nothing() {
     assert_eq!(
         on_first["links"],
         json!([{"type": "follows", "direction": "in", "label": "is followed by",
-                "item": {"key": key("second"), "level": "story", "title": "Second"}}])
+                "item": {"key": key("second"), "level": "story", "kind": "story", "title": "Second"}}])
     );
     let on_ini = get(&h, &format!("/api/v1/items/{}/links", key("ini"))).await;
     assert_eq!(
         on_ini["links"],
         json!([{"type": "relates_to", "direction": "out", "label": "relates to",
-                "item": {"key": key("second"), "level": "story", "title": "Second"}}])
+                "item": {"key": key("second"), "level": "story", "kind": "story", "title": "Second"}}])
     );
     // One entry on every item a link names; the link that was there writes none.
     let logged = [
@@ -866,8 +866,8 @@ async fn a_plan_with_a_bad_web_link_writes_nothing_and_names_every_problem() {
     for want in [
         "web link \"Lost\" on \"ghost\": on \"ghost\" is neither a name in the plan nor an existing item".to_string(),
         "web link \"\" on \"a\": a web link's title".to_string(),
-        "web link \"Creds\" on \"a\": a web link's URL".to_string(),
-        "web link \"Ftp\" on \"a\": a web link's URL".to_string(),
+        "web link \"Creds\" on \"a\": This address contains a user name or password".to_string(),
+        "web link \"Ftp\" on \"a\": This is not a web address".to_string(),
         "web link \"Two\" on \"b\": the plan gives \"b\" that URL under two titles (\"One\" and \"Two\")".to_string(),
         format!("web link \"Kanban\" on \"{held}\": this item already has a web link to that URL, titled \"Board\""),
     ] {

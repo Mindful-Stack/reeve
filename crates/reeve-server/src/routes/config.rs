@@ -1,4 +1,5 @@
-//! `GET /api/v1/config`: the instance settings the client must not hardcode (kb/ADR-0016 R2).
+//! `GET /api/v1/config`: the instance settings the client must not hardcode (kb/ADR-0016 R2), and the item link
+//! names with their wording, which it must not hardcode either.
 use crate::{
     auth::Caller,
     error::{AppError, ok},
@@ -23,6 +24,7 @@ async fn instance_config(
         import_enabled: s.config.import.enabled,
         done_window_days: s.config.board.done_window_days,
         cli_offered: s.cli_dist.is_some(),
+        item_link_names: reeve_protocol::ItemLinkType::table(),
     }))
 }
 

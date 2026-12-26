@@ -42,6 +42,15 @@ pub struct BlockerLine<'a> {
 
 const BLOCKED_BY: &str = "blocked by";
 
+/// The glyph a linked item shows: a story's kind (a bug ▲, a chore ○), else its level. A story from an older server,
+/// which sends no kind, shows as a story.
+fn linked_level(item: &LinkedItemDto) -> Level {
+    match (item.level, item.kind) {
+        (ItemType::Story, Some(k)) => Level::of_kind(k),
+        (t, _) => Level::of_item(t),
+    }
+}
+
 /// The `relations:` block: blockers first (stories only), under their own `blocked by` label, then the item links
 /// in the order the server sent them. The block lists; it makes no claim about readiness. A blocker in testing or
 /// done, or one of the same owner, is listed and holds nothing back (kb/ADR-0027 R5), and whether one currently
@@ -77,7 +86,7 @@ pub fn relations(blockers: &[BlockerLine<'_>], links: &[ItemLinkDto]) -> Option<
             out,
             "\n  {:<width$}  {} {}",
             line(&l.label),
-            mark(Level::of_item(l.item.level), &l.item.key),
+            mark(linked_level(&l.item), &l.item.key),
             line(&l.item.title)
         );
     }
@@ -202,6 +211,7 @@ mod tests {
             item: LinkedItemDto {
                 key: "ABC-5".parse().unwrap(),
                 level: ItemType::Epic,
+                kind: None,
                 title: "Billing".into(),
             },
         };
@@ -226,6 +236,36 @@ mod tests {
             web_links: vec![],
         };
         assert_eq!(listing(&none), "no item links or web links");
+    }
+
+    /// A linked bug or chore shows its own glyph, as a blocker does (GRA-884); a story from an older server, which
+    /// sends no kind, shows the story glyph as before.
+    #[test]
+    fn a_linked_bug_or_chore_shows_its_own_glyph() {
+        let to = |key: &str, kind: Option<Kind>| ItemLinkDto {
+            link_type: ItemLinkType::RelatesTo,
+            direction: ItemLinkDirection::Out,
+            label: "relates to".into(),
+            item: LinkedItemDto {
+                key: key.parse().unwrap(),
+                level: ItemType::Story,
+                kind,
+                title: "t".into(),
+            },
+        };
+        let v = LinkListingDto {
+            links: vec![
+                to("ABC-1", Some(Kind::Bug)),
+                to("ABC-2", Some(Kind::Chore)),
+                to("ABC-3", Some(Kind::Story)),
+                to("ABC-4", None),
+            ],
+            web_links: vec![],
+        };
+        assert_eq!(
+            listing(&v),
+            "relations:\n  relates to  ▲ ABC-1 t\n  relates to  ○ ABC-2 t\n  relates to  ● ABC-3 t\n  relates to  ● ABC-4 t"
+        );
     }
 
     #[test]
@@ -304,7 +344,8 @@ mod tests {
                 label: "follows".into(),
                 item: LinkedItemDto {
                     key: "ABC-5".parse().unwrap(),
-                    level: ItemType::Epic,
+                    level: ItemType::Story,
+                    kind: Some(Kind::Bug),
                     title: "Billing".into(),
                 },
             }],

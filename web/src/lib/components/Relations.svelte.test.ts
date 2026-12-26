@@ -2,9 +2,10 @@
 // Relations.svelte: blockers first under their own label, item links grouped by side, web links by title with their
 // host; adding and removing both kinds in the forward form; the informational line; errors beside the control.
 import { createRawSnippet, flushSync, mount, unmount, type ComponentProps } from 'svelte';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ItemType } from '#lib/api/types.ts';
-import { itemLink, searchHit, webLink } from '#lib/test/fixtures.ts';
+import { session } from '#lib/session.svelte.ts';
+import { config, itemLink, searchHit, webLink } from '#lib/test/fixtures.ts';
 import { failure, settle, type Call } from '#lib/test/net.ts';
 import Relations from './Relations.svelte';
 
@@ -17,6 +18,8 @@ const net = vi.hoisted(() => ({
 	calls: [] as Call[],
 	/** What `GET /search` answers. */
 	hits: [] as unknown[],
+	/** What `GET /items/{key}/links` answers, when a test expects that read. */
+	read: null as ((c: Call) => unknown) | null,
 	/** What the next writes answer; a test that expects a write sets it. */
 	answer: (c: Call): unknown => {
 		throw new Error(`unexpected ${c.method} ${c.path}`);
@@ -28,6 +31,7 @@ vi.mock('#lib/api/client.ts', async (orig) => {
 	installFetch((c) => {
 		net.calls.push(c);
 		if (c.method === 'GET' && c.path === '/api/v1/search') return net.hits;
+		if (c.method === 'GET' && net.read && c.path.endsWith('/links')) return net.read(c);
 		if (c.method === 'GET') throw new Error(`unexpected GET ${c.path}`);
 		return net.answer(c);
 	});
@@ -40,13 +44,19 @@ const noWrite = net.answer;
 type Props = ComponentProps<typeof Relations>;
 
 let app: ReturnType<typeof mount> | null = null;
+// The server's name table, as the app holds it once signed in: the Add form offers its wordings.
+beforeEach(() => {
+	session.config = config();
+});
 afterEach(() => {
 	if (app) unmount(app);
 	app = null;
 	document.body.innerHTML = '';
 	net.calls.length = 0;
 	net.hits = [];
+	net.read = null;
 	net.answer = noWrite;
+	session.config = null;
 });
 
 /** Mounts the component as story ABC-10's. `props` is reactive: assigning a field is the host passing a new value. */
@@ -58,7 +68,12 @@ function render(over: Partial<Props> = {}) {
 	return { props, changed };
 }
 
-const to = (key: string, level: ItemType = 'story', title = `title of ${key}`) => ({ key, level, title });
+const to = (key: string, level: ItemType = 'story', title = `title of ${key}`, kind: 'story' | 'bug' | 'chore' = 'story') => ({
+	key,
+	level,
+	kind: level === 'story' ? kind : null,
+	title
+});
 /** The section whose heading is `name`. */
 const section = (name: string) => [...document.body.querySelectorAll('section')].find((s) => s.querySelector('h2, h3')?.textContent === name) as HTMLElement;
 /** The groups of the Relations section: each label with where its links open. */
@@ -240,6 +255,19 @@ describe('Relations: what it lists', () => {
 	});
 });
 
+describe('Relations: glyphs', () => {
+	it("shows a linked bug's and a linked chore's own glyph, as a blocker's (GRA-884)", () => {
+		render({
+			links: [
+				itemLink({ type: 'relates_to', direction: 'out', label: 'relates to', item: to('ABC-11', 'story', 'Crash', 'bug') }),
+				itemLink({ type: 'relates_to', direction: 'out', label: 'relates to', item: to('ABC-12', 'story', 'Tidy', 'chore') }),
+				itemLink({ type: 'relates_to', direction: 'out', label: 'relates to', item: to('ABC-13') })
+			]
+		});
+		expect([...section('Relations').querySelectorAll('.glyph')].map((g) => g.getAttribute('title'))).toEqual(['bug', 'chore', 'story']);
+	});
+});
+
 describe('Relations: item links', () => {
 	it('adds an item link in the forward form, lists the answer, closes the form onto its button and says a follows between two stories is informational', async () => {
 		net.hits = [searchHit({ key: 'ABC-11', title: 'Billing account', exact: true })];
@@ -248,16 +276,19 @@ describe('Relations: item links', () => {
 		const select = f.querySelector('select')!;
 		await vi.waitFor(() => expect(document.activeElement).toBe(select));
 		expect(select.getAttribute('aria-label')).toBe('Item link name');
+		// The server's wordings, each side of a name with a direction (GRA-883).
 		expect([...select.options].map((o) => [o.value, o.textContent])).toEqual([
-			['follows', 'follows'],
-			['duplicates', 'duplicates'],
-			['relates_to', 'relates to']
+			['follows-out', 'follows'],
+			['follows-in', 'is followed by'],
+			['duplicates-out', 'duplicates'],
+			['duplicates-in', 'is duplicated by'],
+			['relates_to-out', 'relates to']
 		]);
 		// The form reads as a sentence about this item ("This story follows …"), never as a bare key, and the select is
 		// described by the hint for the name chosen.
 		expect(f.querySelector('.subject')!.textContent).toBe('This story');
 		const hint = f.querySelector('.hint')!;
-		expect(hint.textContent).toBe('This story comes after the item you pick. For the reverse, open the other item and add the item link there.');
+		expect(hint.textContent).toBe('This story comes after the item you pick.');
 		expect(select.getAttribute('aria-describedby')).toBe(hint.id);
 		// On a row of its own above the controls, where the open search list does not cover it.
 		expect(f.firstElementChild).toBe(hint);
@@ -283,6 +314,33 @@ describe('Relations: item links', () => {
 		expect(section('Relations').textContent).not.toContain('No item links yet.');
 	});
 
+	it('adds a reverse wording in its forward form on the other item, then lists this item\'s links as read again (GRA-883)', async () => {
+		net.hits = [searchHit({ key: 'ABC-11', title: 'Billing account', exact: true })];
+		const { changed } = render();
+		const f = await openForm('Relations', '+ Add item link', 'Add item link');
+		const select = f.querySelector('select')!;
+		select.value = 'follows-in';
+		select.dispatchEvent(new Event('change', { bubbles: true }));
+		flushSync();
+		expect(f.querySelector('.hint')!.textContent).toBe('The item you pick comes after this story.');
+		await pick('ABC-11', 'ABC-11');
+		// The write answers the other item's links; this item's are read again.
+		net.answer = () => [itemLink({ type: 'follows', direction: 'out', label: 'follows', item: to('ABC-10') })];
+		net.read = () => ({ links: [itemLink({ type: 'follows', direction: 'in', label: 'is followed by', item: to('ABC-11', 'story', 'Billing account') })], web_links: [] });
+		submit(f);
+		await vi.waitFor(() => {
+			flushSync();
+			expect(groups()).toEqual([['is followed by', ['/board?story=ABC-11']]]);
+		});
+		expect(writes()).toEqual([{ method: 'POST', path: '/api/v1/items/ABC-11/links', body: { type: 'follows', to: 'ABC-10' } }]);
+		expect(net.calls.filter((c) => c.method === 'GET' && c.path.endsWith('/links')).map((c) => c.path)).toEqual(['/api/v1/items/ABC-10/links']);
+		// The story that follows is the other one, and this drawer's "+ Add blocker" would block this one: the line says
+		// only that nothing is held back.
+		expect(note()).toBe('Informational: this does not hold ABC-11 back.');
+		expect(form('Add item link')).toBeNull();
+		expect(changed).toHaveBeenCalledTimes(1);
+	});
+
 	it('says nothing after any other name, and what the host passes next replaces the list a write showed', async () => {
 		net.hits = [searchHit({ key: 'ABC-11' })];
 		const { props } = render();
@@ -294,10 +352,10 @@ describe('Relations: item links', () => {
 			flushSync();
 		};
 		// The hint follows the name: none for relates_to (and then the select points at none), its own for duplicates.
-		choose('relates_to');
+		choose('relates_to-out');
 		expect(f.querySelector('.hint')).toBeNull();
 		expect(select.hasAttribute('aria-describedby')).toBe(false);
-		choose('duplicates');
+		choose('duplicates-out');
 		expect(f.querySelector('.hint')!.textContent).toBe('This story covers the same work as the item you pick.');
 		await pick('ABC-11', 'ABC-11');
 		net.answer = () => [itemLink({ type: 'duplicates', direction: 'out', label: 'duplicates', item: to('ABC-11') })];
@@ -451,7 +509,7 @@ describe('Relations: item links', () => {
 		const { props, changed } = render({ links: [removed] });
 		const f = await openForm('Relations', '+ Add item link', 'Add item link');
 		const select = f.querySelector('select')!;
-		select.value = 'relates_to';
+		select.value = 'relates_to-out';
 		select.dispatchEvent(new Event('change', { bubbles: true }));
 		flushSync();
 		await pick('ABC-11', 'ABC-11');
@@ -828,16 +886,16 @@ describe('Relations: web links', () => {
 		const [title, url] = inputs(f);
 		fill(title, 'Page');
 		for (const [typed, message] of [
-			['ftp://example.com/file', "a web link's URL must start with http:// or https://, be at most 1000 characters and hold no user name or password"],
-			['https://mia:secret@example.com/wiki', "a web link's URL must start with http:// or https://, be at most 1000 characters and hold no user name or password"],
+			['ftp://example.com/file', 'This is not a web address: it must start with http:// or https://. Copy the full address from the browser and add the web link again.'],
+			['https://mia:secret@example.com/wiki', 'This address contains a user name or password (the part before the @). Remove it and add the web link again.'],
 			['https://example.com/wiki', 'this item already has a web link to that URL, titled "Scenario page": remove it first, then add it with the new title']
 		]) {
 			fill(url, typed);
 			net.answer = () => failure(message, 400, 'validation');
 			const before = writes().length;
 			submit(f);
-			// The request first: two of the three messages are the same words, so the alert alone would not show that
-			// this submission was sent, nor with what.
+			// The request first: the alert alone would not show that this submission was sent, nor with what. Each
+			// message is the server's, shown unchanged (GRA-886).
 			await vi.waitFor(() => expect(writes()).toHaveLength(before + 1));
 			expect(writes()[before]).toEqual({ method: 'POST', path: '/api/v1/items/ABC-10/web-links', body: { title: 'Page', url: typed } });
 			await vi.waitFor(() => {

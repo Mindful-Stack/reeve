@@ -47,7 +47,8 @@ pub enum Template {
         body_file: Option<std::path::PathBuf>,
     },
     /// Edit a brief template's name, body or both (admins only); the --version must be the one you last read.
-    /// Briefs already made from it do not change.
+    /// Briefs already made from it do not change. One of --name, --body and --body-file is required.
+    #[command(group(clap::ArgGroup::new("change").required(true).multiple(true).args(["name", "body", "body_file"])))]
     Edit {
         /// The template's id.
         id: i64,
@@ -65,7 +66,8 @@ pub enum Template {
         #[arg(long, conflicts_with = "body", value_name = "PATH")]
         body_file: Option<std::path::PathBuf>,
     },
-    /// Remove a brief template (admins only). Briefs already made from it do not change.
+    /// Remove a brief template (admins only). Briefs already made from it do not change. Removing one that is
+    /// already gone succeeds and changes nothing, as `reeve link rm` does.
     Rm {
         /// The template's id.
         id: i64,

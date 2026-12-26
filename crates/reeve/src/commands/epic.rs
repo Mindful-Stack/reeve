@@ -7,8 +7,8 @@ use reeve_protocol::*;
 #[derive(Subcommand)]
 pub enum Epic {
     /// Create an epic. A repeated --idempotency-key returns the same epic. The brief is --brief or --brief-file;
-    /// without one it starts from a brief template: the one --template names, else the level's default if an
-    /// admin has marked one; --no-template starts it empty.
+    /// a blank one counts as none. Without one it starts from a brief template: the one --template names, else the
+    /// level's default if an admin has marked one; --no-template starts it empty.
     Create {
         /// Caller-chosen key that makes a retried create safe.
         #[arg(long)]
@@ -129,7 +129,7 @@ pub async fn run(c: &Client, e: Epic, json: bool) -> anyhow::Result<i32> {
             template,
             no_template,
         } => {
-            let brief = super::text_arg(brief, brief_file)?;
+            let brief = super::create_brief(brief, brief_file)?;
             let default_template = super::asks_for_default(&brief, &template, no_template);
             finish(
                 c.post::<EpicDto>(

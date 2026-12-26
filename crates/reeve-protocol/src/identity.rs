@@ -45,6 +45,11 @@ pub struct InstanceConfigDto {
     /// servers before this field existed (deserialises as false).
     #[serde(default)]
     pub cli_offered: bool,
+    /// The item link names with their wording for each side, in display order (`ItemLinkType::table`): a client words
+    /// no name of its own. Servers always send it; JSON without it (an older server) reads as none.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub item_link_names: Vec<crate::ItemLinkNameDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]

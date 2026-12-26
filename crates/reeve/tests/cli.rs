@@ -6038,8 +6038,10 @@ fn item_link_json(
     level: &str,
     title: &str,
 ) -> serde_json::Value {
+    // As the server sends it: a story's kind beside its level (every story here is of kind story), null otherwise.
+    let kind = (level == "story").then_some("story");
     serde_json::json!({"type": t, "direction": direction, "label": label,
-                       "item": {"key": key, "level": level, "title": title}})
+                       "item": {"key": key, "level": level, "kind": kind, "title": title}})
 }
 
 /// A fake that expects nothing and refuses nothing: it answers every request that arrives with `answer` (status
@@ -7027,18 +7029,25 @@ fn template_commands_refuse_bad_arguments_before_any_request() {
         "cannot be used with",
     );
     refused(&["template", "edit", "7", "--name", "S"], "--version");
+    // An edit that changes nothing is a usage error, as `decision edit`'s is (GRA-915).
+    refused(
+        &["template", "edit", "7", "--version", "3"],
+        "required arguments were not provided",
+    );
     refused(&["template", "show", "scenario"], "invalid");
 }
 
 /// What a create tells the server about templates. With no brief flag, no `--template` and no `--no-template`
-/// the CLI asks for the level's default (`default_template: true`); `--template` names one; `--no-template` and a
-/// brief flag each send neither field. `--no-template` exists on the command line only: nothing called
+/// the CLI asks for the level's default (`default_template: true`), and a blank brief counts as none; `--template`
+/// names one; `--no-template` and a brief flag that holds text each send neither field. `--no-template` exists on the command line only: nothing called
 /// `no_template` is ever on the wire.
 #[test]
 fn a_create_asks_for_the_default_template_unless_told_otherwise() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("brief.md");
     std::fs::write(&file, "").unwrap();
+    let blank = dir.path().join("blank.md");
+    std::fs::write(&blank, "  \n\n\t\n").unwrap();
     for base in [
         &[
             "initiative",
@@ -7079,11 +7088,22 @@ fn a_create_asks_for_the_default_template_unless_told_otherwise() {
             "{none}"
         );
 
-        // A brief flag is a brief given, whatever it holds: an empty --brief and an empty file ask for no default.
+        // A blank brief, empty or whitespace only, from either flag, is no brief given, as the server's rule has it
+        // (GRA-915): nothing is sent as the brief and the level's default is asked for.
+        for given in [
+            vec!["--brief", ""],
+            vec!["--brief", " \n\t"],
+            vec!["--brief-file", file.to_str().unwrap()],
+            vec!["--brief-file", blank.to_str().unwrap()],
+        ] {
+            let mine = body(&given);
+            assert!(mine["brief"].is_null(), "{given:?}: {mine}");
+            assert_eq!(mine["default_template"], true, "{given:?}: {mine}");
+        }
+
+        // A brief flag that holds text is a brief given: it asks for no default.
         for (given, brief) in [
             (vec!["--brief", "Mine"], "Mine"),
-            (vec!["--brief", ""], ""),
-            (vec!["--brief-file", file.to_str().unwrap()], ""),
             (vec!["--brief", "Mine", "--no-template"], "Mine"),
         ] {
             let mine = body(&given);

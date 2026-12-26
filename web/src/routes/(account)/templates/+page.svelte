@@ -4,7 +4,7 @@
 	prefills a new brief: nothing here touches an existing one. -->
 <script lang="ts">
 	import { tick } from 'svelte';
-	import { api, ApiError, Conflict, unwrap } from '#lib/api/client.ts';
+	import { api, Conflict, unwrap } from '#lib/api/client.ts';
 	import type { BriefTemplate, BriefTemplateLevel } from '#lib/api/types.ts';
 	import Brief from '#lib/components/Brief.svelte';
 	import { onLive } from '#lib/events.svelte.ts';
@@ -44,9 +44,10 @@
 	/** The template whose removal awaits its confirmation. */
 	let removing = $state<number | null>(null);
 
+	/** A refused write's notice. The server says why itself, a member's refusal included ("only an admin can change
+	 *  brief templates"), and is shown as it is (GRA-914); a conflict is the page's own, with what to do. */
 	function failure(e: unknown): string {
 		if (e instanceof Conflict) return CHANGED;
-		if (e instanceof ApiError && e.code === 'forbidden') return 'Only an admin can change templates.';
 		return errorMessage(e);
 	}
 

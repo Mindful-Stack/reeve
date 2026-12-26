@@ -25,15 +25,25 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 /// Whether `reeve initiative create` and `reeve epic create` ask the server for the level's default brief template
-/// (`default_template: true`): only when the person named nothing, that is no brief flag, no --template and no
-/// --no-template. A brief flag counts whatever it holds, so `--brief ""` is a brief given and starts empty.
-/// --no-template sends nothing: a create that asks for no template gets none. Written once, for both levels.
+/// (`default_template: true`): only when the person named nothing, that is no brief (`create_brief`), no --template
+/// and no --no-template. --no-template sends nothing: a create that asks for no template gets none. Written once,
+/// for both levels.
 pub fn asks_for_default(
     brief: &Option<String>,
     template: &Option<String>,
     no_template: bool,
 ) -> bool {
     brief.is_none() && template.is_none() && !no_template
+}
+
+/// A create's brief, from `--brief` or `--brief-file` (`text_arg`): None when it is blank, empty or whitespace only.
+/// The server's rule counts a blank brief as none given, so a blank one is sent as none and asks for the level's
+/// default as no flag at all does, rather than being stored as written. To start empty, pass --no-template.
+pub fn create_brief(
+    inline: Option<String>,
+    file: Option<std::path::PathBuf>,
+) -> anyhow::Result<Option<String>> {
+    Ok(text_arg(inline, file)?.filter(|b| !b.trim().is_empty()))
 }
 
 /// A text argument (a brief, a description) given inline, or read from a file whose contents are sent unchanged, so no
@@ -391,9 +401,8 @@ mod tests {
         let some = |s: &str| Some(s.to_string());
         // Nothing named: ask.
         assert!(asks_for_default(&None, &None, false));
-        // A brief given, an empty one included: it is the brief.
+        // A brief given: it is the brief. A blank one never gets here: `create_brief` makes it None.
         assert!(!asks_for_default(&some("Mine"), &None, false));
-        assert!(!asks_for_default(&some(""), &None, false));
         // A template named: the server is asked for that one, not for the default.
         assert!(!asks_for_default(&None, &some("Scenario"), false));
         // --no-template: ask for none.

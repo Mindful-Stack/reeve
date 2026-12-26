@@ -12,10 +12,16 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 /// The role check of every admin-only route that takes either kind of token: 403 `forbidden` for a member.
 pub(super) fn require_admin(c: &Caller) -> Result<(), AppError> {
+    require_admin_or(c, AppError::Forbidden)
+}
+
+/// `require_admin`, refusing a member with `refusal`: one that says what only an admin does, where a member can
+/// reach the control and the bare `forbidden` would leave them guessing (brief templates, GRA-914).
+pub(super) fn require_admin_or(c: &Caller, refusal: AppError) -> Result<(), AppError> {
     if c.0.role == Role::Admin {
         Ok(())
     } else {
-        Err(AppError::Forbidden)
+        Err(refusal)
     }
 }
 

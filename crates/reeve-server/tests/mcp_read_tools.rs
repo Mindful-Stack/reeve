@@ -1057,7 +1057,7 @@ async fn the_read_tools_show_an_item_s_links() {
     assert_eq!(
         context["story"]["links"],
         json!([{"type": "follows", "direction": "out", "label": "follows",
-                "item": {"key": s.dans, "level": "story", "title": "Confirm by email"}}]),
+                "item": {"key": s.dans, "level": "story", "kind": "bug", "title": "Confirm by email"}}]),
         "the control: the API's context carries the link"
     );
     let told = answer(&h, &bob, "get_story", json!({"key": s.bobs})).await;

@@ -52,8 +52,10 @@ async fn items(h: &Harness) -> Items {
 }
 
 fn link(t: &str, direction: &str, label: &str, key: &str, level: &str, title: &str) -> Value {
+    // Every story here is of kind story; an initiative or an epic has none.
+    let kind = (level == "story").then_some("story");
     json!({"type": t, "direction": direction, "label": label,
-           "item": {"key": key, "level": level, "title": title}})
+           "item": {"key": key, "level": level, "kind": kind, "title": title}})
 }
 
 async fn links_of(h: &Harness, key: &str) -> Value {
@@ -442,15 +444,23 @@ async fn add_web_link_writes_what_the_route_writes_and_answers_its_id() {
         said(json!({"key": it.epic, "title": "Scenario", "url": scenario})).await,
         "this item already has a web link to that URL, titled \"Scenario page\": remove it first, then add it with the new title"
     );
-    let url_rule = "a web link's URL must start with http:// or https://, be at most 1000 characters and hold no user name or password";
-    for bad in [
-        "ftp://example.com/file",
-        "https://dan:secret@example.com/",
-        "example.com",
+    for (bad, says) in [
+        (
+            "ftp://example.com/file",
+            "This is not a web address: it must start with http:// or https://. Copy the full address from the browser and add the web link again.",
+        ),
+        (
+            "https://dan:secret@example.com/",
+            "This address contains a user name or password (the part before the @). Remove it and add the web link again.",
+        ),
+        (
+            "example.com",
+            "This is not a web address: it must start with http:// or https://. Copy the full address from the browser and add the web link again.",
+        ),
     ] {
         assert_eq!(
             said(json!({"key": it.epic, "title": "Bad", "url": bad})).await,
-            url_rule,
+            says,
             "{bad}"
         );
     }
@@ -620,7 +630,7 @@ async fn a_web_link_receipt_carries_the_longest_title_and_url_whole() {
     .await;
     assert_eq!(
         said,
-        "a web link's URL must start with http:// or https://, be at most 1000 characters and hold no user name or password"
+        "This address is longer than 1000 characters. Use a shorter address for the page and add the web link again."
     );
     // A repeat answers the same whole URL.
     let repeat = answer(

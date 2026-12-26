@@ -435,6 +435,7 @@ pub async fn serve(s: Arc<Script>) -> String {
         import_enabled: false,
         done_window_days: 14,
         cli_offered: false,
+        item_link_names: reeve_protocol::ItemLinkType::table(),
     };
     let app = Router::new()
         .route("/api/v1/me", get(move || async move { Json(ok(me)) }))

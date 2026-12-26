@@ -112,9 +112,15 @@ describe('actionLabel', () => {
 		expect(actionLabel(action, payload)).toBe(plain);
 		expect(actionLabel(action, payload, 'ABC-12')).toBe(keyed);
 	});
-	it('names both items and the name between them for an item link entry, as stored', async () => {
+	it("names both items and the name between them for an item link entry, as stored, in the server's wording", async () => {
 		const { actionLabel } = await import('./format.ts');
+		const { session } = await import('#lib/session.svelte.ts');
+		const { config } = await import('#lib/test/fixtures.ts');
 		const payload = { type: 'follows', from: 'ABC-12', to: 'ABC-7' };
+		// The client words no name of its own (GRA-883): before the server's table is loaded, the words without the link.
+		session.config = null;
+		expect(actionLabel('item_link_added', payload)).toBe('added item link');
+		session.config = config();
 		expect(actionLabel('item_link_added', payload)).toBe('added item link: ABC-12 follows ABC-7');
 		expect(actionLabel('item_link_removed', payload)).toBe('removed item link: ABC-12 follows ABC-7');
 		expect(actionLabel('item_link_added', { type: 'relates_to', from: 'ABC-3', to: 'ABC-9' })).toBe('added item link: ABC-3 relates to ABC-9');
@@ -125,6 +131,7 @@ describe('actionLabel', () => {
 			expect(actionLabel('item_link_added', short)).toBe('added item link');
 			expect(actionLabel('item_link_removed', short)).toBe('removed item link');
 		}
+		session.config = null;
 	});
 	it('names the title of a web link entry, and the URL too once the web link is removed', async () => {
 		const { actionLabel } = await import('./format.ts');

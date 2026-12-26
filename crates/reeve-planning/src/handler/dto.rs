@@ -608,6 +608,7 @@ pub(crate) fn item_link_dto(
         item: LinkedItemDto {
             key: other.clone(),
             level: head.level,
+            kind: head.kind,
             title: head.title.clone(),
         },
     }

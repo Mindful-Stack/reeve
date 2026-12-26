@@ -195,6 +195,7 @@ pub fn config() -> Completion {
         import_enabled: false,
         done_window_days: 14,
         cli_offered: false,
+        item_link_names: reeve_protocol::ItemLinkType::table(),
     }))
 }
 

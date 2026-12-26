@@ -96,7 +96,8 @@ pub(super) async fn starting_brief(
                 Some(k) => Ok(Start::Made(k)),
                 None => Err(AppError::Validation(format!(
                     "no {level} brief template is named {:?}: `reeve template ls --level {level}` lists them",
-                    crate::text::echo(name),
+                    // As the lookup compares it: trimmed.
+                    crate::text::echo(name.trim()),
                     level = level.wire()
                 ))),
             }

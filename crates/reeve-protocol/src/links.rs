@@ -1,8 +1,8 @@
 //! Item links and web links (kb/ADR-0031): the three item link names with their spellings and their wording for
 //! each side, as one table, and the wire types that carry an item link and a web link. The server, the CLI and
-//! (through `label` on the wire) the web client all take the names from here.
+//! (through `label` on the wire, and the table in `GET /config`) the web client all take the names from here.
 use crate::{
-    enums::ItemType,
+    enums::{ItemType, Kind},
     ids::{Key, KeyRef},
 };
 use serde::{Deserialize, Serialize};
@@ -116,6 +116,34 @@ impl ItemLinkType {
     pub fn directed(self) -> bool {
         self.name().directed
     }
+    /// The whole table as the API answers it, in display order.
+    pub fn table() -> Vec<ItemLinkNameDto> {
+        Self::ALL
+            .iter()
+            .map(|&t| ItemLinkNameDto {
+                link_type: t,
+                out: t.label(ItemLinkDirection::Out).to_string(),
+                inward: t.label(ItemLinkDirection::In).to_string(),
+                directed: t.directed(),
+            })
+            .collect()
+    }
+}
+
+/// One row of the name table on the wire (`GET /config`'s `item_link_names`), so a client words no name of its own:
+/// an Add form offers each side's wording and writes the forward form (`AddItemLink`), with the two items swapped for
+/// an `in` wording.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct ItemLinkNameDto {
+    #[serde(rename = "type")]
+    pub link_type: ItemLinkType,
+    /// Read from the item that follows, duplicates or relates (`direction: out`): "follows".
+    pub out: String,
+    /// Read from the other item (`direction: in`): "is followed by". The same as `out` for a name with no direction.
+    #[serde(rename = "in")]
+    pub inward: String,
+    /// Whether the two items have different roles. False for `relates_to`, which has one wording and is always `out`.
+    pub directed: bool,
 }
 
 /// What a client says after an item link was added, when there is something to say: for a `follows` between two
@@ -155,6 +183,11 @@ pub fn is_blocking_word(s: &str) -> bool {
 pub struct LinkedItemDto {
     pub key: Key,
     pub level: ItemType,
+    /// A story's kind (story, bug, chore), so it shows its own glyph; null for an initiative or an epic. Servers always
+    /// send it; JSON without it (an older server) reads as null.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub kind: Option<Kind>,
     pub title: String,
 }
 
@@ -322,12 +355,13 @@ mod tests {
             item: LinkedItemDto {
                 key: "ABC-7".parse().unwrap(),
                 level: ItemType::Epic,
+                kind: None,
                 title: "Billing".into(),
             },
         };
         let wire = json!({
             "type": "follows", "direction": "in", "label": "is followed by",
-            "item": {"key": "ABC-7", "level": "epic", "title": "Billing"}
+            "item": {"key": "ABC-7", "level": "epic", "kind": null, "title": "Billing"}
         });
         assert_eq!(serde_json::to_value(&dto).unwrap(), wire);
         assert_eq!(serde_json::from_value::<ItemLinkDto>(wire).unwrap(), dto);
@@ -344,6 +378,49 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    /// The table as the API answers it (`GET /config`'s `item_link_names`): every name in display order, with its
+    /// wording for each side and whether it has a direction, so a client words no name of its own (GRA-883).
+    #[test]
+    fn the_name_table_travels_with_both_wordings_and_the_direction() {
+        assert_eq!(
+            serde_json::to_value(ItemLinkType::table()).unwrap(),
+            json!([
+                {"type": "follows", "out": "follows", "in": "is followed by", "directed": true},
+                {"type": "duplicates", "out": "duplicates", "in": "is duplicated by", "directed": true},
+                {"type": "relates_to", "out": "relates to", "in": "relates to", "directed": false},
+            ])
+        );
+    }
+
+    /// The other item's kind travels beside its level, so a linked bug or chore shows its own glyph (GRA-884). It is
+    /// additive: an older server sends no `kind` and a newer client still reads the link, and an older client, whose
+    /// type has no such field, still reads a newer server's link.
+    #[test]
+    fn a_linked_item_carries_a_storys_kind_and_reads_without_it() {
+        let bug = LinkedItemDto {
+            key: "ABC-7".parse().unwrap(),
+            level: ItemType::Story,
+            kind: Some(Kind::Bug),
+            title: "Crash".into(),
+        };
+        let wire = json!({"key": "ABC-7", "level": "story", "kind": "bug", "title": "Crash"});
+        assert_eq!(serde_json::to_value(&bug).unwrap(), wire);
+        let older = json!({"key": "ABC-7", "level": "story", "title": "Crash"});
+        assert_eq!(
+            serde_json::from_value::<LinkedItemDto>(older).unwrap(),
+            LinkedItemDto { kind: None, ..bug }
+        );
+        // What an older client's type is: no `kind`, and serde's default of ignoring a field it does not know.
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        struct OlderLinkedItem {
+            key: Key,
+            level: ItemType,
+            title: String,
+        }
+        assert!(serde_json::from_value::<OlderLinkedItem>(wire).is_ok());
     }
 
     /// The sentence the CLI and the MCP tool both say after a `follows` between two stories, and the one place
