@@ -551,15 +551,17 @@ impl Handlers {
                 errors.push(format!("{at}: {e}"));
             }
             // Only an initiative still to be created: a same-id replay reuses one an earlier apply made and leaves
-            // its owner as stored, so it resumes even after that owner's grant was removed.
+            // its owner as stored, so it resumes even after that owner's grant was removed. A name refused above
+            // names no earlier item and is not looked up (it may hold a NUL, which PostgreSQL refuses).
             if let Some(o) = i.owner.as_deref().filter(|o| !o.trim().is_empty())
                 && let Some(why) = refuse_owner(o)
-                && self
-                    .ports
-                    .keys
-                    .find_by_idempotency(ItemType::Initiative, &plan_key(id, &i.name))
-                    .await?
-                    .is_none()
+                && (refs.planned.get(&i.name) != Some(&ItemType::Initiative)
+                    || self
+                        .ports
+                        .keys
+                        .find_by_idempotency(ItemType::Initiative, &plan_key(id, &i.name))
+                        .await?
+                        .is_none())
             {
                 errors.push(format!("{at}: {why}"));
             }

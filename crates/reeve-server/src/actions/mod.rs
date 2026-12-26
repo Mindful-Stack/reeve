@@ -158,8 +158,8 @@ impl Acting<'_> {
 /// owner nobody can sign in as would hold work no one can pick up. The refusal repeats the owner bounded
 /// (`text::echo`), so however long it is, the words after it are still said. An allowed owner must also be an email
 /// address an admin could allow (`parse_email`): an allowed domain admits any local part, a control character too,
-/// which the database would refuse after earlier writes. Judged after the allowlist, so a refused outsider of any
-/// length still hears the bounded "not an allowed user".
+/// which the database would refuse after earlier writes; its refusal repeats the address bounded too. Judged after
+/// the allowlist, so a refused outsider of any length still hears the bounded "not an allowed user".
 pub(super) fn allowed_owner(
     policy: &AccessPolicy,
     owner: Option<String>,

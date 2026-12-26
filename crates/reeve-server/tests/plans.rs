@@ -1416,3 +1416,52 @@ async fn a_replay_resumes_after_an_initiative_owners_grant_is_removed() {
         "initiative \"new\": ada@partner.org is not an allowed user"
     );
 }
+
+/// A name the plan already refuses is not looked up for a replay: its owner is still judged, and both problems are
+/// reported. Catches: the replay lookup binding a NUL-bearing idempotency key, which PostgreSQL refuses with a 500
+/// in place of the plan's two validation problems.
+#[tokio::test]
+async fn a_refused_name_with_a_refused_owner_reports_both_problems() {
+    let h = harness().await;
+    let (st, b) = post(
+        &h,
+        "/api/v1/plans",
+        json!({
+            "id": "o-badname",
+            "initiatives": [{"name": " bad\u{0000}", "title": "Bad", "horizon": "Now", "owner": "eve@elsewhere.org"}]
+        }),
+    )
+    .await;
+    assert_eq!(st, 400, "{b}");
+    assert_eq!(
+        b["message"],
+        "initiative name \" bad\\0\" must be non-empty with no surrounding spaces; initiative \" bad\\0\": eve@elsewhere.org is not an allowed user"
+    );
+    assert_eq!(rows(&h, "initiatives").await, 0);
+}
+
+/// A malformed owner on an allowed domain is repeated bounded, as every refusal's echo is: at most 200 characters
+/// and how many were left out. Catches: the "not an email address" refusal repeating the whole address.
+#[tokio::test]
+async fn a_malformed_owner_is_repeated_bounded() {
+    let h = harness().await;
+    let owner = format!("a b{}@example.com", "x".repeat(205));
+    assert_eq!(owner.chars().count(), 220);
+    let (st, b) = post(
+        &h,
+        "/api/v1/plans",
+        json!({
+            "id": "o-long",
+            "initiatives": [{"name": "long", "title": "Long", "horizon": "Now", "owner": owner}]
+        }),
+    )
+    .await;
+    assert_eq!(st, 400, "{b}");
+    assert_eq!(
+        b["message"],
+        format!(
+            "initiative \"long\": \"{}[cut: 20 more characters]\" is not an email address",
+            &owner[..200]
+        )
+    );
+}
