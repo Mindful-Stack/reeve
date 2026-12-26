@@ -149,12 +149,25 @@ async fn renew_urgent_mark(
 }
 
 async fn clear_urgent_mark(tx: Tx<'_, '_>, item: ItemType, k: &Key) -> Result<bool, RepoError> {
-    let r = sqlx::query(&format!(
-        "UPDATE {} SET urgent_at = NULL, urgent_by = NULL, urgent_reason = NULL WHERE key = $1 AND urgent_at IS NOT NULL",
+    // The row is locked before deciding, marked or not: an update that matches nothing takes no lock, and a mark
+    // committed after it would then show in the caller's read of the item. FOR NO KEY UPDATE is what the mark's own
+    // update takes, so the two queue; after a wait the row is judged as the other writer left it.
+    let marked: Option<bool> = sqlx::query_scalar(&format!(
+        "SELECT urgent_at IS NOT NULL FROM {} WHERE key = $1 FOR NO KEY UPDATE",
+        table(item)
+    ))
+    .bind(k.to_string())
+    .fetch_optional(&mut **tx)
+    .await?;
+    if marked != Some(true) {
+        return Ok(false);
+    }
+    sqlx::query(&format!(
+        "UPDATE {} SET urgent_at = NULL, urgent_by = NULL, urgent_reason = NULL WHERE key = $1",
         table(item)
     ))
     .bind(k.to_string())
     .execute(&mut **tx)
     .await?;
-    Ok(r.rows_affected() == 1)
+    Ok(true)
 }

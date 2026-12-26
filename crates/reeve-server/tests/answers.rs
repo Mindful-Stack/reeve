@@ -30,6 +30,9 @@ struct Armed {
     action: &'static str,
     table: &'static str,
     also: &'static str,
+    /// For a write that records no entry (a decision check whose result is unchanged): land once this decision's
+    /// stored `checked_at` (as text) is no longer the one given, instead of on an entry.
+    checked: Option<(i64, Option<String>)>,
 }
 
 /// `also` for a write that sets the urgent mark: the other write clears it.
@@ -66,6 +69,26 @@ impl Between {
             action,
             table,
             also,
+            checked: None,
+        });
+    }
+
+    /// Armed for a decision check that records no entry: the other write lands once the check's new `checked_at`
+    /// has committed, and applies `also`.
+    async fn arm_on_checked(&self, h: &Harness, id: i64, also: &'static str) {
+        let before: Option<String> =
+            sqlx::query_scalar("SELECT checked_at::text FROM required_decisions WHERE id = $1")
+                .bind(id)
+                .fetch_one(&h.state.pool)
+                .await
+                .unwrap();
+        self.fired.store(false, Ordering::SeqCst);
+        *self.armed.lock().unwrap() = Some(Armed {
+            after: 0,
+            action: "",
+            table: "required_decisions",
+            also,
+            checked: Some((id, before)),
         });
     }
 
@@ -81,22 +104,32 @@ impl Between {
     /// Run on every connection the server takes from its pool: once the armed write's entry is visible (it has
     /// committed), land the other write on this connection, before whatever the server takes it for.
     async fn land(&self, conn: &mut sqlx::PgConnection) -> Result<(), sqlx::Error> {
-        let Some((after, action, table, also)) = self
+        let Some((after, action, table, also, checked)) = self
             .armed
             .lock()
             .unwrap()
             .as_ref()
-            .map(|a| (a.after, a.action, a.table, a.also))
+            .map(|a| (a.after, a.action, a.table, a.also, a.checked.clone()))
         else {
             return Ok(());
         };
-        let entity: Option<String> = sqlx::query_scalar(
-            "SELECT entity_key FROM activity WHERE id > $1 AND action = $2 ORDER BY id DESC LIMIT 1",
-        )
-        .bind(after)
-        .bind(action)
-        .fetch_optional(&mut *conn)
-        .await?;
+        let entity: Option<String> = if let Some((id, before)) = checked {
+            sqlx::query_scalar(
+                "SELECT id::text FROM required_decisions WHERE id = $1 AND checked_at::text IS DISTINCT FROM $2",
+            )
+            .bind(id)
+            .bind(before)
+            .fetch_optional(&mut *conn)
+            .await?
+        } else {
+            sqlx::query_scalar(
+                "SELECT entity_key FROM activity WHERE id > $1 AND action = $2 ORDER BY id DESC LIMIT 1",
+            )
+            .bind(after)
+            .bind(action)
+            .fetch_optional(&mut *conn)
+            .await?
+        };
         let Some(entity) = entity else {
             return Ok(());
         };
@@ -272,30 +305,104 @@ async fn a_move_answers_the_story_its_move_left() {
     landed_title(&h, &format!("/api/v1/stories/{s}"), 5).await;
 }
 
+/// A move to done of a marked, promised story answers its own mark and promise as the move left the row, and its
+/// urgency from the delivery the move wrote (kb/ADR-0024 R5: a mark on a done story makes nothing urgent). The other
+/// write reopens the story, clears its promise and replaces its mark. Catches a move whose answer reads the mark or
+/// the promise after the commit: it would say `delivery: done` beside `urgent_mark.done: false`, list the story as
+/// its own urgent source, and carry the other write's mark and no promise.
+#[tokio::test]
+async fn a_move_answers_the_mark_and_promise_its_move_left() {
+    let mut h = harness().await;
+    let s = story(&h, "mvu-s", None).await;
+    let on = (chrono::Utc::now().date_naive() + chrono::Days::new(60)).to_string();
+    ok(
+        &h,
+        "POST",
+        &format!("/api/v1/stories/{s}/promise"),
+        Some(json!({"on": on})),
+    )
+    .await;
+    ok(
+        &h,
+        "POST",
+        &format!("/api/v1/stories/{s}/urgent"),
+        Some(json!({"reason": "mine"})),
+    )
+    .await;
+    let between = interleaved(&mut h).await;
+    between
+        .arm_with(
+            &h,
+            "stories",
+            "moved",
+            ", delivery = 'in_progress', resolution = NULL, done_at = NULL, \
+             urgent_at = now(), urgent_by = 'them@example.com', urgent_reason = 'theirs', \
+             promised_on = NULL, promised_by = NULL, promised_at = NULL, promised_to = NULL",
+        )
+        .await;
+    let moved = ok(
+        &h,
+        "POST",
+        &format!("/api/v1/stories/{s}/move"),
+        Some(json!({"version": 1, "to": "done", "resolution": "dropped",
+                    "override_reason": "not needed"})),
+    )
+    .await;
+    between.assert_fired("move");
+    assert_eq!(tv(&moved), (Some("Mine"), Some(2)), "{moved}");
+    assert_eq!(moved["delivery"], "done", "{moved}");
+    assert_eq!(
+        (
+            moved["urgent_mark"]["reason"].as_str(),
+            moved["urgent_mark"]["done"].as_bool()
+        ),
+        (Some("mine"), Some(true)),
+        "the mark as the move left it, on a done story: {moved}"
+    );
+    assert_eq!(
+        moved["urgent_sources"],
+        json!([]),
+        "a mark on a done story makes nothing urgent: {moved}"
+    );
+    assert_eq!(
+        moved.pointer("/promise/on").and_then(Value::as_str),
+        Some(on.as_str()),
+        "the promise as the move left it: {moved}"
+    );
+    landed(&h, &format!("/api/v1/stories/{s}"), 2).await;
+}
+
 /// After a second retitle to "Theirs", the version only tells the writes apart.
 async fn landed_title(h: &Harness, path: &str, version: i64) {
     let now = ok(h, "GET", path, None).await;
     assert_eq!(now["version"].as_i64(), Some(version), "{now}");
 }
 
-/// Ranking a story answers the version its rerank wrote. Catches a rank that answers a read after the commit.
+/// Ranking a story answers the version and the rank its rerank wrote. Catches a rank that answers a read after the
+/// commit (the other write's title and version), and one that answers the story as it was before the rank (rank 0).
 #[tokio::test]
 async fn a_rank_answers_the_story_its_rank_left() {
     let mut h = harness().await;
     let first = story(&h, "rk-1", None).await;
-    let second = story(&h, "rk-2", None).await;
+    let _second = story(&h, "rk-2", None).await;
     let between = interleaved(&mut h).await;
     between.arm(&h, "stories", "reranked").await;
+    // The first story to the end: its rank goes from 0 to 1, so a stale rank (the story before the rank) shows.
     let ranked = ok(
         &h,
         "POST",
-        &format!("/api/v1/stories/{second}/rank"),
-        Some(json!({"version": 1, "before": first})),
+        &format!("/api/v1/stories/{first}/rank"),
+        Some(json!({"version": 1})),
     )
     .await;
     between.assert_fired("rank");
     assert_eq!(tv(&ranked), (Some("Mine"), Some(2)), "{ranked}");
-    landed(&h, &format!("/api/v1/stories/{second}"), 2).await;
+    assert_eq!(
+        ranked["rank"].as_i64(),
+        Some(1),
+        "the rank this rerank wrote: {ranked}"
+    );
+    landed(&h, &format!("/api/v1/stories/{first}"), 2).await;
 }
 
 /// The discovery mark on an epic and on an initiative answers the version the mark wrote. Catches a mark that
@@ -452,8 +559,8 @@ async fn an_urgent_mark_answers_the_item_as_its_write_left_it() {
     }
 }
 
-/// The required-decision writes (edit, link, check, close) answer the decision as their write left it, read
-/// nothing after the commit. Catches a handler that reads the decision again after its commit: its answer would
+/// The required-decision writes (edit, link, check with a changed result and with the same one, close) answer the
+/// decision as their write left it, read nothing after the commit. Catches a handler that reads the decision again after its commit: its answer would
 /// carry "Theirs" and the version after the other write, which `reeve decision edit --json` hands an agent for its
 /// next write.
 #[tokio::test]
@@ -504,6 +611,32 @@ async fn a_decision_write_answers_the_decision_its_write_left() {
     assert_eq!(tv(&checked), (Some("Theirs"), Some(6)), "check: {checked}");
     landed_title(&h, &path, 7).await;
 
+    // The same result again: the unchanged path records no entry and keeps the version, so the other write lands
+    // once this check's `checked_at` has committed, and moves `checked_at` far into the past.
+    between
+        .arm_on_checked(&h, id, ", checked_at = '2001-01-01T00:00:00Z'")
+        .await;
+    let asked = chrono::Utc::now();
+    let again = ok(
+        &h,
+        "POST",
+        &format!("{path}/check"),
+        Some(json!({"record_id": "ADR-0001", "version": 7, "check": {"kind": "proposed_pr_open"}})),
+    )
+    .await;
+    assert_eq!(
+        again["version"].as_i64(),
+        Some(7),
+        "the version this unchanged check kept: {again}"
+    );
+    let at: chrono::DateTime<chrono::Utc> =
+        serde_json::from_value(again["checked_at"].clone()).expect("a checked_at");
+    assert!(
+        at >= asked - chrono::Duration::seconds(5),
+        "this check's own checked_at, not the other write's: {again}"
+    );
+    landed_title(&h, &path, 8).await;
+
     between.arm(&h, "required_decisions", "closed").await;
     let closed = ok(
         &h,
@@ -512,8 +645,8 @@ async fn a_decision_write_answers_the_decision_its_write_left() {
         Some(json!({"kind": "withdrawn", "reason": "not needed"})),
     )
     .await;
-    assert_eq!(tv(&closed), (Some("Theirs"), Some(8)), "close: {closed}");
-    landed_title(&h, &path, 9).await;
+    assert_eq!(tv(&closed), (Some("Theirs"), Some(9)), "close: {closed}");
+    landed_title(&h, &path, 10).await;
 }
 
 /// A fresh create answers the item its insert wrote, at every level and over the chat tool. Catches a create that

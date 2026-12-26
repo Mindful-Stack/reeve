@@ -1,4 +1,16 @@
 use super::*;
+use crate::domain::promise::Promise;
+
+/// What a move's update left on the story's row beside the aggregate, from the update itself (`RETURNING`), so under
+/// the row lock the update holds: the `done_at` it stamped, the story's own urgent mark and its own promise. A move
+/// reads them for its answer only, after it was decided: delivery validation never depends on urgency or promises
+/// (kb/ADR-0024 R7, kb/ADR-0025 R7).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DeliveryWritten {
+    pub done_at: Option<DateTime<Utc>>,
+    pub mark: Option<UrgentMark>,
+    pub promise: Option<Promise>,
+}
 
 /// The story rows, their ranks and their blocking edges. Mutations take the caller's transaction.
 #[async_trait]
@@ -57,14 +69,14 @@ pub trait StoryRepo: Send + Sync {
     /// this method. The version is a
     /// separate argument, not `story.version()`: it is the version the caller observed and checked, and the UPDATE
     /// matches the row only at that version, so a write that raced the caller is a conflict rather than overwritten.
-    /// Answers the `done_at` the update left (`RETURNING`).
+    /// Answers what the update left on the row beside the story (`RETURNING`, `DeliveryWritten`).
     async fn set_delivery(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         story: &Story,
         expected_version: i64,
         now: DateTime<Utc>,
-    ) -> Result<Option<DateTime<Utc>>, RepoError>;
+    ) -> Result<DeliveryWritten, RepoError>;
     /// The todo column in rank order (rank, then shorter key, then key), every row locked FOR UPDATE in byte key order so
     /// two concurrent re-ranks queue instead of deadlocking.
     async fn todo_column_for_update(

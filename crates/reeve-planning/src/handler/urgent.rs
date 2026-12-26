@@ -178,7 +178,8 @@ impl Handlers {
     }
 
     /// Clears one item's mark; no entry when it carried none. NotFound when no item of that type has the key.
-    /// Answers the item as it was when cleared, read on the write's transaction (`WrittenItem`).
+    /// Answers the item as it was when cleared, read on the write's transaction under the row lock the clear took,
+    /// whether or not there was a mark (`WrittenItem`).
     pub async fn clear_urgent(
         &self,
         c: &Ctx,
@@ -196,7 +197,8 @@ impl Handlers {
     }
 
     /// Clears one item's mark inside the caller's transaction and answers the item as it then is (read before the
-    /// entry, which is recorded last); no entry when it carried none.
+    /// entry, which is recorded last); no entry when it carried none. The clear locks the row even when there is no
+    /// mark to clear, so the answer is read under that lock and no concurrent mark or edit shows in it.
     async fn clear_in(
         &self,
         tx: &mut Transaction<'_, Postgres>,

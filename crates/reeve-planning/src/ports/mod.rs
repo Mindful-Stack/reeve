@@ -133,7 +133,7 @@ pub use self::{
     pull_requests::PullRequestRepo,
     reads::PlanningReads,
     sprints::SprintRepo,
-    stories::StoryRepo,
+    stories::{DeliveryWritten, StoryRepo},
     urgency::UrgencyRepo,
     web_links::{StoredWebLink, WebLinkRepo},
 };

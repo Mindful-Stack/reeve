@@ -9879,6 +9879,144 @@ async fn mk_gated(pool: sqlx::PgPool) -> (Handlers, Arc<GateSink>) {
     (h, gate)
 }
 
+/// The real urgency port, except that once armed, the next `clear_urgent_mark` pauses after it returns (inside the
+/// clear's transaction, before the clear reads the item for its answer) until the test releases it.
+struct GateUrgency {
+    inner: Arc<dyn UrgencyRepo>,
+    gate: GateSink,
+}
+#[async_trait]
+impl UrgencyRepo for GateUrgency {
+    async fn urgent_marks_in(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ) -> Result<Vec<MarkFact>, RepoError> {
+        self.inner.urgent_marks_in(tx).await
+    }
+    async fn urgent_mark_of_in(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        item: ItemType,
+        key: &Key,
+    ) -> Result<Option<UrgentMark>, RepoError> {
+        self.inner.urgent_mark_of_in(tx, item, key).await
+    }
+    async fn set_urgent_mark(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        item: ItemType,
+        key: &Key,
+        mark: &UrgentMark,
+    ) -> Result<bool, RepoError> {
+        self.inner.set_urgent_mark(tx, item, key, mark).await
+    }
+    async fn renew_urgent_mark(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        item: ItemType,
+        key: &Key,
+        at: chrono::DateTime<Utc>,
+        by: &str,
+    ) -> Result<Option<Option<String>>, RepoError> {
+        self.inner.renew_urgent_mark(tx, item, key, at, by).await
+    }
+    async fn clear_urgent_mark(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        item: ItemType,
+        key: &Key,
+    ) -> Result<bool, RepoError> {
+        let cleared = self.inner.clear_urgent_mark(tx, item, key).await?;
+        if self
+            .gate
+            .armed
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            self.gate.entered.notify_one();
+            self.gate.release.notified().await;
+        }
+        Ok(cleared)
+    }
+}
+
+/// GRA-969: clearing an item that carries no mark answers the item as the clear left it, even when another caller
+/// marks it meanwhile. The clear pauses after its update, inside its transaction; a mark is started then. The clear
+/// must hold the row by then, so the mark waits for it; a clear that took no lock lets the mark commit first and
+/// answers that caller's mark as its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_clear_of_an_unmarked_item_answers_no_mark_whatever_a_concurrent_mark_does() {
+    let (_c, pool) = common::pg().await;
+    let base = mk_db(pool.clone()).await;
+    let gate = Arc::new(GateUrgency {
+        inner: base.ports.urgency.clone(),
+        gate: GateSink::default(),
+    });
+    let h = Handlers {
+        ports: PlanningPorts {
+            urgency: gate.clone(),
+            ..base.ports.clone()
+        },
+        ..base
+    };
+    let c = promise_ctx();
+    let s = plain_story(&h, &c, "s", "S", None).await;
+    gate.gate.arm();
+    let (hh, cc, kk) = (h.clone(), c.clone(), s.clone());
+    let clear = tokio::spawn(async move { hh.clear_urgent(&cc, ItemType::Story, &kk).await });
+    gate.gate.paused().await;
+    let (hh, cc, kk) = (h.clone(), c.clone(), s.clone());
+    let mark = tokio::spawn(async move {
+        hh.mark_urgent(&cc, ItemType::Story, &kk, Some("theirs".into()))
+            .await
+    });
+    // The mark either waits on the clear's row or, when the clear holds none, commits.
+    tokio::time::timeout(PAUSE, async {
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if waiting == 1 || mark.is_finished() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the mark neither waited nor finished");
+    gate.gate.open();
+    let cleared = tokio::time::timeout(PAUSE, clear)
+        .await
+        .expect("the clear never finished")
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(PAUSE, mark)
+        .await
+        .expect("the mark never finished")
+        .unwrap()
+        .unwrap();
+    let dto = h
+        .story_dto_written(&cleared.story().unwrap(), c.now)
+        .await
+        .unwrap();
+    assert_eq!(
+        dto.urgent_mark, None,
+        "the clear answers no mark, not the one another caller set: {dto:?}"
+    );
+    assert!(dto.urgent_sources.is_empty(), "{dto:?}");
+    // The mark came after the clear, so it is what the row now holds.
+    assert_eq!(
+        h.story_dto(&s, c.now)
+            .await
+            .unwrap()
+            .urgent_mark
+            .map(|m| m.reason),
+        Some(Some("theirs".into()))
+    );
+}
+
 /// Two real promise writes on one row (a set then a set, a set then a clear, on a story and an epic): the first pauses
 /// in its entry while it holds the row, the second is started and seen blocked on that row, then the first is released.
 /// Both commit, each logs the promise the other left as its `previous`, and the stored promise is what the last entry

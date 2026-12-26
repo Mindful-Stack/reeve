@@ -37,7 +37,9 @@ pub trait UrgencyRepo: Send + Sync {
         at: DateTime<Utc>,
         by: &str,
     ) -> Result<Option<Option<String>>, RepoError>;
-    /// Clears the mark; Ok(false) when the item carried none (or does not exist). Touches no other column.
+    /// Clears the mark; Ok(false) when the item carried none (or does not exist). Touches no other column. Locks the
+    /// row first whether or not it carries a mark, so the caller's later reads of it on `tx` see no other writer's
+    /// change until it commits.
     async fn clear_urgent_mark(
         &self,
         tx: &mut Transaction<'_, Postgres>,

@@ -20,8 +20,8 @@ impl Handlers {
             .map(|w| w.item)
     }
 
-    /// `move_story`, answering beside the story the `done_at` its update stamped (`Written`), which a story's
-    /// promise is judged by.
+    /// `move_story`, answering beside the story what its update left on the row (`Written`): the `done_at` it
+    /// stamped, which a story's promise is judged by, and the story's own urgent mark and promise.
     pub async fn move_story_reporting(
         &self,
         c: &Ctx,
@@ -98,19 +98,22 @@ impl Handlers {
                 }));
             }
         };
-        let done_at = self
+        let left = self
             .ports
             .stories
             .set_delivery(&mut tx, &story, version, c.now)
             .await?;
         // The story as this move left it, read on its own transaction before the entries, which are recorded last:
-        // never a read after the commit, which another writer can land before. `done_at` is the one the update
-        // stamped; the move reads nothing else of the row (no mark, no promise).
+        // never a read after the commit, which another writer can land before. `done_at`, the story's own mark and
+        // its own promise are what the update returned under its row lock, after the move was decided, so they
+        // reach the answer only (kb/ADR-0024 R7, kb/ADR-0025 R7); the answer's urgency is worked out from that mark
+        // and the delivery this move wrote.
         let written = Written {
             item: self.written_story_in(&mut tx, key).await?,
             row: RowFacts {
-                done_at: Some(done_at),
-                ..RowFacts::default()
+                done_at: Some(left.done_at),
+                mark: Some(left.mark),
+                promise: Some(left.promise),
             },
         };
         // "from" is the state before the move (from Moved), never the story's state after it.
