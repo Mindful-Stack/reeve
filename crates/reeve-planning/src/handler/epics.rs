@@ -1,5 +1,6 @@
 use super::dto::{epic_promise_field, urgent_fields};
 use super::import::{Claim, with_ref};
+use super::urgent::OwnMark;
 use super::*;
 use crate::domain::promise::{Clock, Promise};
 use crate::domain::{items::*, urgency::Urgency};
@@ -363,7 +364,8 @@ impl Handlers {
             .await?;
         let out = async {
             let e = self.ports.epics.get_epic_in(&mut tx, key).await?;
-            self.whole_epic_dto_in(&mut tx, &e, now).await
+            self.whole_epic_dto_in(&mut tx, &e, &RowFacts::default(), now)
+                .await
         }
         .await;
         end_read(tx, out).await
@@ -383,26 +385,59 @@ impl Handlers {
             .pool
             .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .await?;
-        let out = self.whole_epic_dto_in(&mut tx, written, now).await;
+        let out = self
+            .whole_epic_dto_in(&mut tx, written, &RowFacts::default(), now)
+            .await;
+        end_read(tx, out).await
+    }
+
+    /// `epic_dto_as_written` for a write that also read the epic's row on its own transaction (`Written`): its urgent
+    /// mark and its promise are the answer's, in place of the read after the commit.
+    pub async fn epic_dto_written(
+        &self,
+        written: &Written<Epic>,
+        now: DateTime<Utc>,
+    ) -> Result<EpicDto, HandlerError> {
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .await?;
+        let out = self
+            .whole_epic_dto_in(&mut tx, &written.item, &written.row, now)
+            .await;
         end_read(tx, out).await
     }
 
     /// One epic as a read of one item answers it: `epic_dto_of` for `e`, with its item links and web links, all
-    /// on the caller's snapshot. `e` is the row the caller read there or the epic an edit wrote.
+    /// on the caller's snapshot. `e` is the row the caller read there or the epic a write wrote; what `row` holds is
+    /// used in place of what is read here.
     async fn whole_epic_dto_in(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         e: &Epic,
+        row: &RowFacts,
         now: DateTime<Utc>,
     ) -> Result<EpicDto, HandlerError> {
-        let urg = self.urgency_in(tx, now).await?;
+        let own = row.mark.clone().map(|mark| OwnMark {
+            item: ItemType::Epic,
+            key: e.key(),
+            parent: e.initiative().cloned(),
+            done: false,
+            mark,
+        });
+        let urg = self.urgency_with_in(tx, now, own).await?;
         let clock = self.promise_clock_in(tx, now).await?;
-        let mut promises = self
-            .ports
-            .reads
-            .promise_facts_in(tx, &[], std::slice::from_ref(e.key()))
-            .await?;
-        let mut dto = epic_dto_of(e, &urg, promises.epics.remove(e.key()).as_ref(), &clock);
+        let promise = match &row.promise {
+            Some(written) => written.clone(),
+            None => self
+                .ports
+                .reads
+                .promise_facts_in(tx, &[], std::slice::from_ref(e.key()))
+                .await?
+                .epics
+                .remove(e.key()),
+        };
+        let mut dto = epic_dto_of(e, &urg, promise.as_ref(), &clock);
         dto.links = Some(self.item_link_dtos_in(tx, e.key()).await?);
         dto.web_links = Some(self.web_link_dtos_in(tx, e.key()).await?);
         Ok(dto)

@@ -1,7 +1,7 @@
 //! Urgent marks (kb/ADR-0024): marking, renewing, clearing, the war room, and the urgency every DTO assembler reads.
 use super::*;
 use crate::domain::items::{Epic, Initiative, Story};
-use crate::domain::urgency::{Lineage, MarkState, Urgency, UrgentMark, urgency};
+use crate::domain::urgency::{Lineage, MarkFact, MarkState, Urgency, UrgentMark, urgency};
 use std::collections::HashMap;
 
 const MAX_REASON: usize = 200;
@@ -36,6 +36,16 @@ fn clean_reason(r: Option<String>) -> Result<Option<String>, HandlerError> {
     Ok(r)
 }
 
+/// One item's own urgent mark as a write left it, for `urgency_with_in`: `parent` and `done` are what the stored fact
+/// would say (a story's epic and whether it is done, an epic's initiative).
+pub(crate) struct OwnMark<'a> {
+    pub(crate) item: ItemType,
+    pub(crate) key: &'a Key,
+    pub(crate) parent: Option<Key>,
+    pub(crate) done: bool,
+    pub(crate) mark: Option<UrgentMark>,
+}
+
 impl Handlers {
     /// The urgency of every item, from the caller's snapshot: three statements when a mark on an unfinished item
     /// reaches an epic or initiative, one otherwise. Every DTO assembler reads it once per snapshot, on the transaction
@@ -45,7 +55,30 @@ impl Handlers {
         tx: &mut Transaction<'_, Postgres>,
         now: DateTime<Utc>,
     ) -> Result<Urgency, HandlerError> {
-        let marks = self.ports.urgency.urgent_marks_in(tx).await?;
+        self.urgency_with_in(tx, now, None).await
+    }
+
+    /// `urgency_in`, with one item's own mark taken from `own` (the mark as a write left it, `Written`'s) in place of
+    /// the one read here, so the urgency it spreads is computed from it too.
+    pub(crate) async fn urgency_with_in(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        now: DateTime<Utc>,
+        own: Option<OwnMark<'_>>,
+    ) -> Result<Urgency, HandlerError> {
+        let mut marks = self.ports.urgency.urgent_marks_in(tx).await?;
+        if let Some(o) = own {
+            marks.retain(|m| !(m.item == o.item && &m.key == o.key));
+            if let Some(mark) = o.mark {
+                marks.push(MarkFact {
+                    item: o.item,
+                    key: o.key.clone(),
+                    mark,
+                    parent: o.parent,
+                    done: o.done,
+                });
+            }
+        }
         let mut epics = Vec::new();
         let mut initiatives = Vec::new();
         for m in &marks {
@@ -86,8 +119,7 @@ impl Handlers {
         interactive(c)?;
         let reason = clean_reason(reason)?;
         let mut tx = self.pool.begin().await?;
-        self.mark_in(&mut tx, c, item, key, reason).await?;
-        let written = self.written_in(&mut tx, item, key).await?;
+        let written = self.mark_in(&mut tx, c, item, key, reason).await?;
         tx.commit().await?;
         Ok(written)
     }
@@ -99,7 +131,7 @@ impl Handlers {
         item: ItemType,
         key: &Key,
         reason: Option<String>,
-    ) -> Result<(), HandlerError> {
+    ) -> Result<WrittenItem, HandlerError> {
         let mark = UrgentMark {
             at: c.now,
             by: c.actor.clone(),
@@ -113,8 +145,11 @@ impl Handlers {
         {
             return Err(HandlerError::NotFound);
         }
+        // The item as marked, read before the entry, which is recorded last.
+        let written = self.written_in(tx, item, key).await?;
         self.record_marked(tx, c, item, key, "urgent_marked", &reason)
-            .await
+            .await?;
+        Ok(written)
     }
 
     async fn record_marked(
@@ -155,26 +190,26 @@ impl Handlers {
             return Err(HandlerError::NotFound);
         }
         let mut tx = self.pool.begin().await?;
-        self.clear_in(&mut tx, c, item, key).await?;
-        let written = self.written_in(&mut tx, item, key).await?;
+        let written = self.clear_in(&mut tx, c, item, key).await?;
         tx.commit().await?;
         Ok(written)
     }
 
-    /// Clears one item's mark inside the caller's transaction and answers whether it cleared one; no entry when it
-    /// carried none.
+    /// Clears one item's mark inside the caller's transaction and answers the item as it then is (read before the
+    /// entry, which is recorded last); no entry when it carried none.
     async fn clear_in(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         c: &Ctx,
         item: ItemType,
         key: &Key,
-    ) -> Result<bool, HandlerError> {
-        if !self.ports.urgency.clear_urgent_mark(tx, item, key).await? {
-            return Ok(false);
+    ) -> Result<WrittenItem, HandlerError> {
+        let cleared = self.ports.urgency.clear_urgent_mark(tx, item, key).await?;
+        let written = self.written_in(tx, item, key).await?;
+        if cleared {
+            self.record_cleared(tx, c, item, key, None).await?;
         }
-        self.record_cleared(tx, c, item, key, None).await?;
-        Ok(true)
+        Ok(written)
     }
 
     /// Records `urgent_cleared` for a mark already cleared. `from` names the action that cleared it (`urgent_mark`

@@ -57,13 +57,14 @@ pub trait StoryRepo: Send + Sync {
     /// this method. The version is a
     /// separate argument, not `story.version()`: it is the version the caller observed and checked, and the UPDATE
     /// matches the row only at that version, so a write that raced the caller is a conflict rather than overwritten.
+    /// Answers the `done_at` the update left (`RETURNING`).
     async fn set_delivery(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         story: &Story,
         expected_version: i64,
         now: DateTime<Utc>,
-    ) -> Result<(), RepoError>;
+    ) -> Result<Option<DateTime<Utc>>, RepoError>;
     /// The todo column in rank order (rank, then shorter key, then key), every row locked FOR UPDATE in byte key order so
     /// two concurrent re-ranks queue instead of deadlocking.
     async fn todo_column_for_update(

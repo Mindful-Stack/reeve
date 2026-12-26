@@ -8291,7 +8291,7 @@ async fn promises_are_set_changed_and_cleared_by_people_only() {
             ),
             format!("{k} is done: a done story cannot be promised")
         );
-        assert!(!h.clear_promise(&c, ItemType::Story, k).await.unwrap());
+        assert!(!h.clear_promise(&c, ItemType::Story, k).await.unwrap().0);
         assert_eq!(stored(&pool, ItemType::Story, k).await, None);
         assert!(promise_entries(&pool, k).await.is_empty());
     }
@@ -8304,7 +8304,7 @@ async fn promises_are_set_changed_and_cleared_by_people_only() {
         &Promise::from_persisted(nov(20), "pm@x".into(), c.now, None),
     )
     .await;
-    assert!(h.clear_promise(&c, ItemType::Story, &done).await.unwrap());
+    assert!(h.clear_promise(&c, ItemType::Story, &done).await.unwrap().0);
     assert_eq!(stored(&pool, ItemType::Story, &done).await, None);
     assert_eq!(
         promise_entries(&pool, &done).await,
@@ -8552,12 +8552,12 @@ async fn promises_are_set_changed_and_cleared_by_people_only() {
         ));
         assert!(stored(&pool, item, &k).await.is_some(), "{name}");
         assert!(
-            h.clear_promise(&c, item, &k).await.unwrap(),
+            h.clear_promise(&c, item, &k).await.unwrap().0,
             "{name}: cleared"
         );
         assert_eq!(stored(&pool, item, &k).await, None);
         assert!(
-            !h.clear_promise(&c, item, &k).await.unwrap(),
+            !h.clear_promise(&c, item, &k).await.unwrap().0,
             "{name}: nothing left to clear"
         );
 

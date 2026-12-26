@@ -1,5 +1,6 @@
 use super::dto::urgent_fields;
 use super::import::{Claim, with_ref};
+use super::urgent::OwnMark;
 use super::*;
 use crate::domain::{items::*, progress::progress, urgency::Urgency};
 use reeve_protocol::{InitiativeDto, ItemType, Key};
@@ -373,7 +374,8 @@ impl Handlers {
                 .initiatives
                 .get_initiative_in(&mut tx, key)
                 .await?;
-            self.whole_initiative_dto_in(&mut tx, &i, now).await
+            self.whole_initiative_dto_in(&mut tx, &i, &RowFacts::default(), now)
+                .await
         }
         .await;
         end_read(tx, out).await
@@ -392,7 +394,26 @@ impl Handlers {
             .pool
             .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .await?;
-        let out = self.whole_initiative_dto_in(&mut tx, written, now).await;
+        let out = self
+            .whole_initiative_dto_in(&mut tx, written, &RowFacts::default(), now)
+            .await;
+        end_read(tx, out).await
+    }
+
+    /// `initiative_dto_as_written` for a write that also read the initiative's row on its own transaction
+    /// (`Written`): its urgent mark is the answer's, in place of the read after the commit.
+    pub async fn initiative_dto_written(
+        &self,
+        written: &Written<Initiative>,
+        now: DateTime<Utc>,
+    ) -> Result<InitiativeDto, HandlerError> {
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .await?;
+        let out = self
+            .whole_initiative_dto_in(&mut tx, &written.item, &written.row, now)
+            .await;
         end_read(tx, out).await
     }
 
@@ -402,9 +423,17 @@ impl Handlers {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         i: &Initiative,
+        row: &RowFacts,
         now: DateTime<Utc>,
     ) -> Result<InitiativeDto, HandlerError> {
-        let urg = self.urgency_in(tx, now).await?;
+        let own = row.mark.clone().map(|mark| OwnMark {
+            item: ItemType::Initiative,
+            key: i.key(),
+            parent: None,
+            done: false,
+            mark,
+        });
+        let urg = self.urgency_with_in(tx, now, own).await?;
         let mut dto = self.initiative_dto_of_in(tx, i, &urg).await?;
         dto.links = Some(self.item_link_dtos_in(tx, i.key()).await?);
         dto.web_links = Some(self.web_link_dtos_in(tx, i.key()).await?);
@@ -586,8 +615,8 @@ impl Handlers {
         if complete == already {
             // The first mark stands; reopening an unmarked item is a no-op.
             return Ok(match cur {
-                Cur::I(i) => WrittenItem::Initiative(i),
-                Cur::E(e) => WrittenItem::Epic(e),
+                Cur::I(i) => WrittenItem::Initiative(Written::bare(i)),
+                Cur::E(e) => WrittenItem::Epic(Written::bare(e)),
             });
         }
         let mark = if complete {
@@ -633,6 +662,9 @@ impl Handlers {
                     .await?;
             }
         }
+        // The item as this mark left it, read on its own transaction (the mark's time as stored) before the entry,
+        // which is recorded last.
+        let written = self.written_in(&mut tx, item, key).await?;
         self.activity
             .record(
                 &mut tx,
@@ -649,8 +681,6 @@ impl Handlers {
                 ),
             )
             .await?;
-        // The item as this mark left it, read on its own transaction (the mark's time as stored), not after the commit.
-        let written = self.written_in(&mut tx, item, key).await?;
         tx.commit().await?;
         Ok(written)
     }

@@ -134,12 +134,12 @@ impl StoryRepo for PgPlanningRepo {
         story: &Story,
         expected: i64,
         now: DateTime<Utc>,
-    ) -> Result<(), RepoError> {
+    ) -> Result<Option<DateTime<Utc>>, RepoError> {
         let k = story.key();
-        let res = sqlx::query("UPDATE stories SET delivery=$2, resolution=$3, owner=COALESCE(owner, $4), version=version+1, updated_at=$5, done_at = CASE WHEN $2 <> 'done' THEN NULL WHEN delivery = 'done' THEN done_at ELSE $5 END, started_at = CASE WHEN $2 IN ('in_progress', 'in_review', 'testing') AND delivery IN ('todo', 'done') THEN $5 ELSE started_at END WHERE key=$1 AND version=$6")
-            .bind(k.to_string()).bind(delivery_str(story.delivery())).bind(story.resolution().map(resolution_str)).bind(story.owner()).bind(now).bind(expected).execute(&mut **tx).await?;
-        if res.rows_affected() == 1 {
-            return Ok(());
+        let row: Option<Option<DateTime<Utc>>> = sqlx::query_scalar("UPDATE stories SET delivery=$2, resolution=$3, owner=COALESCE(owner, $4), version=version+1, updated_at=$5, done_at = CASE WHEN $2 <> 'done' THEN NULL WHEN delivery = 'done' THEN done_at ELSE $5 END, started_at = CASE WHEN $2 IN ('in_progress', 'in_review', 'testing') AND delivery IN ('todo', 'done') THEN $5 ELSE started_at END WHERE key=$1 AND version=$6 RETURNING done_at")
+            .bind(k.to_string()).bind(delivery_str(story.delivery())).bind(story.resolution().map(resolution_str)).bind(story.owner()).bind(now).bind(expected).fetch_optional(&mut **tx).await?;
+        if let Some(done_at) = row {
+            return Ok(done_at);
         }
         let current: Option<i64> = sqlx::query_scalar("SELECT version FROM stories WHERE key = $1")
             .bind(k.to_string())

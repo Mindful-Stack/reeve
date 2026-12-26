@@ -150,11 +150,8 @@ async fn set_promise(
         .handlers
         .set_promise(&ctx, ItemType::Story, &key, b)
         .await?
-        .story();
-    Ok(ok(s
-        .handlers
-        .story_dto_as_written(&written, ctx.now)
-        .await?))
+        .story()?;
+    Ok(ok(s.handlers.story_dto_written(&written, ctx.now).await?))
 }
 /// Clears the promise (R2); clearing none changes nothing. Interactive only. `cleared` says whether this request
 /// cleared the story's own promise; the story is read after the write.
@@ -168,13 +165,13 @@ async fn clear_promise(
     let ctx = c.ctx();
     let (cleared, written) = s
         .handlers
-        .clear_promise_reporting(&ctx, ItemType::Story, &key)
+        .clear_promise(&ctx, ItemType::Story, &key)
         .await?;
     Ok(ok(StoryPromiseCleared {
         cleared,
         story: s
             .handlers
-            .story_dto_as_written(&written.story(), ctx.now)
+            .story_dto_written(&written.story()?, ctx.now)
             .await?,
     }))
 }
@@ -191,11 +188,8 @@ async fn mark_urgent(
         .handlers
         .mark_urgent(&ctx, ItemType::Story, &key, b.reason)
         .await?
-        .story();
-    Ok(ok(s
-        .handlers
-        .story_dto_as_written(&written, ctx.now)
-        .await?))
+        .story()?;
+    Ok(ok(s.handlers.story_dto_written(&written, ctx.now).await?))
 }
 #[utoipa::path(delete, path = "/stories/{key}/urgent", params(("key" = String, Path)), responses((status = 200, body = Response<StoryDto>)))]
 async fn clear_urgent(
@@ -209,11 +203,8 @@ async fn clear_urgent(
         .handlers
         .clear_urgent(&ctx, ItemType::Story, &key)
         .await?
-        .story();
-    Ok(ok(s
-        .handlers
-        .story_dto_as_written(&written, ctx.now)
-        .await?))
+        .story()?;
+    Ok(ok(s.handlers.story_dto_written(&written, ctx.now).await?))
 }
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]

@@ -277,7 +277,7 @@ pub(crate) async fn move_story(
     let key = state.handlers.resolve_ref(key, ItemType::Story).await?;
     let story = state
         .handlers
-        .move_story(
+        .move_story_reporting(
             &who.ctx,
             &key,
             b.version,
@@ -286,10 +286,11 @@ pub(crate) async fn move_story(
             b.override_reason,
         )
         .await?;
-    // What the story carries is as this move left it (the handler's answer); the rest is read after the commit.
+    // What the story carries, and the `done_at` its move stamped, are as this move left it (the handler's answer);
+    // the rest is read after the commit.
     Ok(state
         .handlers
-        .story_dto_as_written(&story, who.ctx.now)
+        .story_dto_written(&story, who.ctx.now)
         .await?)
 }
 

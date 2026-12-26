@@ -58,10 +58,10 @@ async fn discovery(
         .handlers
         .mark_discovery(&c.ctx(), ItemType::Initiative, &key, b.version, b.complete)
         .await?
-        .initiative();
+        .initiative()?;
     Ok(ok(s
         .handlers
-        .initiative_dto_as_written(&written, c.ctx().now)
+        .initiative_dto_written(&written, c.ctx().now)
         .await?))
 }
 
@@ -89,10 +89,10 @@ async fn mark_urgent(
         .handlers
         .mark_urgent(&ctx, ItemType::Initiative, &key, b.reason)
         .await?
-        .initiative();
+        .initiative()?;
     Ok(ok(s
         .handlers
-        .initiative_dto_as_written(&written, ctx.now)
+        .initiative_dto_written(&written, ctx.now)
         .await?))
 }
 #[utoipa::path(delete, path = "/initiatives/{key}/urgent", params(("key" = String, Path)), responses((status = 200, body = Response<InitiativeDto>)))]
@@ -107,10 +107,10 @@ async fn clear_urgent(
         .handlers
         .clear_urgent(&ctx, ItemType::Initiative, &key)
         .await?
-        .initiative();
+        .initiative()?;
     Ok(ok(s
         .handlers
-        .initiative_dto_as_written(&written, ctx.now)
+        .initiative_dto_written(&written, ctx.now)
         .await?))
 }
 pub fn router() -> OpenApiRouter<AppState> {

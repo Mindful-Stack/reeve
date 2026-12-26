@@ -15,6 +15,22 @@ impl Handlers {
         resolution: Option<Resolution>,
         override_reason: Option<String>,
     ) -> Result<Story, HandlerError> {
+        self.move_story_reporting(c, key, version, to, resolution, override_reason)
+            .await
+            .map(|w| w.item)
+    }
+
+    /// `move_story`, answering beside the story the `done_at` its update stamped (`Written`), which a story's
+    /// promise is judged by.
+    pub async fn move_story_reporting(
+        &self,
+        c: &Ctx,
+        key: &Key,
+        version: i64,
+        to: DeliveryState,
+        resolution: Option<Resolution>,
+        override_reason: Option<String>,
+    ) -> Result<Written<Story>, HandlerError> {
         // One snapshot for every readiness fact (discovery marks, decisions, blockers) rather than READ COMMITTED's per-statement
         // snapshots: https://www.postgresql.org/docs/16/transaction-iso.html. The FOR UPDATE below fails with a serialization failure
         // (SQLSTATE 40001) if the story row changed after the snapshot; that is a version conflict.
@@ -59,7 +75,7 @@ impl Handlers {
         let (from, override_reason) = match outcome {
             Ok(Moved::Unchanged) => {
                 tx.rollback().await?;
-                return Ok(story);
+                return Ok(Written::bare(story));
             }
             Ok(Moved::Moved {
                 from,
@@ -82,10 +98,21 @@ impl Handlers {
                 }));
             }
         };
-        self.ports
+        let done_at = self
+            .ports
             .stories
             .set_delivery(&mut tx, &story, version, c.now)
             .await?;
+        // The story as this move left it, read on its own transaction before the entries, which are recorded last:
+        // never a read after the commit, which another writer can land before. `done_at` is the one the update
+        // stamped; the move reads nothing else of the row (no mark, no promise).
+        let written = Written {
+            item: self.written_story_in(&mut tx, key).await?,
+            row: RowFacts {
+                done_at: Some(done_at),
+                ..RowFacts::default()
+            },
+        };
         // "from" is the state before the move (from Moved), never the story's state after it.
         if let Some(reason) = &override_reason {
             self.activity
@@ -113,9 +140,6 @@ impl Handlers {
                 ),
             )
             .await?;
-        // The story as this move left it, read on its own transaction: never a read after the commit, which another
-        // writer can land before.
-        let written = self.written_story_in(&mut tx, key).await?;
         tx.commit().await?;
         Ok(written)
     }

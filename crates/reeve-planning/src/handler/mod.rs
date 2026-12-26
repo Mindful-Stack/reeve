@@ -20,6 +20,8 @@ mod stories;
 mod urgent;
 mod web_links;
 use crate::domain::items::{Epic, Initiative, Story};
+use crate::domain::promise::Promise;
+use crate::domain::urgency::UrgentMark;
 use crate::ports::*;
 use attachments::attachment_ids;
 pub use attachments::{MAX_CLAIM, MAX_UNCLAIMED_BYTES};
@@ -101,6 +103,9 @@ pub enum HandlerError {
     Forbidden,
     #[error(transparent)]
     Db(#[from] sqlx::Error),
+    /// A fault in the server itself, never the caller's: answered as an internal error.
+    #[error("internal: {0}")]
+    Internal(String),
 }
 impl From<RepoError> for HandlerError {
     fn from(e: RepoError) -> Self {
@@ -141,60 +146,145 @@ impl From<crate::domain::decision::DecisionError> for HandlerError {
     }
 }
 
-/// An item as a write left it: read on the write's own transaction before it commits, so it is this write's row
-/// whatever commits afterwards. The writes that serve more than one level (the urgent mark, the promise, the
-/// discovery mark) answer it, and their routes build the answer from it (`story_dto_as_written` and its epic and
-/// initiative forms). It is always of the level the write was given.
+/// What a write read of its item's row on its own transaction besides the aggregate: the fields on the row that no
+/// aggregate carries. `None` in a field: not read there, so the answer reads it after the commit with the joined
+/// data; `Some` holds the value as the write left it, which the answer uses for this item in place of the later read.
+#[derive(Debug, Clone, Default)]
+pub struct RowFacts {
+    /// The item's own urgent mark.
+    pub(crate) mark: Option<Option<UrgentMark>>,
+    /// The item's own promise (a story's or an epic's; an initiative has none).
+    pub(crate) promise: Option<Option<Promise>>,
+    /// A story's `done_at`, which a move stamps and a story's promise is judged by.
+    pub(crate) done_at: Option<Option<DateTime<Utc>>>,
+}
+
+/// An item as a write left it: the aggregate, and what the write read of its row besides (`RowFacts`), all on the
+/// write's own transaction before it commits, so it is this write's whatever commits afterwards. The answer is
+/// built from it by `story_dto_written`, `epic_dto_written` or `initiative_dto_written`.
+#[derive(Debug, Clone)]
+pub struct Written<T> {
+    pub item: T,
+    pub(crate) row: RowFacts,
+}
+
+impl<T> Written<T> {
+    /// An item whose write read nothing of its row besides the aggregate (an edit, a create, a rank): what no
+    /// aggregate carries is read after the commit.
+    pub fn bare(item: T) -> Self {
+        Self {
+            item,
+            row: RowFacts::default(),
+        }
+    }
+}
+
+/// `Written` for the writes that serve more than one level (the urgent mark, the promise, the discovery mark): it is
+/// always of the level the write was given.
 #[derive(Debug, Clone)]
 pub enum WrittenItem {
-    Story(Story),
-    Epic(Epic),
-    Initiative(Initiative),
+    Story(Written<Story>),
+    Epic(Written<Epic>),
+    Initiative(Written<Initiative>),
 }
 
 impl WrittenItem {
-    /// The story a write given `ItemType::Story` wrote.
-    pub fn story(self) -> Story {
+    fn level(&self) -> &'static str {
         match self {
-            Self::Story(s) => s,
-            other => unreachable!("a story's write answers a story, not {other:?}"),
+            Self::Story(_) => "a story",
+            Self::Epic(_) => "an epic",
+            Self::Initiative(_) => "an initiative",
         }
     }
-    /// The epic a write given `ItemType::Epic` wrote.
-    pub fn epic(self) -> Epic {
+    /// The story a write given `ItemType::Story` wrote; another level is an internal error.
+    pub fn story(self) -> Result<Written<Story>, HandlerError> {
         match self {
-            Self::Epic(e) => e,
-            other => unreachable!("an epic's write answers an epic, not {other:?}"),
+            Self::Story(s) => Ok(s),
+            other => Err(HandlerError::Internal(format!(
+                "a story's write answered {}",
+                other.level()
+            ))),
         }
     }
-    /// The initiative a write given `ItemType::Initiative` wrote.
-    pub fn initiative(self) -> Initiative {
+    /// The epic a write given `ItemType::Epic` wrote; another level is an internal error.
+    pub fn epic(self) -> Result<Written<Epic>, HandlerError> {
         match self {
-            Self::Initiative(i) => i,
-            other => unreachable!("an initiative's write answers an initiative, not {other:?}"),
+            Self::Epic(e) => Ok(e),
+            other => Err(HandlerError::Internal(format!(
+                "an epic's write answered {}",
+                other.level()
+            ))),
+        }
+    }
+    /// The initiative a write given `ItemType::Initiative` wrote; another level is an internal error.
+    pub fn initiative(self) -> Result<Written<Initiative>, HandlerError> {
+        match self {
+            Self::Initiative(i) => Ok(i),
+            other => Err(HandlerError::Internal(format!(
+                "an initiative's write answered {}",
+                other.level()
+            ))),
         }
     }
 }
 
 impl Handlers {
-    /// The item of `item`'s level as the caller's write transaction sees it: its own write included, and the row
-    /// held by that write's lock, so no other writer has changed it.
+    /// The item of `item`'s level as the caller's write transaction sees it, with its own urgent mark, its own
+    /// promise and (a story's) `done_at`: its own write included, and the row held by that write's lock, so no
+    /// other writer has changed it. Called before the write's activity entry, which is recorded last.
     pub(crate) async fn written_in(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         item: ItemType,
         key: &Key,
     ) -> Result<WrittenItem, HandlerError> {
+        let keys = std::slice::from_ref(key);
+        let mark = Some(
+            self.ports
+                .urgency
+                .urgent_marks_in(tx)
+                .await?
+                .into_iter()
+                .find(|m| m.item == item && &m.key == key)
+                .map(|m| m.mark),
+        );
         Ok(match item {
-            ItemType::Story => WrittenItem::Story(self.written_story_in(tx, key).await?),
-            ItemType::Epic => WrittenItem::Epic(self.ports.epics.get_epic_in(tx, key).await?),
-            ItemType::Initiative => {
-                WrittenItem::Initiative(self.ports.initiatives.get_initiative_in(tx, key).await?)
+            ItemType::Story => {
+                let story = self.written_story_in(tx, key).await?;
+                let mut facts = self.ports.reads.promise_facts_in(tx, keys, &[]).await?;
+                let row = facts.stories.remove(key).unwrap_or_default();
+                WrittenItem::Story(Written {
+                    item: story,
+                    row: RowFacts {
+                        mark,
+                        promise: Some(row.own),
+                        done_at: Some(row.done_at),
+                    },
+                })
             }
+            ItemType::Epic => {
+                let epic = self.ports.epics.get_epic_in(tx, key).await?;
+                let mut facts = self.ports.reads.promise_facts_in(tx, &[], keys).await?;
+                WrittenItem::Epic(Written {
+                    item: epic,
+                    row: RowFacts {
+                        mark,
+                        promise: Some(facts.epics.remove(key)),
+                        done_at: None,
+                    },
+                })
+            }
+            ItemType::Initiative => WrittenItem::Initiative(Written {
+                item: self.ports.initiatives.get_initiative_in(tx, key).await?,
+                row: RowFacts {
+                    mark,
+                    ..RowFacts::default()
+                },
+            }),
         })
     }
 
-    /// `written_in` for a story.
+    /// The story the caller's write transaction sees (its own write included), the aggregate alone.
     pub(crate) async fn written_story_in(
         &self,
         tx: &mut Transaction<'_, Postgres>,

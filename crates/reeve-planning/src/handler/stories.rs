@@ -1,6 +1,7 @@
 use super::dto::{story_promise_field, urgent_fields};
 use super::epics::epic_dto_of;
 use super::import::{Claim, with_ref};
+use super::urgent::OwnMark;
 use super::*;
 use crate::domain::promise::{self, Clock, StoryFacts, StoryPromise, story_promise};
 use crate::domain::{items::*, readiness::compute_readiness, urgency::Urgency};
@@ -721,6 +722,8 @@ impl Handlers {
             .stories
             .touch_story(&mut tx, key, version, c.now)
             .await?;
+        // The story as this rerank left it, read on its own transaction before the entry, which is recorded last.
+        let written = self.written_story_in(&mut tx, key).await?;
         self.activity
             .record(
                 &mut tx,
@@ -733,8 +736,6 @@ impl Handlers {
                 ),
             )
             .await?;
-        // The story as this rerank left it, read on its own transaction, not after the commit.
-        let written = self.written_story_in(&mut tx, key).await?;
         tx.commit().await?;
         Ok(written)
     }
@@ -838,7 +839,8 @@ impl Handlers {
                 .await?
                 .pop()
                 .ok_or(HandlerError::NotFound)?;
-            self.whole_story_dto_in(&mut tx, &story, now).await
+            self.whole_story_dto_in(&mut tx, &story, &RowFacts::default(), now)
+                .await
         }
         .await;
         end_read(tx, out).await
@@ -860,20 +862,50 @@ impl Handlers {
             .pool
             .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .await?;
-        let out = self.whole_story_dto_in(&mut tx, written, now).await;
+        let out = self
+            .whole_story_dto_in(&mut tx, written, &RowFacts::default(), now)
+            .await;
+        end_read(tx, out).await
+    }
+
+    /// `story_dto_as_written` for a write that also read the story's row on its own transaction (`Written`): the
+    /// urgent mark, the promise and `done_at` it read are the answer's for this story, in place of the read after
+    /// the commit, and the urgency and the promise are worked out from them. What the story's epic carries (its
+    /// promise, its mark) is still read after the commit.
+    pub async fn story_dto_written(
+        &self,
+        written: &Written<Story>,
+        now: DateTime<Utc>,
+    ) -> Result<StoryDto, HandlerError> {
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .await?;
+        let out = self
+            .whole_story_dto_in(&mut tx, &written.item, &written.row, now)
+            .await;
         end_read(tx, out).await
     }
 
     /// One story as a read of one item answers it: `story_dtos_in` for `story`, with its item links and web links
     /// (kb/ADR-0031: a read of one item is whole), all on the caller's snapshot. `story` is the row the caller read
-    /// there (`story_dto`) or the story an edit wrote (`story_dto_as_written`).
+    /// there (`story_dto`) or the story a write wrote (`story_dto_as_written`, `story_dto_written`); what `row`
+    /// holds is used for this story in place of what is read here.
     async fn whole_story_dto_in(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         story: &Story,
+        row: &RowFacts,
         now: DateTime<Utc>,
     ) -> Result<StoryDto, HandlerError> {
-        let urg = self.urgency_in(tx, now).await?;
+        let own = row.mark.clone().map(|mark| OwnMark {
+            item: ItemType::Story,
+            key: story.key(),
+            parent: story.epic().cloned(),
+            done: story.delivery() == DeliveryState::Done,
+            mark,
+        });
+        let urg = self.urgency_with_in(tx, now, own).await?;
         let clock = self.promise_clock_in(tx, now).await?;
         let mut dto = self
             .story_dtos_in(tx, std::slice::from_ref(story), &urg, &clock)
@@ -882,6 +914,30 @@ impl Handlers {
             // Never NotFound: `story_dtos_in` answers one DTO per story passed in, and one was passed. This
             // also holds for the written story, which is not read from the store.
             .ok_or(HandlerError::NotFound)?;
+        if row.promise.is_some() || row.done_at.is_some() {
+            // The promise again, judged with the story's own promise and `done_at` as the write left them; the
+            // epic's promise is the one read here.
+            let mut facts = self
+                .ports
+                .reads
+                .promise_facts_in(tx, std::slice::from_ref(story.key()), &[])
+                .await?;
+            let mut read = facts.stories.remove(story.key()).unwrap_or_default();
+            if let Some(own) = &row.promise {
+                read.own = own.clone();
+            }
+            if let Some(done_at) = row.done_at {
+                read.done_at = done_at;
+            }
+            let facts = StoryFacts {
+                delivery: story.delivery(),
+                resolution: story.resolution(),
+                done_at: read.done_at,
+                own: read.own.as_ref(),
+                epic: read.epic.as_ref().map(|(k, p)| (k, p)),
+            };
+            dto.promise = story_promise_field(story_promise(&facts, &clock).as_ref());
+        }
         dto.links = Some(self.item_link_dtos_in(tx, story.key()).await?);
         dto.web_links = Some(self.web_link_dtos_in(tx, story.key()).await?);
         Ok(dto)

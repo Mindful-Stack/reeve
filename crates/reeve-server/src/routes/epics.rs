@@ -57,10 +57,10 @@ async fn discovery(
         .handlers
         .mark_discovery(&c.ctx(), ItemType::Epic, &key, b.version, b.complete)
         .await?
-        .epic();
+        .epic()?;
     Ok(ok(s
         .handlers
-        .epic_dto_as_written(&written, c.ctx().now)
+        .epic_dto_written(&written, c.ctx().now)
         .await?))
 }
 
@@ -90,11 +90,8 @@ async fn set_promise(
         .handlers
         .set_promise(&ctx, ItemType::Epic, &key, b)
         .await?
-        .epic();
-    Ok(ok(s
-        .handlers
-        .epic_dto_as_written(&written, ctx.now)
-        .await?))
+        .epic()?;
+    Ok(ok(s.handlers.epic_dto_written(&written, ctx.now).await?))
 }
 /// Clears the promise (R2); clearing none changes nothing. Interactive only. `cleared` says whether this request
 /// cleared the epic's promise; the epic is read after the write.
@@ -106,15 +103,12 @@ async fn clear_promise(
 ) -> Result<Json<Response<EpicPromiseCleared>>, AppError> {
     let key = s.handlers.resolve_ref(&key, ItemType::Epic).await?;
     let ctx = c.ctx();
-    let (cleared, written) = s
-        .handlers
-        .clear_promise_reporting(&ctx, ItemType::Epic, &key)
-        .await?;
+    let (cleared, written) = s.handlers.clear_promise(&ctx, ItemType::Epic, &key).await?;
     Ok(ok(EpicPromiseCleared {
         cleared,
         epic: s
             .handlers
-            .epic_dto_as_written(&written.epic(), ctx.now)
+            .epic_dto_written(&written.epic()?, ctx.now)
             .await?,
     }))
 }
@@ -131,11 +125,8 @@ async fn mark_urgent(
         .handlers
         .mark_urgent(&ctx, ItemType::Epic, &key, b.reason)
         .await?
-        .epic();
-    Ok(ok(s
-        .handlers
-        .epic_dto_as_written(&written, ctx.now)
-        .await?))
+        .epic()?;
+    Ok(ok(s.handlers.epic_dto_written(&written, ctx.now).await?))
 }
 #[utoipa::path(delete, path = "/epics/{key}/urgent", params(("key" = String, Path)), responses((status = 200, body = Response<EpicDto>)))]
 async fn clear_urgent(
@@ -149,11 +140,8 @@ async fn clear_urgent(
         .handlers
         .clear_urgent(&ctx, ItemType::Epic, &key)
         .await?
-        .epic();
-    Ok(ok(s
-        .handlers
-        .epic_dto_as_written(&written, ctx.now)
-        .await?))
+        .epic()?;
+    Ok(ok(s.handlers.epic_dto_written(&written, ctx.now).await?))
 }
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
