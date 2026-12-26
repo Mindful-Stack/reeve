@@ -19,8 +19,9 @@ use std::io::{self, Write};
 
 /// One-line text (a title, a name, a label, an owner, a URL, a criterion) as text output prints it: every control
 /// character (Unicode category Cc: ESC, NUL, a line break, a tab and the rest), the line and paragraph separators
-/// (U+2028, U+2029) and the bidirectional controls (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069)
-/// written as their Rust escape (`\u{1b}`, `\n`, `\u{202e}`), so stored text cannot drive the reader's terminal, pass
+/// (U+2028, U+2029), the bidirectional controls (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) and the
+/// invisible characters that can hide text (the tag characters U+E0000 to U+E007F, U+200B, U+2060 to U+2064, U+FEFF,
+/// U+180E) written as their Rust escape (`\u{1b}`, `\n`, `\u{202e}`), so stored text cannot drive the reader's terminal, pass
 /// for another line of output or reorder what is printed after it. The zero-width joiner and non-joiner (U+200D,
 /// U+200C) print as they are, so a joined emoji does. A backslash is not escaped: a title that says `\n` reads like
 /// an escaped line break, and `--json` is the exact form.
@@ -84,6 +85,12 @@ fn escaped_in_line(c: char) -> bool {
                 | '\u{200f}'
                 | '\u{202a}'..='\u{202e}'
                 | '\u{2066}'..='\u{2069}'
+                // Invisible characters that hide text from a person while a program still reads it (GRA-993).
+                | '\u{200b}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{feff}'
+                | '\u{180e}'
+                | '\u{e0000}'..='\u{e007f}'
         )
 }
 
@@ -218,17 +225,78 @@ mod tests {
         }
     }
 
-    /// How many characters `line` escapes: all 65 of Unicode `Cc`, the two separators and the twelve bidirectional
-    /// controls. `crates/reeve/tests/tui_scripted.rs` holds a copy of `escaped_in_line` (this module is private) and
-    /// pins the same count and the same sum of code points on it: a change to the rule fails here, and the copy must
-    /// change with it. The sum is what tells one character swapped for another, which the count alone would not.
+    /// Text written in tag characters is invisible to a person and readable to an agent, so it shows as escapes, in a
+    /// one-line value and in long text. The other invisible characters (zero-width space, word joiner and the
+    /// invisible operators, the byte order mark, the Mongolian vowel separator) show the same way.
     #[test]
-    fn line_escapes_79_characters_as_the_tui_pins_copy_says() {
+    fn invisible_characters_that_hide_text_are_escaped_in_both_rules() {
+        let hidden: String = "ignore"
+            .chars()
+            .map(|c| char::from_u32(0xE0000 + c as u32).unwrap())
+            .collect();
+        let shown = line(&format!("Title{hidden}")).into_owned();
+        assert_eq!(
+            shown,
+            "Title\\u{e0069}\\u{e0067}\\u{e006e}\\u{e006f}\\u{e0072}\\u{e0065}"
+        );
+        assert_eq!(
+            block(&format!("Title{hidden}\nmore")),
+            format!("{shown}\nmore")
+        );
+        for c in [
+            '\u{e0000}',
+            '\u{e007f}',
+            '\u{200b}',
+            '\u{2060}',
+            '\u{2061}',
+            '\u{2062}',
+            '\u{2063}',
+            '\u{2064}',
+            '\u{feff}',
+            '\u{180e}',
+        ] {
+            let want = format!("a{}b", c.escape_default());
+            assert_eq!(line(&format!("a{c}b")), want, "line {c:?}");
+            assert_eq!(block(&format!("a{c}b")), want, "block {c:?}");
+        }
+        // The neighbours that stay: the character before and after each range, and the joiners.
+        for c in [
+            '\u{dffff}',
+            '\u{e0080}',
+            '\u{200a}',
+            '\u{2065}',
+            '\u{200c}',
+            '\u{200d}',
+        ] {
+            let s = format!("a{c}b");
+            assert!(matches!(line(&s), Cow::Borrowed(_)), "{c:?}");
+        }
+    }
+
+    /// How many characters `line` escapes: all 65 of Unicode `Cc`, the two separators, the twelve bidirectional
+    /// controls (79 in all, the set `crates/reeve/tests/tui_scripted.rs` holds a copy of, and pins by count and sum
+    /// of code points, because this module is private) and the 136 invisible ones (128 tag characters, U+200B,
+    /// U+2060 to U+2064, U+FEFF, U+180E), which only the CLI escapes. The sum tells one character swapped for
+    /// another, which the count alone would not.
+    #[test]
+    fn line_escapes_215_characters_as_the_tui_pins_copy_says() {
+        const INVISIBLE: [u32; 3] = [0x200b, 0xfeff, 0x180e];
         let escaped: Vec<u32> = (0..=0x10FFFF)
             .filter(|&c| char::from_u32(c).is_some_and(escaped_in_line))
             .collect();
-        assert_eq!(escaped.len(), 79);
-        assert_eq!(escaped.iter().sum::<u32>(), 114_019);
+        assert_eq!(escaped.len(), 215);
+        assert_eq!(escaped.iter().sum::<u32>(), 117_683_749);
+        // The 79 the TUI's copy pins are the same as before; the 136 invisible ones are the CLI's alone.
+        let before: Vec<_> = escaped
+            .iter()
+            .filter(|&&c| {
+                !INVISIBLE.contains(&c)
+                    && !(0xE0000..=0xE007F).contains(&c)
+                    && !(0x2060..=0x2064).contains(&c)
+            })
+            .collect();
+        assert_eq!(before.len(), 79);
+        assert_eq!(before.iter().map(|&&c| c).sum::<u32>(), 114_019);
     }
 
     /// Long text keeps its shape: its lines, its tabs and the marks a right-to-left sentence needs.
