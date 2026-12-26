@@ -1042,7 +1042,7 @@ pub fn context_markdown(c: &StoryContextDto) -> String {
         "# Story\n\n{}\n",
         story_with_relations(&c.story, &c.blockers)
     );
-    if !c.story.description.is_empty() {
+    if !c.story.description.trim().is_empty() {
         let _ = writeln!(o, "{}\n", stored_markdown(&block(&c.story.description)));
     }
     let _ = writeln!(o, "## Readiness\n\n{}\n", readiness(&c.readiness));
@@ -3272,6 +3272,14 @@ mod tests {
         .to_vec()
     }
 
+    /// The document's headings when it has no initiative or epic.
+    fn own_headings_without_briefs() -> Vec<String> {
+        own_headings()
+            .into_iter()
+            .filter(|h| !h.contains("brief"))
+            .collect()
+    }
+
     /// Text that tries to open a section of the document, in each way Markdown has: ATX and setext headings (with
     /// trailing blanks, emphasis, digits, a pipe), indented ones, a fence left open (a closing fence with trailing
     /// blanks, an info string with a backtick, in a list item, inside an HTML block), an HTML comment, `<pre>` or
@@ -3365,9 +3373,9 @@ mod tests {
         );
     }
 
-    /// One-line values that start a line of the document, set where the document prints them: a web link's title, at
-    /// each level that has web links (the story, the epic, the initiative). A one-line value cannot hold a line
-    /// break, so the attacks are the ones one line can make.
+    /// One-line values that start a line of the document, set where the document prints them: a web link's title in
+    /// the story block (the initiative and epic blocks print no web links). A one-line value cannot hold a line
+    /// break, so the attacks are the ones one line can make. The title shows, escaped by `line`, in the output.
     #[test]
     fn a_one_line_value_that_starts_a_line_cannot_forge_a_section_of_the_document() {
         let hostile = [
@@ -3390,6 +3398,9 @@ mod tests {
             "```md",
             "<div>",
             "<h2>Comments</h2>",
+            "[ ] x",
+            "[x] y",
+            "[X] z",
         ];
         let web = |t: &str| WebLinkDto {
             id: 1,
@@ -3398,21 +3409,23 @@ mod tests {
         };
         let mut failed = vec![];
         for t in hostile {
-            for place in 0..3 {
-                let mut ctx = StoryContextDto {
-                    epic: Some(full_epic()),
-                    initiative: Some(full_initiative()),
-                    ..bare_context()
-                };
-                match place {
-                    0 => ctx.story.web_links = Some(vec![web(t), web(t)]),
-                    1 => ctx.initiative.as_mut().unwrap().web_links = Some(vec![web(t), web(t)]),
-                    _ => ctx.epic.as_mut().unwrap().web_links = Some(vec![web(t), web(t)]),
-                }
-                let p = parse(&context_markdown(&ctx));
-                if p.headings != own_headings() || !p.blocks.is_empty() || p.tasks_top != 1 {
-                    failed.push(format!("{t:?} in place {place}: {p:?}"));
-                }
+            let mut ctx = bare_context();
+            ctx.story.web_links = Some(vec![web(t), web(t)]);
+            let md = context_markdown(&ctx);
+            let p = parse(&md);
+            if p.headings != own_headings_without_briefs()
+                || !p.blocks.is_empty()
+                || p.tasks_top != 1
+            {
+                failed.push(format!("{t:?}: {p:?}"));
+            }
+            let shown = if t.starts_with('[') {
+                format!("\\{t}")
+            } else {
+                t.to_string()
+            };
+            if !md.contains(&format!("{shown}  https://example.com/a")) {
+                failed.push(format!("{t:?} does not show in the output:\n{md}"));
             }
         }
         assert!(

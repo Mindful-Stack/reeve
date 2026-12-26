@@ -107,7 +107,10 @@ pub fn web_links(links: &[WebLinkDto]) -> Option<String> {
     }
     let mut out = String::from("web links:");
     for l in links {
-        let _ = write!(out, "\n  - {}  {}", line(&l.title), line(&l.url));
+        let title = line(&l.title);
+        // A title that starts with `[` would draw a checkbox in the list item; the backslash keeps it text.
+        let escape = if title.starts_with('[') { "\\" } else { "" };
+        let _ = write!(out, "\n  - {escape}{title}  {}", line(&l.url));
     }
     Some(out)
 }
