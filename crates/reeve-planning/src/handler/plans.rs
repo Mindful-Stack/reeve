@@ -172,6 +172,8 @@ enum Identity {
 }
 
 impl Handlers {
+    /// Applies a plan and judges no owner: for tests and callers without identity. The server uses
+    /// `apply_plan_judging_owners`.
     pub async fn apply_plan(&self, c: &Ctx, p: ApplyPlan) -> Result<PlanApplied, HandlerError> {
         self.apply_plan_judging_owners(c, p, &|_| None).await
     }
