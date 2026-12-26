@@ -131,7 +131,10 @@ fn literal(title: &str) -> String {
     });
     let task = {
         let mut cs = body.chars();
-        cs.next() == Some('[') && cs.next().is_some() && cs.next() == Some(']') && ends(cs.as_str())
+        cs.next() == Some('[')
+            && matches!(cs.next(), Some(' ' | 'x' | 'X'))
+            && cs.next() == Some(']')
+            && ends(cs.as_str())
     };
     let at = if (1..=9).contains(&digits)
         && body[digits..].starts_with(['.', ')'])
@@ -230,6 +233,8 @@ mod tests {
             "*bold* move",
             "+1 from QA",
             "[draft] Board",
+            "[A] Board",
+            "[1] Release",
             "<3 thanks",
             "> 2 weeks",
             "`code` notes",
