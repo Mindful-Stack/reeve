@@ -430,19 +430,20 @@ fn story_check_ticks_the_named_positions_and_sends_the_version_it_read() {
     assert!(text.contains("\n  2. [ ] second"), "{text}");
 }
 
-/// `story uncheck` clears the flag; several positions in one call; an explicit --version is used without a read.
+/// `story uncheck` clears the flags of several positions; an explicit --version is sent as given, not replaced by
+/// the version the read returned (the read is v5, the command says 3). The command always reads, for the criteria.
 #[test]
-fn story_uncheck_unticks_several_positions_at_an_explicit_version() {
+fn story_uncheck_unticks_several_positions_and_sends_the_explicit_version() {
     let (url, server) = serve(vec![
         (
             "GET /api/v1/stories/TST-1",
             200,
-            ok(story_with_criteria(3, [true, true, true])),
+            ok(story_with_criteria(5, [true, true, true])),
         ),
         (
             "PATCH /api/v1/stories/TST-1",
             200,
-            ok(story_with_criteria(4, [false, true, false])),
+            ok(story_with_criteria(6, [false, true, false])),
         ),
     ]);
     let out = reeve_at(
@@ -457,7 +458,7 @@ fn story_uncheck_unticks_several_positions_at_an_explicit_version() {
     );
     let bodies = server.join().unwrap();
     let v: serde_json::Value = serde_json::from_str(&bodies[1]).unwrap();
-    assert_eq!(v["version"], 3);
+    assert_eq!(v["version"], 3, "{}", bodies[1]);
     assert_eq!(
         v["criteria"]
             .as_array()
@@ -469,25 +470,78 @@ fn story_uncheck_unticks_several_positions_at_an_explicit_version() {
     );
 }
 
-/// A position past the last criterion is refused before any write (the server answers only the read), naming the
-/// valid range, as the `validation` error exit 1; `--json` carries the same message.
+/// Runs `reeve` against a fake that answers every request with `story` and returns the output and the request lines.
+fn run_recorded(story: serde_json::Value, args: &[&str]) -> (std::process::Output, Vec<String>) {
+    let (url, stop, server) = record_requests(ok(story));
+    let out = reeve_at(&url, args);
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    (out, server.join().unwrap())
+}
+
+fn only_the_read(arrived: &[String]) {
+    assert_eq!(arrived.len(), 1, "the read and nothing else: {arrived:?}");
+    assert!(
+        arrived[0].starts_with("GET /api/v1/stories/TST-1 "),
+        "{arrived:?}"
+    );
+}
+
+/// A tick that changes nothing writes nothing (an edit that changes nothing writes nothing): the story as read is
+/// answered, exit 0, with no PATCH and no version bump.
+#[test]
+fn a_tick_that_changes_nothing_sends_no_write() {
+    for (cmd, done) in [
+        ("check", [true, false, true]),
+        ("uncheck", [false, false, false]),
+    ] {
+        let (out, arrived) =
+            run_recorded(story_with_criteria(7, done), &["story", cmd, "TST-1", "1"]);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        only_the_read(&arrived);
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.contains("\n  2. [ ] second"), "{text}");
+    }
+    let (out, arrived) = run_recorded(
+        story_with_criteria(7, [true, false, true]),
+        &["--json", "story", "check", "TST-1", "1", "--version", "7"],
+    );
+    only_the_read(&arrived);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["outcome"], "ok");
+    assert_eq!(v["value"]["version"], 7);
+}
+
+/// A no-op tick with a --version that is not the story's is still a conflict, carrying the version now, and writes
+/// nothing: the positions were read against a story that has moved on.
+#[test]
+fn a_no_op_tick_at_a_stale_version_is_a_conflict_without_a_write() {
+    let (out, arrived) = run_recorded(
+        story_with_criteria(7, [true, false, false]),
+        &["--json", "story", "check", "TST-1", "1", "--version", "5"],
+    );
+    only_the_read(&arrived);
+    assert_eq!(out.status.code(), Some(1));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["code"], "conflict", "{v}");
+    assert_eq!(v["current"], 7);
+}
+
+/// A position past the last criterion is refused before any write (the only request is the read), naming the valid
+/// range, as the `validation` error exit 1; `--json` carries the same message.
 #[test]
 fn story_check_out_of_range_is_refused_before_any_write() {
-    for (args, json) in [
-        (["story", "check", "TST-1", "4"], false),
-        (["story", "check", "TST-1", "4"], true),
-    ] {
-        let (url, server) = serve(vec![(
-            "GET /api/v1/stories/TST-1",
-            200,
-            ok(story_with_criteria(7, [false; 3])),
-        )]);
-        let mut a = args.to_vec();
+    for json in [false, true] {
+        let mut a = vec!["story", "check", "TST-1", "4"];
         if json {
             a.insert(0, "--json");
         }
-        let out = reeve_at(&url, &a);
-        server.join().unwrap();
+        let (out, arrived) = run_recorded(story_with_criteria(7, [false; 3]), &a);
+        only_the_read(&arrived);
         assert_eq!(out.status.code(), Some(1));
         let shown = if json {
             let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -504,21 +558,20 @@ fn story_check_out_of_range_is_refused_before_any_write() {
     }
 }
 
-/// A story with no criteria says so rather than naming an empty range.
+/// A story with no criteria says so rather than naming an empty range, and writes nothing.
 #[test]
 fn story_check_on_a_story_without_criteria_says_so() {
     let mut s = story_with_criteria(1, [false; 3]);
     s["criteria"] = serde_json::json!([]);
-    let (url, server) = serve(vec![("GET /api/v1/stories/TST-1", 200, ok(s))]);
-    let out = reeve_at(&url, &["story", "check", "TST-1", "1"]);
-    server.join().unwrap();
+    let (out, arrived) = run_recorded(s, &["story", "check", "TST-1", "1"]);
+    only_the_read(&arrived);
     assert_eq!(out.status.code(), Some(1));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("TST-1 has no criteria"), "{err}");
 }
 
 /// Zero, a non-number and no position at all are usage errors (exit 1) before any request; a repeated position is a
-/// validation error, also before any write.
+/// validation error, with only the read sent.
 #[test]
 fn story_check_rejects_zero_non_numbers_and_duplicates() {
     for bad in [["0"].as_slice(), &["x"], &[]] {
@@ -527,19 +580,18 @@ fn story_check_rejects_zero_non_numbers_and_duplicates() {
         let out = reeve_at("http://127.0.0.1:1", &a);
         assert_eq!(out.status.code(), Some(1), "{bad:?}");
     }
-    let (url, server) = serve(vec![(
-        "GET /api/v1/stories/TST-1",
-        200,
-        ok(story_with_criteria(7, [false; 3])),
-    )]);
-    let out = reeve_at(&url, &["story", "check", "TST-1", "2", "2"]);
-    server.join().unwrap();
+    let (out, arrived) = run_recorded(
+        story_with_criteria(7, [false; 3]),
+        &["story", "check", "TST-1", "2", "2"],
+    );
+    only_the_read(&arrived);
     assert_eq!(out.status.code(), Some(1));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("criterion 2 is named twice"), "{err}");
 }
 
-/// A conflict on the write is reported as the other edits report it: `conflict`, exit 1, the current version.
+/// A conflict on the write is reported as `story mv` reports one when the version was not given: `conflict`, exit 1,
+/// the current version, and a hint to re-run.
 #[test]
 fn story_check_reports_a_conflict_like_other_edits() {
     let (url, server) = serve(vec![
@@ -560,6 +612,13 @@ fn story_check_reports_a_conflict_like_other_edits() {
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["code"], "conflict");
     assert_eq!(v["current"], 9);
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .contains("the story changed while ticking; re-run to retry"),
+        "{v}"
+    );
 }
 
 /// A 429 from the proxy is reported as `rate_limited`, never `internal`, so an agent waits and retries.

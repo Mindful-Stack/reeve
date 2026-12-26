@@ -161,25 +161,29 @@ pub enum Story {
         #[arg(long)]
         external_ref: Option<String>,
     },
-    /// Tick acceptance criteria by position (1-based, as `story show` numbers them).
+    /// Tick acceptance criteria by position (1-based, as `story show` numbers them). Positions are read against the
+    /// current story unless --version is passed: pass the version of the read you took the positions from.
     Check {
         /// Story key.
         key: KeyRef,
         /// Positions of the criteria to tick, each at least 1 and named once.
         #[arg(required = true, num_args = 1.., value_parser = clap::value_parser!(u32).range(1..))]
         positions: Vec<u32>,
-        /// The story version you last read. Omitting it fetches the current version and uses it, which skips optimistic concurrency.
+        /// The version of the story whose numbering you read the positions from (agents: always pass it). Omitted, the
+        /// current story is read and its version used, which skips optimistic concurrency.
         #[arg(long)]
         version: Option<i64>,
     },
-    /// Untick acceptance criteria by position (1-based, as `story show` numbers them).
+    /// Untick acceptance criteria by position (1-based, as `story show` numbers them). Positions are read against the
+    /// current story unless --version is passed: pass the version of the read you took the positions from.
     Uncheck {
         /// Story key.
         key: KeyRef,
         /// Positions of the criteria to untick, each at least 1 and named once.
         #[arg(required = true, num_args = 1.., value_parser = clap::value_parser!(u32).range(1..))]
         positions: Vec<u32>,
-        /// The story version you last read. Omitting it fetches the current version and uses it, which skips optimistic concurrency.
+        /// The version of the story whose numbering you read the positions from (agents: always pass it). Omitted, the
+        /// current story is read and its version used, which skips optimistic concurrency.
         #[arg(long)]
         version: Option<i64>,
     },
@@ -693,14 +697,41 @@ async fn tick(
             return Ok(finish(out, json, crate::render::story));
         }
     };
+    // A tick that changes nothing writes nothing; a --version that is not the story's is still a conflict.
+    if criteria == current.criteria {
+        if let Some(v) = version
+            && v != current.version
+        {
+            let out = crate::client::Outcome::<StoryDto>::Error {
+                code: ErrorCode::Conflict,
+                message: "the story changed since it was read".into(),
+                envelope: true,
+                retry_after: None,
+                current: Some(current.version),
+            };
+            return Ok(finish(out, json, crate::render::story));
+        }
+        return Ok(finish(
+            crate::client::Outcome::Ok(current),
+            json,
+            crate::render::story,
+        ));
+    }
     let body =
         serde_json::json!({"version": version.unwrap_or(current.version), "criteria": criteria});
-    Ok(finish(
-        c.patch::<StoryDto>(&format!("/stories/{key}"), body)
-            .await?,
-        json,
-        crate::render::story,
-    ))
+    let mut out = c
+        .patch::<StoryDto>(&format!("/stories/{key}"), body)
+        .await?;
+    if version.is_none()
+        && let crate::client::Outcome::Error {
+            code: ErrorCode::Conflict,
+            message,
+            ..
+        } = &mut out
+    {
+        message.push_str(" (the story changed while ticking; re-run to retry)");
+    }
+    Ok(finish(out, json, crate::render::story))
 }
 
 /// The criteria with the done flag at each 1-based position set; texts and the other flags unchanged.
@@ -716,6 +747,7 @@ fn set_done(
     let mut out = current.to_vec();
     let mut seen = std::collections::BTreeSet::new();
     for &p in positions {
+        // Zero is refused by the argument parser already; kept so this function is right on its own.
         if p == 0 || p as usize > current.len() {
             return Err(format!(
                 "criterion {p} does not exist; {key} has criteria 1 to {}",
