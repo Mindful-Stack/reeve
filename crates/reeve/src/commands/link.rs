@@ -234,3 +234,23 @@ fn followed_end<'a>(
         .map(|l| &l.item)
         .find(|i| i.key.to_string() == named.as_str())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hostile::{Paths, assert_one_line, assert_shown};
+
+    /// `link add --url` and `rm --url`: each web link's title and URL stay on its row.
+    #[test]
+    fn web_links_text_stays_on_its_rows() {
+        let v = vec![WebLinkDto {
+            id: 1,
+            title: "Board".into(),
+            url: "http://example.com/board".into(),
+        }];
+        assert_shown(
+            &assert_one_line(&v, &Paths::none(), web_links_text),
+            &["/0/title", "/0/url"],
+        );
+    }
+}

@@ -189,3 +189,20 @@ pub async fn run(c: &Client, cmd: Comment, json: bool) -> anyhow::Result<i32> {
         ),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hostile::{assert_one_line, assert_shown};
+    use crate::render::tests::{comment_paths, full_comment};
+
+    /// `comment ls`: every comment's author, mentions and asked people stay on their lines.
+    #[test]
+    fn a_listed_threads_text_stays_on_its_lines() {
+        let cs = vec![full_comment()];
+        assert_shown(
+            &assert_one_line(&cs, &comment_paths().under("/*"), |cs| render_all(cs)),
+            &["/0/author", "/0/mentions/0", "/0/ask/asked/0"],
+        );
+    }
+}

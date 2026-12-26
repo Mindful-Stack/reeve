@@ -771,6 +771,41 @@ mod tests {
     use super::*;
     use crate::git::RecordReadError;
 
+    /// A refused post's message as standard error shows it (`server_error`'s second half; the first is the `--json`
+    /// entry's exact text): long text, every line after the first indented, nothing that drives the terminal.
+    #[test]
+    fn a_servers_error_as_shown_drives_nothing() {
+        let fixture = (ErrorCode::Validation, "a message".to_string());
+        crate::hostile::assert_no_stored_text(
+            &fixture,
+            &crate::hostile::Paths::none().long(&["/1"]),
+            |(code, message)| server_error(*code, message).1,
+        );
+        // The hostile helper's long text holds no line break, so the indentation is asserted here.
+        assert_eq!(
+            server_error(ErrorCode::Validation, "first\nsecond").1,
+            "Validation first\n  second"
+        );
+        // The helper drops long text whole before it looks for controls, so the escaping is asserted here: an escape,
+        // a direction override and a lone carriage return (a line break, continued like the others).
+        assert_eq!(
+            server_error(ErrorCode::Validation, "a\u{1b}[2J\rb\u{202e}\nc").1,
+            "Validation a\\u{1b}[2J\n  b\\u{202e}\n  c"
+        );
+    }
+
+    /// A transport or decoding error as standard error shows it (`decode_error`'s second half): it quotes the server's
+    /// value, so it is printed through `line`, on one line.
+    #[test]
+    fn a_decode_error_as_shown_stays_on_one_line() {
+        let shown = crate::hostile::assert_one_line(
+            &"an unknown variant".to_string(),
+            &crate::hostile::Paths::none(),
+            |m| decode_error(&anyhow::anyhow!("decoding: {}", m)).1,
+        );
+        assert_eq!(shown, [""]);
+    }
+
     /// Distinguishes a post that dies in transport (aborting the batch with `?`) from one recorded as `failed`.
     #[test]
     fn a_transport_error_on_post_is_a_failed_entry_not_an_abort() {

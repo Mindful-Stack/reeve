@@ -1731,7 +1731,7 @@ pub fn sprint_planning(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::hostile::{Paths, assert_no_stored_text, assert_one_line, assert_shown};
     use chrono::TimeZone;
@@ -2084,7 +2084,7 @@ mod tests {
     }
 
     /// A sprint goal with every optional field set.
-    fn full_sprint_goal() -> GoalDto {
+    pub(crate) fn full_sprint_goal() -> GoalDto {
         GoalDto {
             id: 12,
             sprint_id: 4,
@@ -2527,7 +2527,7 @@ mod tests {
     }
 
     /// What a comment fixture (`full_comment`) leaves empty, and its long text.
-    fn comment_paths() -> Paths {
+    pub(crate) fn comment_paths() -> Paths {
         Paths::none()
             .long(&["/body"])
             .absent("/on_decision", "a comment on a story is on nothing else")
@@ -2535,7 +2535,7 @@ mod tests {
             .absent("/on_epic", "a comment on a story is on nothing else")
     }
 
-    fn full_comment() -> CommentDto {
+    pub(crate) fn full_comment() -> CommentDto {
         CommentDto {
             id: 1,
             on_story: Some("ABC-1".parse().unwrap()),
