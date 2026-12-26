@@ -318,10 +318,12 @@ pub fn parse_record(content: &str, path: &str) -> Result<FrontMatter, RecordRead
     let (status, superseded_by) = match legacy.status.as_deref() {
         Some("accepted") => match legacy.unhidden {
             Some(unhidden) if unhidden.0 != "accepted" => unhidden,
-            _ => match plain_status(body) {
+            Some(_) => match plain_status(body) {
                 Some(plain) => plain,
                 None => ("unknown".into(), None),
             },
+            // The reading with nothing hidden has no status line: nothing confirms the accepted one.
+            None => ("unknown".into(), None),
         },
         Some(other) => (other.into(), legacy.superseded_by),
         None => ("unknown".into(), None),
@@ -438,16 +440,22 @@ impl HtmlState {
         self.comment || self.tag.is_some() || self.raw.is_some() || self.depth > 0
     }
 
-    /// Moves the state through one piece of raw HTML (a block's line or an inline tag), in order, any case.
+    /// Moves the state through one piece of raw HTML (a block's line or an inline tag), in order, any case. It scans
+    /// bytes, never slicing the text, so multi-byte characters anywhere cannot split: every pattern is ASCII.
     fn feed(&mut self, html: &str) {
         let lower = html.to_ascii_lowercase();
         let b = lower.as_bytes();
+        let find = |from: usize, pat: &[u8]| {
+            b[from..]
+                .windows(pat.len())
+                .position(|w| w == pat)
+                .map(|j| from + j)
+        };
         let mut i = 0;
         while i < b.len() {
-            let rest = &lower[i..];
             if self.comment {
-                let Some(j) = rest.find("-->") else { return };
-                i += j + 3;
+                let Some(j) = find(i, b"-->") else { return };
+                i = j + 3;
                 self.comment = false;
             } else if let Some(quote) = self.tag {
                 match (quote, b[i]) {
@@ -462,42 +470,41 @@ impl HtmlState {
                 i += 1;
             } else if let Some(tag) = self.raw {
                 let end = format!("</{tag}");
-                let Some(j) = rest.find(&end) else { return };
-                i += j + end.len();
+                let Some(j) = find(i, end.as_bytes()) else {
+                    return;
+                };
+                i = j + end.len();
                 self.raw = None;
                 self.tag = Some(None);
             } else {
-                let Some(j) = rest.find('<') else { return };
-                let at = &rest[j..];
-                if at.starts_with("<!--") {
+                let Some(j) = find(i, b"<") else { return };
+                if b[j..].starts_with(b"<!--") {
                     self.comment = true;
-                    i += j + 4;
+                    i = j + 4;
                     continue;
                 }
-                let (close, name) = match at.strip_prefix("</") {
-                    Some(r) => (true, r),
-                    None => (false, &at[1..]),
-                };
-                let len = name
-                    .bytes()
-                    .position(|c| !c.is_ascii_alphanumeric() && c != b'-')
-                    .unwrap_or(name.len());
-                if len == 0 || !name.as_bytes()[0].is_ascii_alphabetic() {
-                    i += j + 1;
+                let close = b.get(j + 1) == Some(&b'/');
+                let start = j + 1 + usize::from(close);
+                let len = b[start..]
+                    .iter()
+                    .position(|c| !c.is_ascii_alphanumeric() && *c != b'-')
+                    .unwrap_or(b.len() - start);
+                if len == 0 || !b[start].is_ascii_alphabetic() {
+                    i = j + 1;
                     continue;
                 }
-                let tag = &name[..len];
-                if BLOCK_TAGS.contains(&tag) {
+                let tag = &b[start..start + len];
+                if BLOCK_TAGS.iter().any(|t| t.as_bytes() == tag) {
                     self.depth = if close {
                         self.depth.saturating_sub(1)
                     } else {
                         self.depth + 1
                     };
-                } else if let Some(t) = RAW_TEXT_TAGS.iter().find(|t| **t == tag) {
+                } else if let Some(t) = RAW_TEXT_TAGS.iter().find(|t| t.as_bytes() == tag) {
                     self.pending_raw = (!close).then_some(*t);
                 }
                 self.tag = Some(None);
-                i += j + (at.len() - name.len()) + len;
+                i = start + len;
             }
         }
     }
@@ -524,9 +531,11 @@ fn read_legacy(content: &str) -> Legacy {
     let (mut links, mut images) = (0usize, 0usize);
     for (event, range) in Parser::new(content).into_offset_iter() {
         let hidden = html.hidden();
-        let mut push = |s: &str| {
+        // Text is shown only outside hidden HTML; a marker (emphasis, link, code, tag) always is, so a construct opened
+        // in hidden HTML still keeps its text from reading as a status line once the HTML closes.
+        let mut push = |s: &str, marker: bool| {
             if let Some((shown, all)) = lines.last_mut() {
-                if !hidden {
+                if marker || !hidden {
                     shown.push_str(s);
                 }
                 all.push_str(s);
@@ -565,7 +574,9 @@ fn read_legacy(content: &str) -> Legacy {
                     if level <= 2 && in_section {
                         break;
                     }
-                    let atx = content[range].trim_start_matches(' ').starts_with('#');
+                    let atx = content
+                        .get(range)
+                        .is_some_and(|h| h.trim_start_matches(' ').starts_with('#'));
                     let title = lines
                         .iter()
                         .map(|(shown, _)| shown.as_str())
@@ -587,8 +598,12 @@ fn read_legacy(content: &str) -> Legacy {
                     html.feed(&h);
                 }
             }
-            Event::Text(t) if images == 0 => push(&t),
-            Event::Code(c) if images == 0 => push(&format!("`{c}`")),
+            Event::Text(t) if images == 0 => push(&t, false),
+            Event::Code(c) if images == 0 => {
+                push("`", true);
+                push(&c, false);
+                push("`", true);
+            }
             Event::SoftBreak | Event::HardBreak => {
                 lines.push(Default::default());
                 if links > 0 {
@@ -598,29 +613,31 @@ fn read_legacy(content: &str) -> Legacy {
                 }
             }
             Event::Start(Tag::Emphasis | Tag::Strong | Tag::Strikethrough)
-            | Event::End(TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough) => push("*"),
+            | Event::End(TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough) => {
+                push("*", true)
+            }
             Event::Start(Tag::Link { .. }) => {
                 links += 1;
-                push("[");
+                push("[", true);
             }
             Event::Start(Tag::Image { .. }) => {
                 links += 1;
                 images += 1;
-                push("[");
+                push("[", true);
             }
             Event::End(TagEnd::Link) => {
                 links = links.saturating_sub(1);
-                push("]");
+                push("]", true);
             }
             Event::End(TagEnd::Image) => {
                 links = links.saturating_sub(1);
                 images = images.saturating_sub(1);
-                push("]");
+                push("]", true);
             }
             Event::InlineHtml(h) => {
                 // A comment, or a piece of one, adds no text; any other inline tag reads as `<`.
                 if !html.comment && !h.trim_start().starts_with("<!--") {
-                    push("<");
+                    push("<", true);
                 }
                 html.feed(&h);
             }
@@ -717,12 +734,15 @@ fn status_line(text: &str) -> Option<(String, Option<String>)> {
 /// The record after `by` in `Superseded 2026-12-01 by ADR-0009` (a link's text, or `ADR 9`); none without a number.
 fn superseded_target(rest: &str) -> Option<String> {
     let lower = rest.to_ascii_lowercase();
-    let after = rest[lower.find(" by ")? + 4..].trim_start();
+    let after = rest.get(lower.find(" by ")? + 4..)?.trim_start();
     let after = after.strip_prefix('[').unwrap_or(after);
     let is_id = |c: &char| c.is_alphanumeric() || matches!(c, '-' | '/' | '_');
     let mut target: String = after.chars().take_while(is_id).collect();
     if target.eq_ignore_ascii_case("adr") {
-        let tail = after[target.len()..].trim_start_matches(' ');
+        let tail = after
+            .get(target.len()..)
+            .unwrap_or("")
+            .trim_start_matches(' ');
         let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
         target = format!("{target} {digits}");
     }
@@ -1605,6 +1625,61 @@ mod tests {
         .unwrap()
         .file_numbers;
         assert_eq!(nums, vec!["31", "32"]);
+    }
+
+    /// Codex r119 round 4 #1: raw HTML with multi-byte text (in an attribute, a comment, a tag name, after `<`) is read,
+    /// never sliced inside a character. Catches a byte scan that steps into the middle of `é` and panics, which would
+    /// abort the scheduled check before it posts anything.
+    #[test]
+    fn multibyte_html_never_panics() {
+        let d = "## Status\n\nAccepted\n\n<pre title=\"caf\u{e9}\">x</pre>\n\n**Superseded** by ADR-0009\n";
+        let f = parse_record(d, "p").unwrap();
+        assert_eq!(
+            (f.status.as_str(), f.superseded_by.as_deref()),
+            ("superseded", Some("ADR-0009"))
+        );
+        let fragments = [
+            "<pre title=\"\u{e9}<div>\">x</pre>",
+            "<div title='\u{2013}\u{1f600}'>",
+            "<\u{e9}>",
+            "</\u{e9}",
+            "<!-- \u{e9}\u{2013} -->",
+            "<script>\u{e9}</scr\u{e9}ipt>",
+            "<textarea>\u{1f600}\n</textarea>",
+            "<details \u{e9}=\u{e9}>",
+            "\u{e9}<",
+            "<p\u{e9}",
+        ];
+        let wides = ["\u{e9}", "\u{2013}", "\u{1f600}", "\u{feff}", "a\u{300}"];
+        for frag in fragments {
+            for w in wides {
+                for d in [
+                    format!("## Status\n\nProposed\n\n{frag}{w}\n\nAccepted\n"),
+                    format!("## Status\n\nProposed {w}{frag}{w} x\n"),
+                    format!("# {w}{frag} 3. T\n\n## Status\n\n{w}{frag}\n"),
+                    format!("## Status\n\n- {frag}\n  {w}\n\n[{w}{frag}\n{w}](x)\n"),
+                    format!(
+                        "# ADR{w}3{w}: T\n\n## Status\n\nAccepted{w}\nSuperseded{w} by {w}ADR{w}9 by [{w}\n{w}Rejected by ADR {w}\n"
+                    ),
+                    format!("{w}## Status\n\n{w}Proposed\n\u{feff}{w}Superseded by\n"),
+                ] {
+                    let _ = parse_record(&d, "0003-t.md");
+                }
+            }
+        }
+    }
+
+    /// Codex r119 round 4 #2: an `Accepted` stands only when the reading with nothing hidden also ends on accepted; when
+    /// that reading has no status line at all, the record is unknown. And a link opened in hidden HTML still keeps its
+    /// text from reading as a status line once the HTML closes.
+    #[test]
+    fn an_unconfirmed_accepted_is_unknown() {
+        let d =
+            "## Status\n\n<details>\nAccepted\n\n[old</details>Accepted only in draft](old.md)\n";
+        assert_eq!(nygard(d).as_deref(), Some("unknown"));
+        let d =
+            "## Status\n\n<details>\n\nAccepted\n\n[old</details>Accepted only in draft](old.md)\n";
+        assert_eq!(nygard(d).as_deref(), Some("unknown"));
     }
 
     /// N3: neither front matter nor a Status section is its own reading, not "unparsable front matter".
