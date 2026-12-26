@@ -506,14 +506,6 @@
 	{@const r = resolving}
 	<Dialog title="Move {r.item.story.key} to done" onclose={() => (resolving = null)}>
 		<p>How was it resolved?</p>
-		<ResolutionHint
-			from={r.item.story.delivery}
-			onprogress={() => {
-				const m = { ...r, to: 'in_progress' as const };
-				resolving = null;
-				move(m);
-			}}
-		/>
 		<div class="actions">
 			<button type="button" onclick={() => (resolving = null)}>Cancel</button>
 			{#each resolutionsFor(r.item.story.delivery, r.item.story.resolution ?? null) as res (res)}
@@ -528,6 +520,15 @@
 				>
 			{/each}
 		</div>
+		<ResolutionHint
+			from={r.item.story.delivery}
+			disabled={busy}
+			onprogress={() => {
+				const m = { ...r, to: 'in_progress' as const };
+				resolving = null;
+				move(m);
+			}}
+		/>
 	</Dialog>
 {/if}
 

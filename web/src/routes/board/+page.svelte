@@ -588,14 +588,6 @@
 			<p>It is {r.item.story.resolution}. A dropped story cannot become completed.</p>
 		{:else}
 			<p>How was it resolved?</p>
-			<ResolutionHint
-				from={r.item.story.delivery}
-				onprogress={() => {
-					const m = { ...r, to: 'in_progress' as const };
-					resolving = null;
-					move(m);
-				}}
-			/>
 		{/if}
 		<div class="actions">
 			<button type="button" onclick={() => (resolving = null)}>Cancel</button>
@@ -611,6 +603,15 @@
 				>
 			{/each}
 		</div>
+		<ResolutionHint
+			from={r.item.story.delivery}
+			disabled={busy}
+			onprogress={() => {
+				const item = r.item;
+				resolving = null;
+				startMove(item, 'in_progress');
+			}}
+		/>
 	</Dialog>
 {/if}
 

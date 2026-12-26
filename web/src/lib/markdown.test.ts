@@ -156,7 +156,7 @@ describe('line breaks', () => {
 		expect(el.querySelector('p')?.innerHTML).toBe('first<br>second');
 	});
 
-	it('does not add line breaks inside a table, a list item or a heading, and keeps hostile HTML sanitised', () => {
+	it('adds no line break to table rows or headings, keeps the break inside a list item, and still sanitises hostile HTML', () => {
 		const t = parse('| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |');
 		expect(t.querySelectorAll('br')).toHaveLength(0);
 		expect(t.querySelectorAll('tbody tr')).toHaveLength(2);

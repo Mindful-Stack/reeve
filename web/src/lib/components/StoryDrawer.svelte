@@ -985,13 +985,6 @@
 	{@const s = story}
 	<Dialog title={s.delivery === 'done' ? `Change the resolution of ${s.key}` : `Move ${s.key} to done`} onclose={() => (askResolution = false)}>
 		<p>How was it resolved?</p>
-		<ResolutionHint
-			from={s.delivery}
-			onprogress={() => {
-				askResolution = false;
-				runMove({ to: 'in_progress' });
-			}}
-		/>
 		<div class="actions">
 			{#each resolutionsFor(s.delivery, s.resolution ?? null) as res (res)}
 				<button
@@ -1004,6 +997,14 @@
 				>
 			{/each}
 		</div>
+		<ResolutionHint
+			from={s.delivery}
+			disabled={busy}
+			onprogress={() => {
+				askResolution = false;
+				runMove({ to: 'in_progress' });
+			}}
+		/>
 	</Dialog>
 {/if}
 

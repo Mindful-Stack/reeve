@@ -1165,9 +1165,10 @@ async function expectTablesScrollInside(page: Page, scope: string, count: number
 	}
 }
 
-/** The scroll shadows of a wrapper that scrolls, as far as computed style and scroll geometry show them: four
- *  gradients, the two covers in the colour of the nearest surface behind the wrapper (the page, a drawer, a raised
- *  panel) and attached to the content, the two shadows in the --table-shadow token and attached to the wrapper; and the
+/** The scroll shadow of a wrapper that scrolls, as far as computed style and scroll geometry show it: two
+ *  gradients, the cover in the colour of the nearest surface behind the wrapper (the page, a drawer, a raised
+ *  panel) and attached to the content, the shadow in the --table-shadow token and attached to the wrapper (both on
+ *  the right: the sticky first column is the cue on the left); and the
  *  wrapper really scrolls from one end to the other, which is what moves a cover off its shadow.
  *  What this cannot catch, short of comparing pixels: that the cover is painted over the shadow (the layer order), that
  *  it hides the whole of it at a scroll end, how strong the shadow looks on a given surface, and whether a cell's own
@@ -1204,21 +1205,76 @@ async function expectScrollShadows(wrap: Locator): Promise<{ shadow: string; sur
 	});
 	// Colours hold commas of their own: split on the gradients, not on every comma.
 	const gradients = m.image.split(/,\s*(?=linear-gradient\()/);
-	expect(gradients).toHaveLength(4);
-	expect(m.attachment).toBe('local, local, scroll, scroll');
-	expect(m.repeat).toBe('no-repeat, no-repeat, no-repeat, no-repeat');
+	expect(gradients).toHaveLength(2);
+	expect(m.attachment).toBe('local, scroll');
+	expect(m.repeat).toBe('no-repeat, no-repeat');
 	expect(m.surface, 'a surface paints behind the wrapper').not.toBe('rgba(0, 0, 0, 0)');
-	expect(gradients[0], 'the left cover is the surface behind').toBe(`linear-gradient(to right, ${m.surface} 35%, rgba(0, 0, 0, 0))`);
-	expect(gradients[1], 'the right cover is the surface behind').toBe(`linear-gradient(to left, ${m.surface} 35%, rgba(0, 0, 0, 0))`);
+	expect(gradients[0], 'the cover is the surface behind').toBe(`linear-gradient(to left, ${m.surface} 35%, rgba(0, 0, 0, 0))`);
 	expect(m.shadow).not.toBe('');
-	expect(gradients[2]).toBe(`linear-gradient(to right, ${m.shadow}, rgba(0, 0, 0, 0))`);
-	expect(gradients[3]).toBe(`linear-gradient(to left, ${m.shadow}, rgba(0, 0, 0, 0))`);
+	expect(gradients[1]).toBe(`linear-gradient(to left, ${m.shadow}, rgba(0, 0, 0, 0))`);
 	// Start, middle and end: nothing behind at the start, the whole overflow behind at the end.
 	expect(m.max).toBeGreaterThan(0);
 	expect(m.at[0]).toBe(0);
 	expect(Math.abs(m.at[1] - m.max / 2)).toBeLessThanOrEqual(1);
 	expect(Math.abs(m.at[2] - m.max)).toBeLessThanOrEqual(1);
 	return { shadow: m.shadow, surface: m.surface };
+}
+
+/** The first column of a wrapper that scrolls stays in view: scrolled to the end, each row's first cell sits at the
+ *  wrapper's left edge (within a pixel), paints the opaque `surface` (never transparent), and is what a pointer over it
+ *  hits, not a column sliding underneath. Rows in the viewport only (a pointer cannot hit the rest). */
+async function expectStickyFirstColumn(wrap: Locator, surface: string): Promise<void> {
+	const m = await wrap.evaluate(async (w) => {
+		w.scrollLeft = w.scrollWidth;
+		await new Promise((r) => requestAnimationFrame(r));
+		const edge = w.getBoundingClientRect().left;
+		const rows = [...w.querySelectorAll('tr')].map((tr) => {
+			const cell = tr.firstElementChild as HTMLElement;
+			const r = cell.getBoundingClientRect();
+			const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+			return {
+				offset: r.left - edge,
+				bg: getComputedStyle(cell).backgroundColor,
+				visible: r.top >= 0 && r.bottom <= window.innerHeight,
+				hit: hit === cell || cell.contains(hit)
+			};
+		});
+		const scrolled = w.scrollLeft;
+		w.scrollLeft = 0;
+		return { rows, scrolled };
+	});
+	expect(m.scrolled, 'the wrapper really scrolled').toBeGreaterThan(0);
+	expect(m.rows.length).toBeGreaterThan(1);
+	for (const r of m.rows) {
+		expect(Math.abs(r.offset), 'the first cell stays at the wrapper edge').toBeLessThanOrEqual(1);
+		expect(r.bg).toBe(surface);
+		expect(r.bg).not.toBe('rgba(0, 0, 0, 0)');
+	}
+	const seen = m.rows.filter((r) => r.visible);
+	expect(seen.length).toBeGreaterThan(0);
+	for (const r of seen) expect(r.hit, 'the first cell is what the pointer hits').toBe(true);
+}
+
+/** Every column of a wrapper is fully visible (and not under the sticky first column) at some scroll position. */
+async function expectEveryColumnReachable(wrap: Locator): Promise<void> {
+	const unreachable = await wrap.evaluate(async (w) => {
+		const cells = [...w.querySelector('tr')!.children] as HTMLElement[];
+		const seen = new Set<number>();
+		const max = w.scrollWidth - w.clientWidth;
+		for (let left = 0; left <= max + 24; left += 24) {
+			w.scrollLeft = Math.min(left, max);
+			await new Promise((r) => requestAnimationFrame(r));
+			const box = w.getBoundingClientRect();
+			cells.forEach((cell, i) => {
+				const r = cell.getBoundingClientRect();
+				const hit = document.elementFromPoint(Math.min(Math.max(r.left + r.width / 2, box.left + 1), box.right - 1), r.top + r.height / 2);
+				if (r.right <= box.right + 1 && r.left >= box.left - 1 && (hit === cell || cell.contains(hit))) seen.add(i);
+			});
+		}
+		w.scrollLeft = 0;
+		return cells.map((_, i) => i).filter((i) => !seen.has(i));
+	});
+	expect(unreachable, 'columns that never come into view').toEqual([]);
 }
 
 /** The text of every element `selector` matches stays inside that element's parent: no line of it crosses the
@@ -1270,9 +1326,11 @@ test('a wide table in a brief scrolls inside its wrapper on a phone, and only a 
 	await page.emulateMedia({ colorScheme: 'light' });
 	const light = await expectScrollShadows(wraps.nth(0));
 	expect(light.shadow).toMatch(/^rgb\(/);
+	await expectStickyFirstColumn(wraps.nth(0), light.surface);
 	await page.emulateMedia({ colorScheme: 'dark' });
 	const dark = await expectScrollShadows(wraps.nth(0));
 	expect(dark.surface).not.toBe(light.surface);
+	await expectStickyFirstColumn(wraps.nth(0), dark.surface);
 	expect(dark.shadow, 'a translucent shadow in dark').toMatch(/(\/ 0\.\d+\)|rgba\(.*, 0\.\d+\))$/);
 	await page.emulateMedia({ colorScheme: null });
 	// With room for the table, its wrapper stops being a tab stop.
@@ -1364,7 +1422,8 @@ test('a wide table in a description or a comment scrolls inside its wrapper: the
 		// In a comment the table keeps the comment's own, tighter, spacing between blocks.
 		expect(await page.locator(`${drawer} .comment-body [data-table-scroll]`).evaluate((w) => getComputedStyle(w).margin)).toBe('8px 0px 0px');
 		// The covers take the drawer's own surface.
-		await expectScrollShadows(page.locator(`${drawer} .brief [data-table-scroll]`));
+		const drawerSurface = await expectScrollShadows(page.locator(`${drawer} .brief [data-table-scroll]`));
+		await expectStickyFirstColumn(page.locator(`${drawer} .brief [data-table-scroll]`), drawerSurface.surface);
 		// A decision's thread, in the decision drawer.
 		await page.goto(`/decisions?decision=${decision.id}`);
 		const decisionDrawer = '[data-testid="decision-drawer"]';
@@ -1382,6 +1441,7 @@ test('a wide table in a description or a comment scrolls inside its wrapper: the
 	// A decision's row is a raised panel: the covers are that panel's colour, not the page's.
 	const raised = await expectScrollShadows(page.locator('.decision-list .comment-body [data-table-scroll]'));
 	expect(raised.surface).not.toBe((await expectScrollShadows(page.locator('.brief [data-table-scroll]').first())).surface);
+	await expectStickyFirstColumn(page.locator('.decision-list .comment-body [data-table-scroll]'), raised.surface);
 	// A phone has no queue list to pick from: pick the item with room for the list, then narrow the page.
 	await page.setViewportSize({ width: 1440, height: 800 });
 	await page.goto('/triage');
@@ -1441,6 +1501,9 @@ test('on paper a wide table fits the page and wraps, a small one keeps its width
 	expect(Math.abs(m[1].table - m[1].wrap)).toBeLessThanOrEqual(1);
 	// A small table is not stretched across the sheet.
 	expect(m[2].table).toBeLessThan(120);
+	for (const position of await wraps.evaluateAll((all) => all.map((w) => getComputedStyle(w.querySelector('tr')!.firstElementChild!).position))) {
+		expect(position, 'nothing scrolls on paper, so nothing sticks').toBe('static');
+	}
 	expect(m[0].headers).toEqual(['Step: 1', 'User: 1', 'Phone: 1', 'Watch: 1', 'System: 1', 'Notes: 1']);
 	expect(m[1].headers).toEqual(['Step: 1', 'What it checks: 1']);
 	expect(m[2].headers).toEqual(['a: 1', 'b: 1']);
@@ -2035,4 +2098,62 @@ test('a new initiative starts from the default brief template, which is made on 
 		await expect(page.locator('article', { hasText: name })).toHaveCount(0);
 		await expect(page.locator('summary:focus')).toHaveCount(1);
 	}
+});
+
+test('a first column of long sentences does not hide the others: every column comes into view on a phone', async ({ page }) => {
+	const sentence = 'The design file for the meeting point flow, and everything the group said about it at the workshop on Thursday, kept for the retro';
+	const rows = `${`| ${sentence} | Opens the group | Shows the map with every member | Buzz | Computes the point | Notes |\n`.repeat(2)}`;
+	const ini = await post<{ key: string }>(page, '/api/v1/initiatives', {
+		idempotency_key: crypto.randomUUID(),
+		title: `Table sticky smoke ${crypto.randomUUID().slice(0, 6)}`,
+		horizon: 'Later',
+		brief: `| Source | User | Phone | Watch | System | Notes |\n|---|---|---|:---:|---|---|\n${rows}`
+	});
+	for (const width of [360, 520]) {
+		await page.setViewportSize({ width, height: 800 });
+		await page.goto(`/initiatives/${ini.key}`);
+		const wrap = page.locator('.brief [data-table-scroll]');
+		await expect(wrap).toHaveAttribute('tabindex', '0');
+		const first = await wrap.evaluate((w) => w.querySelector('tr')!.firstElementChild!.getBoundingClientRect().width / w.clientWidth);
+		expect(first, 'the sticky column leaves room for the rest').toBeLessThan(0.6);
+		await expectEveryColumnReachable(wrap);
+	}
+});
+
+async function deliveryOf(page: Page, key: string): Promise<string> {
+	const res = await page.request.get(`/api/v1/stories/${key}`, { headers });
+	return ((await res.json()) as { value: { delivery: string } }).value.delivery;
+}
+
+test('moving a ready story from todo to done explains the rule and moves it to In progress instead', async ({ page }) => {
+	const s = await post<{ key: string }>(page, '/api/v1/stories', {
+		idempotency_key: crypto.randomUUID(), title: `Done hint smoke ${crypto.randomUUID().slice(0, 6)}`, kind: 'chore', criteria: ['it moves'], labels: [], epic: EPIC
+	});
+	await page.goto(`/board?story=${s.key}`);
+	const drawer = page.getByTestId('story-drawer');
+	await drawer.getByRole('button', { name: new RegExp(`^Move ${s.key}, now To do`) }).click();
+	await page.getByRole('menuitem', { name: 'Move to Done' }).click();
+	const dialog = page.getByRole('dialog');
+	await expect(dialog.getByRole('button', { name: 'dropped' })).toBeVisible();
+	await expect(dialog.getByRole('button', { name: 'completed' })).toHaveCount(0);
+	await expect(dialog).toContainText('From To do, only dropped is.');
+	await dialog.getByRole('button', { name: 'Move to In progress instead' }).click();
+	await expect(dialog).toBeHidden();
+	await expect(drawer.getByRole('button', { name: new RegExp(`^Move ${s.key}, now In progress`) })).toBeVisible();
+	expect(await deliveryOf(page, s.key)).toBe('in_progress');
+});
+
+test('the done hint on an unready story meets the readiness gate: the override prompt appears and nothing moves', async ({ page }) => {
+	const s = await chore(page, `Done hint gate smoke ${crypto.randomUUID().slice(0, 6)}`);
+	await page.goto(`/board?story=${s.key}`);
+	const drawer = page.getByTestId('story-drawer');
+	await drawer.getByRole('button', { name: new RegExp(`^Move ${s.key}, now To do`) }).click();
+	await page.getByRole('menuitem', { name: 'Move to Done' }).click();
+	await page.getByRole('dialog').getByRole('button', { name: 'Move to In progress instead' }).click();
+	const prompt = page.getByRole('dialog');
+	await expect(prompt.getByLabel('Reason')).toBeVisible();
+	await prompt.getByRole('button', { name: 'Cancel' }).click();
+	await expect(prompt).toBeHidden();
+	await expect(drawer.getByRole('button', { name: new RegExp(`^Move ${s.key}, now To do`) })).toBeVisible();
+	expect(await deliveryOf(page, s.key)).toBe('todo');
 });

@@ -329,14 +329,13 @@ textarea[data-drop] {
 	max-width: 100%;
 	margin: 0.75rem 0;
 	overflow-x: auto;
-	/* A shadow on each side that has more table to scroll to (an overlay scrollbar shows nothing until touched). The
-	   two shadows stay at the wrapper's edges; the two covers, in the colour of the surface behind, travel with the
-	   table and hide a shadow once that end is reached. A container on another surface sets --table-surface. The
-	   shadow is --table-shadow: the line colour, faded in dark, where the full colour reads as a solid stripe. */
+	/* A shadow on the right while there is more table to scroll to (an overlay scrollbar shows nothing until touched).
+	   The shadow stays at the wrapper's edge; the cover, in the colour of the surface behind, travels with the table and
+	   hides the shadow once that end is reached. The left edge needs none: the first column is sticky and always shows
+	   its own edge. A container on another surface sets --table-surface. The shadow is --table-shadow: the line colour,
+	   faded in dark, where the full colour reads as a solid stripe. */
 	background:
-		linear-gradient(to right, var(--table-surface, var(--background)) 35%, transparent) left / 2.25rem 100% no-repeat local,
 		linear-gradient(to left, var(--table-surface, var(--background)) 35%, transparent) right / 2.25rem 100% no-repeat local,
-		linear-gradient(to right, var(--table-shadow), transparent) left / 0.625rem 100% no-repeat scroll,
 		linear-gradient(to left, var(--table-shadow), transparent) right / 0.625rem 100% no-repeat scroll;
 }
 [data-table-scroll] table {
@@ -373,13 +372,21 @@ textarea[data-drop] {
 }
 /* The first column stays in view while the table scrolls sideways. It needs a surface of its own: the cells are
    otherwise see-through, and the columns that slide under it would show. --table-surface follows the theme (and a
-   container on another surface sets it, as for the scroll covers above). The header's wash is laid over that surface. */
+   container on another surface sets it, as for the scroll cover above). The header's wash is laid over that surface. */
 [data-table-scroll] :is(th, td):first-child {
 	position: sticky;
-	left: 0;
+	/* One pixel past the edge, so scrolled content does not show through the strip a rounded scroll offset leaves. */
+	left: -1px;
+	/* A first column wider than the scroll area would cover every other column at every scroll position. */
+	max-width: 40vw;
 	background-color: var(--table-surface, var(--background));
 	/* border-collapse borders do not travel with a sticky cell: an inset line stands in for the right edge. */
 	box-shadow: inset -1px 0 var(--line);
+	/* The inset line is the divider: the borders on both sides of it would draw a second one. */
+	border-right: none;
+}
+[data-table-scroll] :is(th, td):nth-child(2) {
+	border-left: none;
 }
 [data-table-scroll] th:first-child {
 	background-image: linear-gradient(color-mix(in srgb, var(--foreground) 7%, transparent), color-mix(in srgb, var(--foreground) 7%, transparent));
@@ -405,6 +412,7 @@ textarea[data-drop] {
 	}
 	[data-table-scroll] :is(th, td):first-child {
 		position: static;
+		max-width: none;
 		box-shadow: none;
 	}
 }

@@ -4,10 +4,10 @@
 <script lang="ts">
 	import type { Column } from '#lib/board.ts';
 
-	let { from, onprogress }: { from: Column; onprogress: () => void } = $props();
+	let { from, onprogress, disabled = false }: { from: Column; onprogress: () => void; disabled?: boolean } = $props();
 </script>
 
 {#if from === 'todo'}
-	<p>Completed needs the item to have been in active work, so only dropped is offered from To do.</p>
-	<p><button type="button" onclick={onprogress}>Move to In progress instead</button></p>
+	<p>Completed is only offered from an active state (In progress, In review or Testing). From To do, only dropped is.</p>
+	<p><button type="button" {disabled} onclick={onprogress}>Move to In progress instead</button></p>
 {/if}
