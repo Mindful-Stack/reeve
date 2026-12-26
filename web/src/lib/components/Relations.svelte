@@ -51,8 +51,9 @@
 	/** What is listed: the host's lists. A write's answer is assigned over them and shows until the host passes its
 	 *  next read, which replaces it. An answer that arrives after the host passed a read is not assigned: that read is
 	 *  the newer one (a live reload, with what someone else added meanwhile), and it stays while the refetch that
-	 *  `onchanged` asks for runs, and if that refetch fails. An add then puts the one row it added on that read, so a
-	 *  confirmed addition is never hidden (by a read from before it, or by an equal read). */
+	 *  `onchanged` asks for runs, and if that refetch fails. A forward add then merges the one row it added into that
+	 *  read, so a confirmed addition is never hidden (by a read from before it, or by an equal read); a reverse add
+	 *  replaces that read with a fresh one instead. */
 	let shownLinks = $derived(hostLinks);
 	let shownWeb = $derived(hostWeb);
 	const groups = $derived(groupLinks(shownLinks));
