@@ -74,7 +74,7 @@ impl Between {
     fn assert_fired(&self, what: &str) {
         assert!(
             self.fired.swap(false, Ordering::SeqCst),
-            "{what}: the other write landed before the answer was built"
+            "{what}: the other write did not land while the answer was built"
         );
     }
 

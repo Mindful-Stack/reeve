@@ -10,6 +10,14 @@ impl UrgencyRepo for PgPlanningRepo {
     ) -> Result<Vec<MarkFact>, RepoError> {
         urgent_marks_in(tx).await
     }
+    async fn urgent_mark_of_in(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        item: ItemType,
+        key: &Key,
+    ) -> Result<Option<UrgentMark>, RepoError> {
+        urgent_mark_of_in(tx, item, key).await
+    }
     async fn set_urgent_mark(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -81,6 +89,25 @@ async fn urgent_marks_in(tx: Tx<'_, '_>) -> Result<Vec<MarkFact>, RepoError> {
             })
         })
         .collect()
+}
+
+async fn urgent_mark_of_in(
+    tx: Tx<'_, '_>,
+    item: ItemType,
+    k: &Key,
+) -> Result<Option<UrgentMark>, RepoError> {
+    let row = sqlx::query(&format!(
+        "SELECT urgent_at, urgent_by, urgent_reason FROM {} WHERE key = $1 AND urgent_at IS NOT NULL",
+        table(item)
+    ))
+    .bind(k.to_string())
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(row.map(|r| UrgentMark {
+        at: r.get::<DateTime<Utc>, _>("urgent_at"),
+        by: r.get("urgent_by"),
+        reason: r.get("urgent_reason"),
+    }))
 }
 
 async fn set_urgent_mark(

@@ -239,15 +239,7 @@ impl Handlers {
         key: &Key,
     ) -> Result<WrittenItem, HandlerError> {
         let keys = std::slice::from_ref(key);
-        let mark = Some(
-            self.ports
-                .urgency
-                .urgent_marks_in(tx)
-                .await?
-                .into_iter()
-                .find(|m| m.item == item && &m.key == key)
-                .map(|m| m.mark),
-        );
+        let mark = Some(self.ports.urgency.urgent_mark_of_in(tx, item, key).await?);
         Ok(match item {
             ItemType::Story => {
                 let story = self.written_story_in(tx, key).await?;
