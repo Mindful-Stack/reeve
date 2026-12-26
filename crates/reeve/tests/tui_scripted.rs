@@ -518,12 +518,14 @@ async fn an_epic_mark_elsewhere_refetches_and_marks_the_descendant() {
 
 /// How many characters `escaped_by_line` yields and the sum of their code points; a change to the copy below changes
 /// one or both (the sum tells one character swapped for another). `terminal.rs`'s
-/// `line_escapes_79_characters_as_the_tui_pins_copy_says` pins the same two numbers on the original.
+/// `line_escapes_465_characters_as_the_tui_pins_copy_says` pins the same two numbers on the 79 characters of the
+/// original that are not among the invisible ones added for GRA-993.
 const COUNT: usize = 79;
 const SUM: u32 = 114_019;
 
-/// What `terminal::line` escapes. This mirrors `escaped_in_line` in `crates/reeve/src/terminal.rs` (a private module,
-/// so it is copied) and must be kept equal to it.
+/// What `terminal::line` escaped before the invisible characters of GRA-993 were added (controls, the two separators and
+/// the bidirectional controls). This mirrors that part of `escaped_in_line` in `crates/reeve/src/terminal.rs` (a
+/// private module, so it is copied); the invisible ones are not drawn-or-dropped by the TUI the same way (GRA-1481).
 fn escaped_in_line(c: char) -> bool {
     c.is_control()
         || matches!(
