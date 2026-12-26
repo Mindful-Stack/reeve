@@ -6,7 +6,8 @@ use reeve_protocol::{ApplyPlan, PlanApplied};
 /// Shared by `POST /api/v1/plans`. An initiative's owner must be an allowed user, as on `POST /initiatives`
 /// (`allowed_owner`): who is allowed is identity's to say and planning has no port to ask (kb/ADR-0010), so the
 /// server hands the handler this check, and its refusals join the plan's other validation problems in one list,
-/// before anything is written. A blank owner is no owner and is not judged.
+/// before anything is written. A blank owner is no owner and is not judged, nor is the owner of an initiative an
+/// earlier apply of the plan already created (a replay leaves it as stored).
 pub(crate) async fn apply_plan(
     state: &AppState,
     who: &Acting<'_>,

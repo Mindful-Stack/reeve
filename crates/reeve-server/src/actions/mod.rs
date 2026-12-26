@@ -156,7 +156,10 @@ impl Acting<'_> {
 
 /// An owner (a story's, an initiative's) must be an allowed user (allowed by the floor or a database entry): an
 /// owner nobody can sign in as would hold work no one can pick up. The refusal repeats the owner bounded
-/// (`text::echo`), so however long it is, the words after it are still said.
+/// (`text::echo`), so however long it is, the words after it are still said. An allowed owner must also be an email
+/// address an admin could allow (`parse_email`): an allowed domain admits any local part, a control character too,
+/// which the database would refuse after earlier writes. Judged after the allowlist, so a refused outsider of any
+/// length still hears the bounded "not an allowed user".
 pub(super) fn allowed_owner(
     policy: &AccessPolicy,
     owner: Option<String>,
@@ -169,7 +172,11 @@ pub(super) fn allowed_owner(
             ))
             .into())
         }
-        other => Ok(other),
+        Some(o) => match reeve_identity::parse_email(&o) {
+            Ok(_) => Ok(Some(o)),
+            Err(m) => Err(reeve_planning::HandlerError::Validation(m).into()),
+        },
+        None => Ok(None),
     }
 }
 

@@ -1327,3 +1327,92 @@ async fn an_owner_problem_joins_the_plans_other_validation_problems() {
     );
     assert_eq!(rows(&h, "initiatives").await, 0);
 }
+
+/// An owner on an allowed domain that is not an email address (here a NUL in the local part) is refused before
+/// anything is written. Catches: the allowlist check passing any local part on an allowed domain, so PostgreSQL
+/// refuses the NUL with a 500 after the plan's first initiative has committed.
+#[tokio::test]
+async fn a_plan_whose_initiative_owner_is_not_an_email_address_writes_nothing() {
+    let h = harness().await;
+    let (st, b) = post(
+        &h,
+        "/api/v1/plans",
+        json!({
+            "id": "o-nul",
+            "initiatives": [
+                {"name": "ok", "title": "Fine", "horizon": "Now", "owner": "anna@example.com"},
+                {"name": "nul", "title": "Malformed", "horizon": "Now", "owner": "bad\u{0000}@example.com"}
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(st, 400, "{b}");
+    assert_eq!(b["code"], "validation");
+    assert!(
+        b["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("initiative \"nul\": "),
+        "{b}"
+    );
+    assert_eq!(rows(&h, "initiatives").await, 0, "nothing is written");
+}
+
+/// A same-id replay resumes after the owner of an initiative it already created lost their grant: only an
+/// initiative the plan still has to create has its owner judged, and the stored owner is left as it was.
+/// Catches: the owner check refusing the replay of a plan whose initiative the earlier apply already made.
+#[tokio::test]
+async fn a_replay_resumes_after_an_initiative_owners_grant_is_removed() {
+    let h = harness().await;
+    let (st, b) = post(
+        &h,
+        "/api/v1/access/entries",
+        json!({"kind": "email", "value": "ada@partner.org"}),
+    )
+    .await;
+    assert_eq!(st, 200, "{b}");
+    let plan = json!({
+        "id": "o-replay",
+        "initiatives": [{"name": "ada", "title": "Ada's", "horizon": "Now", "owner": "ada@partner.org"}]
+    });
+    let (st, b) = post(&h, "/api/v1/plans", plan.clone()).await;
+    assert_eq!(st, 200, "{b}");
+    assert_eq!(b["value"]["items"][0]["created"], true);
+
+    let (st, b) = call(
+        &h.app,
+        Some(&h.admin_token),
+        "DELETE",
+        "/api/v1/access/entries/email/ada@partner.org",
+        None,
+    )
+    .await;
+    assert_eq!(st, 200, "{b}");
+    let (st, b) = post(&h, "/api/v1/plans", plan).await;
+    assert_eq!(st, 200, "the replay resumes: {b}");
+    assert_eq!(b["value"]["items"][0]["created"], false);
+    let stored: Vec<Option<String>> = sqlx::query_scalar("SELECT owner FROM initiatives")
+        .fetch_all(&h.state.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, vec![Some("ada@partner.org".to_string())]);
+
+    // A new initiative in the same plan still has its owner judged.
+    let (st, b) = post(
+        &h,
+        "/api/v1/plans",
+        json!({
+            "id": "o-replay",
+            "initiatives": [
+                {"name": "ada", "title": "Ada's", "horizon": "Now", "owner": "ada@partner.org"},
+                {"name": "new", "title": "New", "horizon": "Now", "owner": "ada@partner.org"}
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(st, 400, "{b}");
+    assert_eq!(
+        b["message"],
+        "initiative \"new\": ada@partner.org is not an allowed user"
+    );
+}

@@ -1923,52 +1923,41 @@ async fn an_initiative_owner_must_be_an_allowed_user() {
         "/api/v1/initiatives/{}",
         b["value"]["key"].as_str().unwrap()
     );
-    let (st, b) = send(
-        "POST",
-        "/api/v1/plans".into(),
-        json!({"id":"owner-plan","initiatives":[{"name":"planned","title":"Planned","horizon":"Now","owner":EVE}]}),
-    )
-    .await;
-    assert_eq!(st, 400, "plan apply judges the owner too: {b}");
-    let (st, b) = send(
-        "POST",
-        "/api/v1/import/initiatives".into(),
-        json!({"external_ref":"JPD-2","title":"Imported too","brief":null,"horizon":"Now",
-               "target_month":null,"owner":EVE,"discovery_complete":false}),
-    )
-    .await;
-    assert_eq!(st, 200, "{b}");
-    let imported_too = format!(
-        "/api/v1/initiatives/{}",
-        b["value"]["key"].as_str().unwrap()
-    );
 
     // A stored owner who is not allowed: kept by an edit that does not name the owner, refused when named again,
     // and removed by a clear.
-    for path in [imported, imported_too] {
-        let (_, stored) = call(&h.app, Some(&h.admin_token), "GET", &path, None).await;
-        assert_eq!(
-            stored["value"]["owner"], EVE,
-            "the control, {path}: {stored}"
-        );
-        let v = stored["value"]["version"].as_i64().unwrap();
-        let (st, b) = send(
-            "PATCH",
-            path.clone(),
-            json!({"version":v,"title":"Renamed"}),
-        )
-        .await;
-        assert_eq!(st, 200, "{path}: {b}");
-        assert_eq!(
-            b["value"]["owner"], EVE,
-            "a title-only edit keeps the stored owner"
-        );
-        let (st, b) = send("PATCH", path.clone(), json!({"version":v + 1,"owner":EVE})).await;
-        assert_eq!(st, 400, "naming that owner again is judged: {b}");
-        let (st, b) = send("PATCH", path.clone(), json!({"version":v + 1,"owner":null})).await;
-        assert_eq!(st, 200, "{path}: {b}");
-        assert_eq!(b["value"]["owner"], serde_json::Value::Null);
-    }
+    let (_, stored) = call(&h.app, Some(&h.admin_token), "GET", &imported, None).await;
+    assert_eq!(
+        stored["value"]["owner"], EVE,
+        "the control, {imported}: {stored}"
+    );
+    let v = stored["value"]["version"].as_i64().unwrap();
+    let (st, b) = send(
+        "PATCH",
+        imported.clone(),
+        json!({"version":v,"title":"Renamed"}),
+    )
+    .await;
+    assert_eq!(st, 200, "{imported}: {b}");
+    assert_eq!(
+        b["value"]["owner"], EVE,
+        "a title-only edit keeps the stored owner"
+    );
+    let (st, b) = send(
+        "PATCH",
+        imported.clone(),
+        json!({"version":v + 1,"owner":EVE}),
+    )
+    .await;
+    assert_eq!(st, 400, "naming that owner again is judged: {b}");
+    let (st, b) = send(
+        "PATCH",
+        imported.clone(),
+        json!({"version":v + 1,"owner":null}),
+    )
+    .await;
+    assert_eq!(st, 200, "{imported}: {b}");
+    assert_eq!(b["value"]["owner"], serde_json::Value::Null);
 }
 
 /// A target month a request names must be `YYYY-MM` with a month 01 to 12, on create and on edit: anything else

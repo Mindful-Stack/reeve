@@ -84,7 +84,7 @@ impl Handlers {
         i: ImportInitiative,
     ) -> Result<Imported, HandlerError> {
         let r = check_item_ref(&i.external_ref, &self.settings.key_prefix)?;
-        // A blank owner is no owner (kb/ADR-0027 R6), as for a story below.
+        // A blank owner is no owner (lore/knowledge/domain/planning.md, on initiative owners), as for a story below.
         let owner = i
             .owner
             .map(|e| reeve_protocol::normalise_email(&e))
