@@ -786,6 +786,12 @@ mod tests {
             server_error(ErrorCode::Validation, "first\nsecond").1,
             "Validation first\n  second"
         );
+        // The helper drops long text whole before it looks for controls, so the escaping is asserted here: an escape,
+        // a direction override and a lone carriage return (a line break, continued like the others).
+        assert_eq!(
+            server_error(ErrorCode::Validation, "a\u{1b}[2J\rb\u{202e}\nc").1,
+            "Validation a\\u{1b}[2J\n  b\\u{202e}\n  c"
+        );
     }
 
     /// A transport or decoding error as standard error shows it (`decode_error`'s second half): it quotes the server's
