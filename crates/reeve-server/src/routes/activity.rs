@@ -36,6 +36,10 @@ async fn list(
             "limit must be between 1 and 500".into(),
         ));
     }
+    // The role the extractor read may be older than an entry committed since; the list takes it again, bounded.
+    let viewer = Viewer::now(&s, c.secret(), c.1)
+        .await?
+        .ok_or(AppError::Unauthenticated)?;
     let rows = s
         .activity
         .list(ActivityFilter {
@@ -45,12 +49,44 @@ async fn list(
             since: q.since,
             limit: q.limit,
             after_id: None,
-            up_to_id: None,
-            accounts: account_entries_for(&c.0),
+            up_to_id: Some(viewer.ceiling),
+            accounts: viewer.accounts,
         })
         .await
         .map_err(|e| AppError::Internal(e.into()))?;
     Ok(ok(rows.into_iter().map(to_dto).collect()))
+}
+
+/// What a reader may see of the log now: the newest id committed before its role was read, and the account entries
+/// that role allows. Reading the id first bounds every page by it, so an entry written after a demotion is never
+/// shown to the demoted reader (ids commit in order). `None` when the secret no longer authenticates.
+pub(crate) struct Viewer {
+    pub ceiling: i64,
+    pub accounts: AccountEntries,
+}
+
+impl Viewer {
+    pub(crate) async fn now(
+        s: &AppState,
+        secret: &str,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Option<Self>, AppError> {
+        let ceiling = s
+            .activity
+            .max_id()
+            .await
+            .map_err(|e| AppError::Internal(e.into()))?;
+        // Re-read, never cached (kb/ADR-0015 R5): the principal carries the role this policy gives now.
+        let policy = s.access.load(&s.identity).await?;
+        match reeve_identity::authenticate_api(&*s.tokens, &policy, secret, at).await {
+            Ok(p) => Ok(Some(Self {
+                ceiling,
+                accounts: account_entries_for(&p),
+            })),
+            Err(reeve_identity::AuthError::Db(e)) => Err(AppError::from(e)),
+            Err(_) => Ok(None),
+        }
+    }
 }
 
 /// Which account entries `p` may read (kb/ADR-0019 R6): an admin every one, anyone else those about itself. Shared

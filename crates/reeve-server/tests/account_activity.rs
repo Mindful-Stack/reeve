@@ -7,6 +7,8 @@ use axum::http::Request;
 use common::*;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const CAROL: &str = "carol@example.com";
@@ -166,29 +168,41 @@ async fn a_members_page_is_filled_from_entries_it_may_see() {
     assert_eq!(page[0]["entity_type"], "initiative", "{page:?}");
 }
 
-/// Reads chunks until a blank line ends a frame, skipping keep-alive comments; `None` when the body ends.
-async fn next_frame(body: &mut BodyDataStream) -> Option<String> {
-    let mut buf = String::new();
-    loop {
-        let chunk = body.next().await?.ok()?;
-        buf.push_str(&String::from_utf8_lossy(&chunk).replace("\r\n", "\n"));
-        while let Some(end) = buf.find("\n\n") {
-            let raw: String = buf.drain(..end + 2).collect();
-            let frame = raw
-                .lines()
-                .filter(|l| !l.is_empty() && !l.starts_with(':'))
-                .collect::<Vec<_>>()
-                .join("\n");
-            if !frame.is_empty() {
-                return Some(frame);
+/// An event stream's body and the bytes read past the last frame, kept so a chunk holding two frames loses neither.
+struct Frames {
+    body: BodyDataStream,
+    buf: String,
+}
+
+impl Frames {
+    /// Reads chunks until a blank line ends a frame, skipping keep-alive comments; `None` when the body ends.
+    async fn next(&mut self) -> Option<String> {
+        loop {
+            while let Some(end) = self.buf.find("\n\n") {
+                let raw: String = self.buf.drain(..end + 2).collect();
+                let frame = raw
+                    .lines()
+                    .filter(|l| !l.is_empty() && !l.starts_with(':'))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !frame.is_empty() {
+                    return Some(frame);
+                }
             }
+            let chunk = self.body.next().await?.ok()?;
+            self.buf
+                .push_str(&String::from_utf8_lossy(&chunk).replace("\r\n", "\n"));
         }
     }
 }
 
-async fn open_stream(h: &Harness, token: &str) -> BodyDataStream {
+async fn open_stream(h: &Harness, token: &str) -> Frames {
+    open_stream_on(&h.app, token).await
+}
+
+async fn open_stream_on(app: &axum::Router, token: &str) -> Frames {
     let res = call_raw(
-        &h.app,
+        app,
         Request::get("/api/v1/events")
             .header("authorization", format!("Bearer {token}"))
             .header("last-event-id", "0")
@@ -197,14 +211,17 @@ async fn open_stream(h: &Harness, token: &str) -> BodyDataStream {
     )
     .await;
     assert_eq!(res.status(), 200);
-    res.into_body().into_data_stream()
+    Frames {
+        body: res.into_body().into_data_stream(),
+        buf: String::new(),
+    }
 }
 
 /// Every activity frame's data up to and including the entry about initiative `title`, the sentinel written last.
-async fn frames_until(body: &mut BodyDataStream, title: &str) -> Vec<Value> {
+async fn frames_until(body: &mut Frames, title: &str) -> Vec<Value> {
     let mut got = Vec::new();
     loop {
-        let frame = tokio::time::timeout(Duration::from_secs(10), next_frame(body))
+        let frame = tokio::time::timeout(Duration::from_secs(10), body.next())
             .await
             .expect("a frame before the sentinel")
             .expect("the stream stays open");
@@ -399,11 +416,9 @@ impl reeve_identity::AccessStore for DemoteDuringLoad {
     }
 }
 
-/// Catches a batch that is not bounded by the newest id read before the policy: bob's poll reads a policy that still
-/// makes him admin, and carol's `token_issued` is committed after he was demoted, so it must never reach him.
-#[tokio::test]
-async fn an_entry_written_after_a_demotion_never_reaches_the_demoted_stream() {
-    let h = harness_patched(|c| c.events.poll_ms = 50).await;
+/// Bob made admin, and an app whose access store revokes that grant, writes carol's `token_issued` and a sentinel
+/// `demoted` while the next armed policy load is in flight, then hands back the policy that still makes bob admin.
+async fn demoting_app(h: &Harness) -> (axum::Router, Arc<AtomicBool>) {
     let (st, body) = call(
         &h.app,
         Some(&h.admin_token),
@@ -413,16 +428,24 @@ async fn an_entry_written_after_a_demotion_never_reaches_the_demoted_stream() {
     )
     .await;
     assert_eq!(st, 200, "{body}");
-    let armed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let armed = Arc::new(AtomicBool::new(false));
     let mut racing = h.state.clone();
-    racing.access = std::sync::Arc::new(DemoteDuringLoad {
+    racing.access = Arc::new(DemoteDuringLoad {
         inner: h.state.access.clone(),
         armed: armed.clone(),
         state: h.state.clone(),
         admin_app: h.app.clone(),
         admin_token: h.admin_token.clone(),
     });
-    let racing_app = reeve_server::app(racing);
+    (reeve_server::app(racing), armed)
+}
+
+/// Catches a batch that is not bounded by the newest id read before the policy: bob's poll reads a policy that still
+/// makes him admin, and carol's `token_issued` is committed after he was demoted, so it must never reach him.
+#[tokio::test]
+async fn an_entry_written_after_a_demotion_never_reaches_the_demoted_stream() {
+    let h = harness_patched(|c| c.events.poll_ms = 50).await;
+    let (racing_app, armed) = demoting_app(&h).await;
     let res = call_raw(
         &racing_app,
         Request::get("/api/v1/events")
@@ -433,15 +456,150 @@ async fn an_entry_written_after_a_demotion_never_reaches_the_demoted_stream() {
     .await;
     assert_eq!(res.status(), 200);
     // Armed after the request was authenticated: the stream's first poll is the load that races.
-    armed.store(true, std::sync::atomic::Ordering::SeqCst);
-    let mut body = res.into_body().into_data_stream();
+    armed.store(true, Ordering::SeqCst);
+    let mut body = Frames {
+        body: res.into_body().into_data_stream(),
+        buf: String::new(),
+    };
     let got = account_keys(&frames_until(&mut body, "demoted").await);
-    assert!(
-        !armed.load(std::sync::atomic::Ordering::SeqCst),
-        "the race ran"
-    );
+    assert!(!armed.load(Ordering::SeqCst), "the race ran");
     assert!(
         got.iter().all(|(key, _)| key == "bob@example.com"),
         "{got:?}"
+    );
+}
+
+/// Catches a list whose role was read before the entries it returns: the request authenticates bob while he is still
+/// admin, he is demoted and carol gets a token before the query runs, and her entry must not be in his page.
+#[tokio::test]
+async fn an_entry_written_after_a_demotion_is_not_listed_to_the_demoted_reader() {
+    let h = harness().await;
+    let (racing_app, armed) = demoting_app(&h).await;
+    armed.store(true, Ordering::SeqCst);
+    let (st, body) = call(
+        &racing_app,
+        Some(&h.victim_token),
+        "GET",
+        "/api/v1/activity?limit=500",
+        None,
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert!(!armed.load(Ordering::SeqCst), "the race ran");
+    let got = account_keys(body["value"].as_array().unwrap());
+    assert!(
+        got.iter().all(|(key, _)| key == "bob@example.com"),
+        "{got:?}"
+    );
+}
+
+/// An activity store that records the lower bound (`after_id`) of every stream read, so a test sees where a poll
+/// starts its scan; everything else goes to the real store.
+struct RecordScans {
+    inner: Arc<dyn reeve_activity::ActivityStore>,
+    lower_bounds: Arc<Mutex<Vec<i64>>>,
+}
+
+impl reeve_activity::ActivityStore for RecordScans {}
+
+#[async_trait::async_trait]
+impl reeve_activity::ActivityWriter for RecordScans {
+    async fn append(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        entry: reeve_activity::ActivityEntry,
+    ) -> Result<i64, reeve_activity::ActivityError> {
+        self.inner.append(tx, entry).await
+    }
+}
+
+#[async_trait::async_trait]
+impl reeve_activity::ActivityReader for RecordScans {
+    async fn list(
+        &self,
+        filter: reeve_activity::ActivityFilter,
+    ) -> Result<Vec<reeve_activity::ActivityEntry>, reeve_activity::ActivityError> {
+        if let Some(after) = filter.after_id {
+            self.lower_bounds.lock().unwrap().push(after);
+        }
+        self.inner.list(filter).await
+    }
+    async fn max_id(&self) -> Result<i64, reeve_activity::ActivityError> {
+        self.inner.max_id().await
+    }
+    async fn list_all_in(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        after_id: i64,
+        limit: i64,
+    ) -> Result<Vec<reeve_activity::ActivityEntry>, reeve_activity::ActivityError> {
+        self.inner.list_all_in(tx, after_id, limit).await
+    }
+}
+
+#[async_trait::async_trait]
+impl reeve_identity::IdentityActivity for RecordScans {
+    async fn record(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        e: reeve_identity::IdentityEvent,
+    ) -> Result<(), sqlx::Error> {
+        reeve_identity::IdentityActivity::record(&*self.inner, tx, e).await
+    }
+}
+
+#[async_trait::async_trait]
+impl reeve_planning::ActivitySink for RecordScans {
+    async fn record(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        rec: reeve_planning::ActivityRecord,
+    ) -> Result<(), reeve_planning::RepoError> {
+        reeve_planning::ActivitySink::record(&*self.inner, tx, rec).await
+    }
+}
+
+/// Catches a stream whose scan starts at the last entry it sent: after a burst of carol's sign-ins an idle member's
+/// every poll would read the whole hidden tail again. Then catches a scan position kept when the reader gains access:
+/// made admin, bob must still get carol's entries above the last one he was sent.
+#[tokio::test]
+async fn an_idle_members_stream_scans_past_hidden_entries_once() {
+    let h = harness_patched(|c| c.events.poll_ms = 50).await;
+    let lower_bounds = Arc::new(Mutex::new(Vec::new()));
+    let mut recording = h.state.clone();
+    recording.activity = Arc::new(RecordScans {
+        inner: h.state.activity.clone(),
+        lower_bounds: lower_bounds.clone(),
+    });
+    let app = reeve_server::app(recording);
+    let mut bob = open_stream_on(&app, &h.victim_token).await;
+    sentinel(&h, "start").await;
+    frames_until(&mut bob, "start").await;
+    for _ in 0..3 {
+        carol_token(&h).await;
+    }
+    let hidden_tail = h.state.activity.max_id().await.unwrap();
+    // The stream polls only while its body is read: wait on it, so several polls (every 50 ms) run, and none sends.
+    let idle = tokio::time::timeout(Duration::from_millis(500), bob.next()).await;
+    assert!(idle.is_err(), "nothing bob may see was written: {idle:?}");
+    let latest = *lower_bounds.lock().unwrap().last().unwrap();
+    assert_eq!(
+        latest, hidden_tail,
+        "the scan restarts below the hidden tail"
+    );
+    let (st, body) = call(
+        &h.app,
+        Some(&h.admin_token),
+        "POST",
+        "/api/v1/access/admins",
+        Some(json!({"email":"bob@example.com"})),
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    sentinel(&h, "granted").await;
+    let after_grant = account_keys(&frames_until(&mut bob, "granted").await);
+    assert!(
+        after_grant.contains(&(CAROL.into(), "token_issued".into())),
+        "{after_grant:?}"
     );
 }
