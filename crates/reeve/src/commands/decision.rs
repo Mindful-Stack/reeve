@@ -562,10 +562,11 @@ fn valid_record_path(path: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The result for a record that was read. A front-matter `id` that differs from the linked record id (or is missing) means
+/// The result for a record that was read. A record without front matter (a Nygard `## Status` file) has no id to
+/// compare, so its path alone identifies it. A front-matter `id` that differs from the linked record id (or is missing) means
 /// the path points at some other record: not accepted, with status `id mismatch`, whatever that record's own status is.
 fn record_result(r: crate::git::RecordStatus, record_id: &str) -> CheckResult {
-    if r.id.as_deref() != Some(record_id.trim()) {
+    if r.has_front_matter && r.id.as_deref() != Some(record_id.trim()) {
         return CheckResult::NotAccepted {
             status: "id mismatch".into(),
             superseded_by: None,
@@ -831,6 +832,7 @@ mod tests {
             status: status.into(),
             superseded_by: None,
             reversibility: Some(reeve_protocol::Reversibility::OneWay),
+            has_front_matter: true,
             commit: "c".into(),
         };
         assert_eq!(
@@ -858,6 +860,34 @@ mod tests {
         ));
     }
 
+    /// A Nygard record (no front matter, so no id) is judged by its status alone; only `accepted` satisfies, and an
+    /// unknown status never does. Catches an id check that turns every such record into `id mismatch`, and a status
+    /// fallback that lets `unknown` through.
+    #[test]
+    fn a_record_without_front_matter_has_no_id_to_mismatch() {
+        let rec = |status: &str| crate::git::RecordStatus {
+            id: None,
+            status: status.into(),
+            superseded_by: None,
+            reversibility: None,
+            has_front_matter: false,
+            commit: "c".into(),
+        };
+        assert_eq!(
+            record_result(rec("accepted"), "ADR-0003"),
+            CheckResult::Accepted {
+                commit: "c".into(),
+                reversibility: None
+            }
+        );
+        for s in ["unknown", "proposed", "superseded"] {
+            assert!(matches!(
+                record_result(rec(s), "ADR-0003"),
+                CheckResult::NotAccepted { status, .. } if status == s
+            ));
+        }
+    }
+
     /// R2: the record's own reversibility rides along on the result, accepted or not.
     #[test]
     fn the_result_carries_the_records_reversibility() {
@@ -867,6 +897,7 @@ mod tests {
             status: status.into(),
             superseded_by: None,
             reversibility: Some(OneWay),
+            has_front_matter: true,
             commit: "c".into(),
         };
         assert_eq!(

@@ -17,6 +17,9 @@ pub struct RecordStatus {
     pub superseded_by: Option<String>,
     /// The record's own `reversibility` (kb/ADR-0013 R2); absent when missing or unrecognised.
     pub reversibility: Option<Reversibility>,
+    /// Whether the status came from front matter. Only front matter carries an `id`, so a record without it (a Nygard
+    /// `## Status` file) is identified by its path alone and the checker does not compare ids for it.
+    pub has_front_matter: bool,
     pub commit: String,
 }
 
@@ -28,6 +31,8 @@ pub struct FrontMatter {
     pub superseded_by: Option<String>,
     /// The record's own `reversibility` (kb/ADR-0013 R2); absent when missing or unrecognised.
     pub reversibility: Option<Reversibility>,
+    /// See [`RecordStatus::has_front_matter`].
+    pub has_front_matter: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -163,7 +168,7 @@ pub async fn read_record(repo: &Path, path: &str) -> Result<RecordStatus, Record
         return Err(RecordReadError::NotFound);
     }
     let content = git(repo, &["show", &spec]).await?;
-    let fm = parse_front_matter(&content, path).map_err(|_| RecordReadError::Unparsable {
+    let fm = parse_record(&content, path).map_err(|_| RecordReadError::Unparsable {
         path: path.to_string(),
         commit: commit.clone(),
     })?;
@@ -172,6 +177,7 @@ pub async fn read_record(repo: &Path, path: &str) -> Result<RecordStatus, Record
         status: fm.status,
         superseded_by: fm.superseded_by,
         reversibility: fm.reversibility,
+        has_front_matter: fm.has_front_matter,
         commit,
     })
 }
@@ -238,7 +244,107 @@ pub fn parse_front_matter(content: &str, path: &str) -> Result<FrontMatter, Reco
         status,
         superseded_by: text("superseded_by"),
         reversibility,
+        has_front_matter: true,
     })
+}
+
+/// Reads a record's status: from its front matter when the file opens with one (which then wins, even when it is
+/// broken), otherwise from the first paragraph of a Nygard `## Status` section.
+pub fn parse_record(content: &str, path: &str) -> Result<FrontMatter, RecordReadError> {
+    let body = content.strip_prefix('\u{feff}').unwrap_or(content);
+    if body.lines().next().map(str::trim) == Some("---") {
+        return parse_front_matter(content, path);
+    }
+    let status = nygard_status(body).ok_or_else(|| RecordReadError::FrontMatter(path.into()))?;
+    Ok(FrontMatter {
+        id: None,
+        status,
+        superseded_by: None,
+        reversibility: None,
+        has_front_matter: false,
+    })
+}
+
+/// The status of a Nygard record: the first word of the first paragraph under the first level-2 `Status` heading
+/// outside a code fence, as one of the five lower-case statuses, or `unknown` for any other word or an empty section.
+/// `None` when the file has no such heading. One pass over the lines, so a long file costs its length.
+///
+/// Leading and trailing `*` and `_` emphasis on the word is formatting and ignored; a link, code span or comment is
+/// not, and reads as unknown, as does any word after the first (`Not accepted`).
+fn nygard_status(content: &str) -> Option<String> {
+    let mut fence: Option<(char, usize)> = None;
+    let mut in_section = false;
+    let mut paragraph = String::new();
+    for line in content.lines() {
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        let text = line.trim_start_matches(' ');
+        if indent < 4 {
+            if let Some((ch, n)) = fence {
+                let run = text.chars().take_while(|c| *c == ch).count();
+                if run >= n && text[run..].trim().is_empty() {
+                    fence = None;
+                }
+                continue;
+            }
+            if let Some(f) = text
+                .chars()
+                .next()
+                .filter(|c| matches!(c, '`' | '~'))
+                .map(|c| (c, text.chars().take_while(|x| *x == c).count()))
+                .filter(|(_, n)| *n >= 3)
+            {
+                fence = Some(f);
+                if in_section && !paragraph.is_empty() {
+                    break;
+                }
+                continue;
+            }
+            if let Some(h) = text.strip_prefix("## ").or((text == "##").then_some("")) {
+                if in_section {
+                    break;
+                }
+                let h = h.trim().trim_end_matches('#').trim_end();
+                if h.eq_ignore_ascii_case("status") {
+                    in_section = true;
+                }
+                continue;
+            }
+            if in_section && text.starts_with('#') && text.trim_start_matches('#').starts_with(' ')
+            {
+                // Any other heading ends the section.
+                break;
+            }
+        } else if fence.is_some() {
+            continue;
+        }
+        if in_section {
+            if line.trim().is_empty() {
+                if !paragraph.is_empty() {
+                    break;
+                }
+            } else {
+                paragraph.push_str(line.trim());
+                paragraph.push(' ');
+            }
+        }
+    }
+    if !in_section {
+        return None;
+    }
+    Some(status_word(&paragraph))
+}
+
+fn status_word(paragraph: &str) -> String {
+    let word = paragraph.split_whitespace().next().unwrap_or("");
+    let word = word
+        .trim_matches(|c| c == '*' || c == '_')
+        .trim_end_matches(|c: char| c.is_ascii_punctuation() && c != '*' && c != '_')
+        .trim_matches(|c| c == '*' || c == '_')
+        .to_ascii_lowercase();
+    match word.as_str() {
+        "proposed" | "accepted" | "superseded" | "deprecated" | "rejected" => word,
+        _ => "unknown".into(),
+    }
 }
 
 #[cfg(test)]
@@ -619,6 +725,20 @@ mod tests {
         );
     }
 
+    /// End to end through git: a Nygard file on the default branch reads as its status section says.
+    #[tokio::test]
+    async fn reads_a_nygard_record_from_the_default_branch() {
+        let f = repo_with(
+            P,
+            "# 1. Queue\n\n## Status\n\nAccepted.\n\n## Context\n\nProposed nothing.\n",
+        );
+        let r = read(&f, P).await.unwrap();
+        assert_eq!(
+            (r.status.as_str(), r.id, r.has_front_matter),
+            ("accepted", None, false)
+        );
+    }
+
     #[test]
     fn front_matter_edge_cases() {
         let ok = parse_front_matter("\u{feff}---\nstatus: accepted\n---\nbody", "p").unwrap();
@@ -635,7 +755,8 @@ mod tests {
                 id: None,
                 status: "superseded".into(),
                 superseded_by: Some("kb/ADR-9".into()),
-                reversibility: None
+                reversibility: None,
+                has_front_matter: true
             }
         );
         assert!(matches!(
@@ -643,5 +764,188 @@ mod tests {
             Err(RecordReadError::FrontMatter(_))
         ));
         assert!(parse_front_matter("# no front matter\n", "p").is_err());
+    }
+
+    /// The status `content` (no front matter) reads as, or None when the file has no readable `## Status` section.
+    fn nygard(content: &str) -> Option<String> {
+        parse_record(content, "p").ok().map(|f| f.status)
+    }
+
+    /// GRA-578 criterion 1 and 2: the first word of the first paragraph under `## Status` is the status,
+    /// case-insensitively, ignoring trailing punctuation. Catches a reader that still demands front matter.
+    #[test]
+    fn nygard_status_is_the_first_word_of_the_status_paragraph() {
+        let doc = |p: &str| {
+            format!("# ADR 1: Queue\n\n## Status\n\n{p}\n\n## Context\n\nAccepted nonsense.\n")
+        };
+        for (para, want) in [
+            (
+                "Proposed. To be decided by the scraper owner (Emil Aronsson).",
+                "proposed",
+            ),
+            ("Accepted.", "accepted"),
+            ("accepted", "accepted"),
+            ("ACCEPTED!", "accepted"),
+            ("Accepted, on 2026-12-01", "accepted"),
+            ("Superseded by ADR 7", "superseded"),
+            ("Deprecated", "deprecated"),
+            ("Rejected;", "rejected"),
+        ] {
+            assert_eq!(nygard(&doc(para)).as_deref(), Some(want), "{para}");
+        }
+        let f = parse_record(&doc("Accepted."), "p").unwrap();
+        assert!(!f.has_front_matter);
+        assert_eq!(f.id, None);
+    }
+
+    /// Criterion 2: anything else is `unknown`, never `accepted`. Catches a lenient match (substring, prefix, a later
+    /// word, a link) that would satisfy a required decision wrongly.
+    #[test]
+    fn nygard_status_that_is_not_one_of_the_five_is_unknown() {
+        let doc = |p: &str| format!("## Status\n\n{p}\n");
+        for para in [
+            "Not accepted",
+            "Maybe accepted",
+            "Accepted-ish",
+            "Acceptedly",
+            "Approved",
+            "[Accepted](https://example.com)",
+            "`Accepted`",
+            "<!-- Accepted -->",
+            "TBD",
+        ] {
+            assert_eq!(nygard(&doc(para)).as_deref(), Some("unknown"), "{para}");
+        }
+    }
+
+    /// An empty section (end of file, a blank line only, or straight into the next heading) has no paragraph: unknown.
+    #[test]
+    fn an_empty_status_section_is_unknown() {
+        for d in [
+            "## Status\n",
+            "## Status\n\n\n",
+            "## Status\n## Context\nAccepted\n",
+            "## Status\n\n## Context\n\nAccepted\n",
+        ] {
+            assert_eq!(nygard(d).as_deref(), Some("unknown"), "{d:?}");
+        }
+    }
+
+    /// Only the first paragraph counts: an accepted word in a later paragraph must not flip a proposal.
+    #[test]
+    fn only_the_first_paragraph_counts() {
+        assert_eq!(
+            nygard("## Status\n\nProposed.\n\nAccepted.\n").as_deref(),
+            Some("proposed")
+        );
+        assert_eq!(
+            nygard("## Status\nProposed\nAccepted\n").as_deref(),
+            Some("proposed")
+        );
+    }
+
+    /// Hostile headings: a `## Status` inside a fence is example text; `### Status` is another level; `## Status: x`
+    /// and `## Status of x` are other headings; an indented four spaces is code. A file with none of them has no
+    /// status section at all, which stays an unreadable record (as before), not an unknown status.
+    #[test]
+    fn only_a_real_level_two_status_heading_counts() {
+        for d in [
+            "# T\n\n```\n## Status\n\nAccepted.\n```\n",
+            "# T\n\n~~~md\n## Status\n\nAccepted.\n~~~\n",
+            "# T\n\n### Status\n\nAccepted.\n",
+            "# T\n\n# Status\n\nAccepted.\n",
+            "# T\n\n## Status: accepted\n\nAccepted.\n",
+            "# T\n\n## Statuses\n\nAccepted.\n",
+            "# T\n\n    ## Status\n\nAccepted.\n",
+        ] {
+            assert_eq!(nygard(d), None, "{d:?}");
+        }
+    }
+
+    /// A fence that opens before the real heading and closes after it must not hide it, and a real heading after a
+    /// closed fence must still be found.
+    #[test]
+    fn a_status_heading_after_a_closed_fence_is_found() {
+        let d = "```\n## Status\n\nAccepted.\n```\n\n## Status\n\nProposed.\n";
+        assert_eq!(nygard(d).as_deref(), Some("proposed"));
+        // An unclosed fence swallows the rest of the file, as markdown renders it.
+        assert_eq!(nygard("```\n## Status\n\nAccepted.\n"), None);
+        // A longer closing fence closes; a shorter or different one does not.
+        assert_eq!(nygard("````\n```\n## Status\n\nAccepted.\n````\n"), None);
+    }
+
+    /// Heading forms: lower case, up to three leading spaces, trailing spaces and closing hashes, CRLF line endings
+    /// and a byte-order mark all still read.
+    #[test]
+    fn heading_and_line_ending_variants_are_read() {
+        for d in [
+            "## status\n\nAccepted.\n",
+            "   ## Status  \n\nAccepted.\n",
+            "## Status ##\n\nAccepted.\n",
+            "## Status\r\n\r\nAccepted.\r\n\r\n## Context\r\n",
+            "\u{feff}# T\n\n## Status\n\nAccepted.\n",
+            "## Status\n\n   Accepted.\n",
+        ] {
+            assert_eq!(nygard(d).as_deref(), Some("accepted"), "{d:?}");
+        }
+    }
+
+    /// Emphasis around the word is formatting, not a different word: `**Accepted**` reads as accepted, but a bold
+    /// `**Not accepted**` still does not.
+    #[test]
+    fn emphasis_around_the_status_word_is_ignored() {
+        assert_eq!(
+            nygard("## Status\n\n**Accepted**\n").as_deref(),
+            Some("accepted")
+        );
+        assert_eq!(
+            nygard("## Status\n\n_Accepted_.\n").as_deref(),
+            Some("accepted")
+        );
+        assert_eq!(
+            nygard("## Status\n\n**Accepted.** On Monday.\n").as_deref(),
+            Some("accepted")
+        );
+        assert_eq!(
+            nygard("## Status\n\n**Not accepted**\n").as_deref(),
+            Some("unknown")
+        );
+    }
+
+    /// Criterion 3: front matter, when present, wins, including when it is broken or the body has a status section.
+    /// Catches a fallback that reads the body when front matter has no status.
+    #[test]
+    fn front_matter_wins_over_a_status_section() {
+        let f = parse_record(
+            "---\nid: a\nstatus: proposed\n---\n## Status\n\nAccepted.\n",
+            "p",
+        )
+        .unwrap();
+        assert_eq!(f.status, "proposed");
+        assert!(f.has_front_matter);
+        for broken in [
+            "---\nid: a\n---\n## Status\n\nAccepted.\n",
+            "---\nstatus: accepted\n## Status\n\nAccepted.\n",
+        ] {
+            assert!(
+                matches!(
+                    parse_record(broken, "p"),
+                    Err(RecordReadError::FrontMatter(_))
+                ),
+                "{broken:?}"
+            );
+        }
+    }
+
+    /// A very long file (a megabyte of text before and after, thousands of fences) is read in one linear pass.
+    #[test]
+    fn a_very_long_file_is_read() {
+        let filler = "lorem ipsum dolor sit amet\n".repeat(40_000);
+        let d = format!("# T\n{filler}\n## Status\n\nAccepted.\n\n{filler}");
+        assert_eq!(nygard(&d).as_deref(), Some("accepted"));
+        let fences = "```\n".repeat(50_000);
+        assert_eq!(nygard(&fences), None);
+        let long_line = format!("## Status\n\n{}\n", "x".repeat(2_000_000));
+        assert_eq!(nygard(&long_line).as_deref(), Some("unknown"));
     }
 }
