@@ -78,7 +78,7 @@ We decided that the repository carries the statement of what personal data Reeve
 
 ## Later observations
 <!-- append-only, accepted records only; newest last -->
-- 2026-12-26 (GRA-1054, PR_URL): comments can now be edited and removed by their author. R1: the operator's statement (`deploy/README.md`, "What your privacy statement must say") says what is kept: each edit's activity entry keeps the text before that edit, readable by every signed-in person; a removal empties the comment's text at once and its own entry holds none, but earlier edits' entries and dumps taken before keep it. R5: no column that holds an email was added (who removed a comment is its author); a comment's text erased by hand must also be erased from its `comment_edited` entries' `previous_body`. Neither rule is broken; the decision holds.
+- 2026-12-26 (GRA-1054, https://github.com/Mindful-Stack/reeve/pull/124): comments can now be edited and removed by their author. R1: the operator's statement (`deploy/README.md`, "What your privacy statement must say") says what is kept: each edit's activity entry keeps the text before that edit, readable by every signed-in person; a removal empties the comment's text at once and its own entry holds none, but earlier edits' entries and dumps taken before keep it. R5: no column that holds an email was added (who removed a comment is its author); a comment's text erased by hand must also be erased from its `comment_edited` entries' `previous_body`. Neither rule is broken; the decision holds.
 
 ## See also
 - kb/ADR-0015 (guests outside the domain; access removal keeps records; the policy re-read that R6 filters with).
