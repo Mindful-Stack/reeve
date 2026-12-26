@@ -32,7 +32,7 @@ async fn carol_token_on(state: &reeve_server::AppState) -> String {
         reeve_protocol::TokenKind::Interactive,
         "c",
         None,
-        chrono::Utc::now(),
+        state.clock.now(),
     )
     .await
     .unwrap()
