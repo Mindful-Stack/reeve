@@ -70,8 +70,8 @@ export function renderMarkdown(md: string): string {
 		wrap.setAttribute(TABLE_SCROLL, '');
 		table.replaceWith(wrap);
 		wrap.append(table);
-		const spans = (cell: Element, name: string) => Number(cell.getAttribute(name) ?? 1) > 1;
-		if ([...table.querySelectorAll('th, td')].some((c) => spans(c, 'rowspan') || spans(c, 'colspan'))) wrap.setAttribute(TABLE_MERGED, '');
+		// rowspan="0" spans every remaining row, so compare with 1, not with "more than 1".
+		if ([...table.querySelectorAll<HTMLTableCellElement>('th, td')].some((c) => c.rowSpan !== 1 || c.colSpan !== 1)) wrap.setAttribute(TABLE_MERGED, '');
 		// Set here for the same reason as the wrapper's marker: after sanitising, so it is never an author's.
 		for (const th of table.querySelectorAll('th')) {
 			if ((th.textContent ?? '').split(/\s+/).some((word) => [...word].length >= LONG_WORD)) th.setAttribute(LONG_WORD_CELL, '');

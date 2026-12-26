@@ -2167,22 +2167,42 @@ test('a link in a later column is scrolled out from behind the sticky column whe
 		idempotency_key: crypto.randomUUID(),
 		title: `Table focus smoke ${crypto.randomUUID().slice(0, 6)}`,
 		horizon: 'Later',
-		brief: `| Step | User | Phone | Watch | System | Notes |\n|---:|---|---|:---:|---|---|\n${'| 1 | [the group](https://example.com/group) | Shows the map with every member | Buzz | Computes the point | Unbrokenwordthatcannotwrapanywhere |\n'.repeat(2)}\n<table><tr><td rowspan="2">a</td><td>b</td></tr><tr><td>c</td></tr></table>`
+		brief: `| Step | User | Phone | Watch | System | Notes |\n|---:|---|---|:---:|---|---|\n${'| [step](https://example.com/step) | [the group](https://example.com/group) | Shows the map with every member | Buzz | Computes the point | Unbrokenwordthatcannotwrapanywhere |\n'.repeat(2)}\n<table><tr><td rowspan="2">a</td><td>b</td></tr><tr><td>c</td></tr></table>`
 	});
 	await page.setViewportSize({ width: 360, height: 800 });
 	await page.goto(`/initiatives/${ini.key}`);
 	const wrap = page.locator('.brief [data-table-scroll]').first();
 	await expect(wrap).toHaveAttribute('tabindex', '0');
 	await wrap.focus();
+	const later = wrap.locator('tbody tr').first().locator('td:nth-child(2) a');
 	// Park the link inside the scrollport, under the sticky first column, where the browser would not scroll to it.
-	await wrap.evaluate((w) => {
-		const link = w.querySelector('a')!;
-		w.scrollLeft += link.getBoundingClientRect().left - (w.getBoundingClientRect().left + 10);
-	});
+	const park = () =>
+		wrap.evaluate((w) => {
+			const link = w.querySelector('tbody td:nth-child(2) a')!;
+			w.scrollLeft += link.getBoundingClientRect().left - (w.getBoundingClientRect().left + 10);
+		});
+	await park();
+	await wrap.focus();
+	await page.keyboard.press('Tab'); // the first column's link in the first row
 	await page.keyboard.press('Tab');
-	await expect(wrap.locator('a').first()).toBeFocused();
-	const gap = await wrap.evaluate((w) => w.querySelector('a')!.getBoundingClientRect().left - w.querySelector('tr')!.firstElementChild!.getBoundingClientRect().right);
+	await expect(later).toBeFocused();
+	const gap = await wrap.evaluate((w) => w.querySelector('tbody td:nth-child(2) a')!.getBoundingClientRect().left - w.querySelector('tr')!.firstElementChild!.getBoundingClientRect().right);
 	expect(gap, 'the focused link is clear of the sticky column').toBeGreaterThanOrEqual(0);
+	// Focusing a link in the sticky column itself, in a body row, moves nothing.
+	await wrap.evaluate((w) => (w.scrollLeft = 200));
+	const before = await wrap.evaluate((w) => w.scrollLeft);
+	await wrap.locator('tbody tr').nth(1).locator('td:first-child a').focus();
+	expect(await wrap.evaluate((w) => w.scrollLeft), 'a link in the first column moves nothing').toBe(before);
+	// A pointer click on a partly covered link still lands on it: pointer focus does not scroll.
+	await wrap.evaluate((w) => {
+		const link = w.querySelector('tbody td:nth-child(2) a')!;
+		const stickyRight = w.querySelector('tr')!.firstElementChild!.getBoundingClientRect().right;
+		w.scrollLeft += link.getBoundingClientRect().left - (stickyRight - 10);
+	});
+	const width = (await later.boundingBox())!.width;
+	const popup = page.waitForEvent('popup');
+	await later.click({ position: { x: width - 3, y: 5 }, force: true });
+	await (await popup).close();
 	// Merged cells: the first cell in the second row is the second column, so nothing sticks.
 	const merged = page.locator('.brief [data-table-merged]');
 	await expect(merged).toHaveCount(1);

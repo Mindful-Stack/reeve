@@ -85,15 +85,16 @@ function tableStops(el: HTMLElement): () => void {
 	};
 }
 
-/** A link, or anything else, that takes focus in a later column of a table with a sticky first column may lie behind
+/** A link, or anything else, that takes keyboard focus in a later column of a table with a sticky first column may lie behind
  *  that column, already inside the scrollport, where the browser does not scroll to it: scroll it out from under. */
 function keepFocusClear(e: Event): void {
 	const t = e.target;
 	if (!(t instanceof HTMLElement)) return;
 	const wrap = t.closest<HTMLElement>(`[${TABLE_SCROLL}]`);
 	const cell = t.closest('td, th');
-	const first = wrap?.querySelector('tr')?.firstElementChild;
-	if (!wrap || wrap.hasAttribute(TABLE_MERGED) || !cell || !first || cell === first) return;
+	const first = cell?.closest('tr')?.firstElementChild;
+	// Keyboard focus only: a pointer focus scrolling the link between mousedown and mouseup would lose the click.
+	if (!wrap || wrap.hasAttribute(TABLE_MERGED) || !cell || !first || cell === first || !t.matches(':focus-visible')) return;
 	const behind = first.getBoundingClientRect().right - t.getBoundingClientRect().left;
 	if (behind > 0) wrap.scrollLeft -= behind + 8;
 }

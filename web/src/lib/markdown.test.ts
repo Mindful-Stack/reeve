@@ -129,6 +129,7 @@ describe('merged cells', () => {
 		const merged = (md: string) => parse(md).querySelector('[data-table-scroll]')!.hasAttribute('data-table-merged');
 		expect(merged('<table><tr><td rowspan="2">a</td><td>b</td></tr><tr><td>c</td></tr></table>')).toBe(true);
 		expect(merged('<table><tr><td colspan="2">a</td></tr><tr><td>b</td><td>c</td></tr></table>')).toBe(true);
+		expect(merged('<table><tr><td rowspan="0">a</td><td>b</td></tr><tr><td>c</td></tr></table>')).toBe(true);
 		expect(merged('<table><tr><td rowspan="1" colspan="1">a</td></tr></table>')).toBe(false);
 		expect(merged('| a | b |\n|---|---|\n| 1 | 2 |')).toBe(false);
 	});
