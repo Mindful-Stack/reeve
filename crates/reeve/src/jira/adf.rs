@@ -16,6 +16,37 @@ pub fn to_markdown(doc: &Value, issue_url: &str) -> String {
     Renderer::markdown(issue_url).blocks(children(doc), 0)
 }
 
+/// Text as the server takes a title or a criterion: one line, trimmed. A line break (a hard break, a nested list), a
+/// tab, any other control character and the line and paragraph separators become a space, and a run of spaces that
+/// holds one of them becomes a single space; ordinary runs of spaces are kept. The bidirectional controls (U+061C,
+/// U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) have no width, so they are deleted, not spaced.
+pub fn one_line(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    // A run of spaces and breaks that holds a break, not yet written: it is written as one space.
+    let (mut pending_spaces, mut broke) = (String::new(), false);
+    for c in text.chars() {
+        let direction = matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        if direction {
+            continue;
+        }
+        if c == ' ' {
+            pending_spaces.push(' ');
+        } else if reeve_protocol::is_off_the_line(c) {
+            broke = true;
+        } else {
+            if broke {
+                out.push(' ');
+            } else {
+                out.push_str(&pending_spaces);
+            }
+            pending_spaces.clear();
+            broke = false;
+            out.push(c);
+        }
+    }
+    out.trim().to_string()
+}
+
 /// Stories only: the body without the lifted items, and the criteria. Lifts every `taskItem` anywhere (checked →
 /// done) and the list items under the heading whose text equals `heading` (case-insensitive, a trailing colon
 /// ignored) up to the next heading. The heading and its lists are found inside block containers too (`panel`,
@@ -102,7 +133,7 @@ fn heading_key(s: &str) -> String {
 /// dropped. Everything else, including a node without `content`, is kept as it was.
 fn strip_tasks(node: &Value, r: &Renderer, out: &mut Vec<CriterionDto>) -> Option<Value> {
     if node_type(node) == "taskItem" {
-        let text = r.inline(children(node)).trim().to_string();
+        let text = one_line(&r.inline(children(node)));
         if !text.is_empty() {
             let done = node["attrs"]["state"].as_str() == Some("DONE");
             out.push(CriterionDto { text, done });
@@ -424,14 +455,14 @@ impl<'a> Renderer<'a> {
 
     /// A list item as one criterion line.
     fn item_text(&self, item: &Value) -> String {
-        children(item)
-            .iter()
-            .map(|c| self.block(c, 0))
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ")
-            .trim()
-            .to_string()
+        one_line(
+            &children(item)
+                .iter()
+                .map(|c| self.block(c, 0))
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" "),
+        )
     }
 
     fn inline(&self, nodes: &[Value]) -> String {
@@ -566,6 +597,48 @@ mod tests {
                 }
                 None => assert_eq!(to_markdown(&s["adf"], url), expected_md, "{name}"),
             }
+        }
+    }
+
+    /// Catches: a criterion with a hard break (Shift+Enter), a nested sub-list or a tab reaching the server with a line
+    /// break in it, which the server refuses, so `reeve import jira --apply` would fail on that story. Also a task item.
+    #[test]
+    fn criteria_are_one_line_whatever_the_issue_holds() {
+        let text = |t: &str| json!({"type": "text", "text": t});
+        let para = |nodes: Vec<Value>| json!({"type": "paragraph", "content": nodes});
+        let doc = json!({"type": "doc", "version": 1, "content": [
+            {"type": "heading", "attrs": {"level": 2}, "content": [text("Acceptance criteria")]},
+            {"type": "bulletList", "content": [
+                {"type": "listItem", "content": [
+                    para(vec![text("First"), json!({"type": "hardBreak"}), text("second\tline")]),
+                    {"type": "bulletList", "content": [
+                        {"type": "listItem", "content": [para(vec![text("nested\u{202e}one")])]}
+                    ]}
+                ]}
+            ]},
+            {"type": "taskList", "attrs": {"localId": "t"}, "content": [
+                {"type": "taskItem", "attrs": {"localId": "i", "state": "TODO"},
+                 "content": [text("a"), json!({"type": "hardBreak"}), text("b")]}
+            ]}
+        ]});
+        let (_, criteria) = split_criteria(&doc, "acceptance criteria", "https://x/browse/A-1");
+        let texts: Vec<&str> = criteria.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(texts, ["First second line - nestedone", "a b"]);
+        // Breaks, tabs and other controls become a space; a run holding one is one space.
+        assert_eq!(one_line("a\nb"), "a b");
+        assert_eq!(one_line("a\tb"), "a b");
+        assert_eq!(one_line("a\u{1b}b"), "a b");
+        assert_eq!(one_line("a\u{2028}b"), "a b");
+        assert_eq!(one_line("a\u{2029}b"), "a b");
+        assert_eq!(one_line("a  \n  b"), "a b");
+        // Ordinary spaces are kept as they are; the ends are trimmed.
+        assert_eq!(one_line(" a  b "), "a  b");
+        // Each bidirectional control is deleted, not spaced.
+        for c in [
+            '\u{061c}', '\u{200e}', '\u{200f}', '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}',
+            '\u{202e}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+        ] {
+            assert_eq!(one_line(&format!("a{c}b")), "ab", "{c:?}");
         }
     }
 

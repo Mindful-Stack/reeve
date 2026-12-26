@@ -296,8 +296,9 @@ impl Handlers {
         check_horizon_change(cur.horizon(), new_horizon, &self.settings.horizon_buckets)?;
         // Validated above, so the constructor sees the chosen horizon as its only bucket.
         let chosen = [new_horizon.to_string()];
-        let next = Initiative::new(
+        let next = Initiative::edited(
             cur.key().clone(),
+            cur.title(),
             title.as_deref().unwrap_or(cur.title()),
             brief.as_deref().unwrap_or(cur.brief()),
             new_horizon,

@@ -532,6 +532,25 @@ From this release a `[[repos]]` name must be a single directory name: not empty,
 2. Change `name` in `reeve.toml` (for example `.github` to `github-org`; the name is the planner's own label, the `url` still names the repository) and start the new version.
 3. Relink each of those decisions under the new name: `reeve decision link <id> --repo <new name> --path <same path> --record <same record id> --household <household>` (add `--pr` if it had one). Until the relink the stored reference names a repository that is no longer configured, so the check reports it unreadable and the scheduled run fails. A relink resets the decision's check result to unchecked, which blocks the stories it guards, and checks it at once from `--household`: a directory that holds a clone of the repository at `<household>/<new name>`. The scheduled run's household is `/var/lib/reeve/household` in the server container, and its clone is still under the old name, so on a machine without such a clone (and inside the container, until the next run clones the new name) the immediate check reports the record unreadable and the command exits 1. The link is stored all the same, and the next scheduled run (within ten minutes) clones the repository under its new name and stores the result.
 
+### Upgrading: the `plan:` idempotency key prefix
+
+From this release a single create of an initiative, an epic, a story or a required decision (`POST /api/v1/initiatives`, `/epics`, `/stories` and `/decisions`, the CLI's create commands and the MCP create tools) refuses an idempotency key that starts with `plan:`. Comments are not refused: a plan creates none. That prefix belongs to `reeve apply`, which stores `plan:<length of the plan id>:<plan id>:<name>` for each item it creates, so that one plan name is one item at one level. A hand-written key of that shape from a single create could put one name at two levels. Existing rows are not touched, and `reeve apply` still creates and replays its items.
+
+Before deploying, check that no stored key with the prefix was written by a single create. The server stores no plans, so it cannot tell you which plan ids are real: compare the plan ids in the keys with the plan files you applied (the `id` in each file). A key with an id none of your plans has was written by hand. A hand-written key at a level where the same plan also wrote that name cannot be told apart from the plan's own, and nothing here finds it. The query below lists every key stored at two levels. Its rows are candidates for investigation, not proof of a hand-written key: `reeve apply` refuses to move a name between an initiative, an epic and a story (checked against earlier applies of the plan id before anything is written, and again inside each create for two applies at once; guaranteed from release 0.8.0 and 0.10.0 respectively, and present in server images built from main since commits `9d3a6981` and `f7d4df93`), but it does not compare a required decision's name with the item levels. So a plan applied once with a story named `x` and again under the same id with a required decision named `x` stores `x` at both levels, and the query lists it. Older builds let a plan store one name at two item levels too: without the first guard, a plan applied once with a story named `x` and again under the same id with an epic named `x` stored both, and without the second, two applies of one plan id at once could. So any row may have been made by a plan; compare each with your plan files. Only a row whose levels are two of initiative, epic and story, and whose plan's applies all ran on a build with both guards (0.10.0 or later, or a main image from `f7d4df93` on), was not made by a plan:
+
+```sql
+SELECT idempotency_key, array_agg(level ORDER BY level) AS levels
+FROM (
+  SELECT 'initiative' AS level, idempotency_key FROM initiatives WHERE idempotency_key LIKE 'plan:%'
+  UNION ALL SELECT 'epic', idempotency_key FROM epics WHERE idempotency_key LIKE 'plan:%'
+  UNION ALL SELECT 'story', idempotency_key FROM stories WHERE idempotency_key LIKE 'plan:%'
+  UNION ALL SELECT 'required_decision', idempotency_key FROM required_decisions WHERE idempotency_key LIKE 'plan:%'
+) AS k
+GROUP BY idempotency_key HAVING count(*) > 1;
+```
+
+List the keys themselves to read the plan ids (`SELECT idempotency_key FROM stories WHERE idempotency_key LIKE 'plan:%'`, and the same for `epics`, `initiatives` and `required_decisions`). Nothing stops the deploy otherwise: the rule refuses new keys and never reads stored ones.
+
 ### Set it up
 
 1. **Repositories.** Give every `[[repos]]` entry in `reeve.toml` the `url` to clone from, without credentials in it. `docker compose exec server reeve-server repos` prints what the check will clone (`name<TAB>url`) and warns about an entry without a url. Public repositories need nothing more; private ones need a deploy key (next section).

@@ -54,11 +54,13 @@ impl RecordRef {
             return Err(DecisionError::LinkFieldsRequired);
         }
         let invalid = |m: String| Err(DecisionError::InvalidReference(m));
-        if repo.starts_with(['-', '.'])
-            || repo.contains(['/', '\\'])
-            || repo.chars().any(char::is_whitespace)
-        {
-            return invalid(format!("repo `{repo}` is not a single repository name"));
+        // The rule is `reeve_protocol::record_repo_problem`'s, the CLI's too. The refusal does not repeat the value: it
+        // may hold the very characters the rule is there to keep out of a message.
+        if let Some(rule) = reeve_protocol::record_repo_problem(repo) {
+            return invalid(rule.to_string());
+        }
+        if let Some(rule) = reeve_protocol::record_path_problem(path) {
+            return invalid(rule.to_string());
         }
         if path.starts_with('/') || path.starts_with('\\') {
             return invalid(format!("path `{path}` must be relative to the repository"));
@@ -640,25 +642,25 @@ mod tests {
                 "a/b",
                 "a.md",
                 "r",
-                "repo `a/b` is not a single repository name",
+                "a record's repository must be one plain directory name: no slash, no leading dot or dash, no whitespace, and no tab or other control character, line or paragraph separator or direction character",
             ),
             (
                 ".kb",
                 "a.md",
                 "r",
-                "repo `.kb` is not a single repository name",
+                "a record's repository must be one plain directory name: no slash, no leading dot or dash, no whitespace, and no tab or other control character, line or paragraph separator or direction character",
             ),
             (
                 "-kb",
                 "a.md",
                 "r",
-                "repo `-kb` is not a single repository name",
+                "a record's repository must be one plain directory name: no slash, no leading dot or dash, no whitespace, and no tab or other control character, line or paragraph separator or direction character",
             ),
             (
                 "k b",
                 "a.md",
                 "r",
-                "repo `k b` is not a single repository name",
+                "a record's repository must be one plain directory name: no slash, no leading dot or dash, no whitespace, and no tab or other control character, line or paragraph separator or direction character",
             ),
             (
                 "kb",
@@ -692,6 +694,35 @@ mod tests {
                 "{repo} {path} {rid}"
             );
         }
+    }
+
+    /// Catches: a record the CLI would refuse (a path with a line break, a repository with a control character or a
+    /// bidirectional control) being linked, which `reeve decision check` would then report unreadable on every run.
+    /// The refusal names the rule and does not repeat the hostile value.
+    #[test]
+    fn a_record_the_cli_would_refuse_is_refused() {
+        for (repo, path) in [
+            ("kb", "a\nb.md"),
+            ("kb", "a\u{2028}b.md"),
+            ("kb", "a\u{202e}b.md"),
+            ("kb", "a\tb.md"),
+            ("k\u{1b}b", "a.md"),
+            ("k\u{202e}b", "a.md"),
+            ("kb\u{7f}", "a.md"),
+        ] {
+            let e = RecordRef::new(repo, path, "r").unwrap_err().to_string();
+            assert!(
+                e.contains("one plain directory name") || e.contains("path must be one line"),
+                "{e}"
+            );
+            assert!(
+                !e.contains('\u{1b}') && !e.contains('\u{202e}') && !e.contains('\n'),
+                "{e:?}"
+            );
+        }
+        // Stored rows are not judged.
+        let stored = RecordRef::from_persisted("k\u{1b}b", "a\nb.md", "r");
+        assert_eq!(stored.path(), "a\nb.md");
     }
 
     #[test]

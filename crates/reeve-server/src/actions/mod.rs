@@ -97,12 +97,28 @@ impl<'a> Acting<'a> {
 
 /// What the idempotency key of every MCP caller starts with. Reserved: `write_key` refuses it to an API caller.
 const MCP_KEYS: &str = "mcp:";
+/// What the idempotency key of every item `reeve apply` creates starts with (`plan_key` in `reeve_planning`). Reserved:
+/// `item_key` refuses it to a single create of an initiative, an epic, a story or a required decision, the levels a
+/// plan creates (comments, which a plan never creates, are not refused). Only a plan can then store a key of that
+/// shape, so a hand-written key cannot put one plan name at two levels (GRA-888, GRA-984).
+const PLAN_KEYS: &str = "plan:";
 
 impl Acting<'_> {
     /// Whether the call came through an MCP client: a caller with a client (`McpCaller::acting`). A caller with no
     /// client is an API caller (the API, the CLI, the web client).
     pub(crate) fn through_mcp(&self) -> bool {
         self.ctx.client.is_some()
+    }
+
+    /// The key of a create of a level a plan creates (an initiative, an epic, a story, a required decision): refused
+    /// when it starts with `plan:`, for an API caller and an MCP caller alike, then stored as `write_key` stores it.
+    pub(crate) fn item_key(&self, raw: &str) -> Result<String, AppError> {
+        if raw.starts_with(PLAN_KEYS) {
+            return Err(AppError::Validation(
+                "an idempotency key must not start with plan: (reserved for reeve apply)".into(),
+            ));
+        }
+        self.write_key(raw)
     }
 
     /// The idempotency key a write is stored under. Keys are unique across the instance and blind to who sent
@@ -303,6 +319,40 @@ mod tests {
             assert_eq!(stored("dan@example.com", Some("claude.ai"), &bad), rule);
         }
         assert!(stored("dan@example.com", Some("claude.ai"), &"å".repeat(100)).is_ok());
+    }
+
+    /// Catches: a hand-written key shaped like a plan's (`plan:<length>:<id>:<name>`) reaching a single create of a
+    /// level a plan creates, from the API or over MCP, and so putting one plan name at two levels; and the
+    /// reservation spreading to `write_key`, which comments use (a plan never creates a comment). A key that only
+    /// contains `plan:` is fine.
+    #[test]
+    fn a_key_starting_with_plan_is_reserved_for_the_levels_a_plan_creates() {
+        let item = |client: Option<&str>, raw: &str| {
+            let policy = policy();
+            let who = Acting::new(
+                "dan@example.com",
+                Via::Interactive,
+                Utc::now(),
+                &policy,
+                client.map(str::to_string),
+            );
+            who.item_key(raw).map_err(|e| match e {
+                AppError::Validation(m) => m,
+                other => panic!("{other:?}"),
+            })
+        };
+        let rule =
+            refused("an idempotency key must not start with plan: (reserved for reeve apply)");
+        for client in [None, Some("claude.ai")] {
+            assert_eq!(item(client, "plan:1:p:x"), rule);
+            assert_eq!(item(client, "plan:"), rule);
+            assert!(item(client, "my-plan:1").is_ok());
+            assert!(item(client, "Plan:1").is_ok());
+            assert!(
+                stored("dan@example.com", client, "plan:1:p:x").is_ok(),
+                "comments are not refused"
+            );
+        }
     }
 
     /// Two people can never produce one stored key. With a colon in an email the format would be ambiguous

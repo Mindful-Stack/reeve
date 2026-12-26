@@ -36,7 +36,7 @@ pub(crate) async fn create_initiative(
     who: &Acting<'_>,
     b: CreateInitiative,
 ) -> Result<(InitiativeDto, bool), AppError> {
-    let idem = who.write_key(&b.idempotency_key)?;
+    let idem = who.item_key(&b.idempotency_key)?;
     let owner = allowed_owner(who.policy, b.owner)?;
     let target_month = named_target_month(b.target_month).map_err(HandlerError::from)?;
     // The brief the caller sent, or the template it asked for (`template`, `default_template`). A caller that asks

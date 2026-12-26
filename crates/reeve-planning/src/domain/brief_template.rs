@@ -31,10 +31,21 @@ pub struct BriefTemplate {
     body: String,
 }
 
+/// The text's rules, shared by `new` and `edited`: not blank, and no NUL.
+fn check_body(body: &str) -> Result<(), BriefTemplateError> {
+    if body.trim().is_empty() {
+        return Err(BriefTemplateError::Blank);
+    }
+    if body.contains('\0') {
+        return Err(BriefTemplateError::Nul);
+    }
+    Ok(())
+}
+
 impl BriefTemplate {
     /// The name trimmed, 1 to `MAX_NAME` characters on one line: none of them a control character (Unicode category
-    /// Cc: NUL, ESC, a line break, a tab and the rest) or a line or paragraph separator (U+2028, U+2029), the rule
-    /// of a web link's title. Such a character is refused, not stripped. The body is kept exactly as written; it
+    /// Cc: NUL, ESC, a line break, a tab and the rest), a line or paragraph separator (U+2028, U+2029) or a bidirectional control (U+061C, U+200E, U+200F, U+202A to
+    /// U+202E, U+2066 to U+2069), the rule of a web link's title (`reeve_protocol::is_off_the_line`). Such a character is refused, not stripped. The body is kept exactly as written; it
     /// must not be blank, and it must hold no NUL, which PostgreSQL does not take in text. It has no length rule
     /// of its own, as a brief has none.
     pub fn new(
@@ -43,21 +54,34 @@ impl BriefTemplate {
         body: &str,
     ) -> Result<Self, BriefTemplateError> {
         let name = name.trim();
-        let off_the_line = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+        let off_the_line = reeve_protocol::is_off_the_line;
         if !(1..=MAX_NAME).contains(&name.chars().count()) || name.chars().any(off_the_line) {
             return Err(BriefTemplateError::Name);
         }
-        if body.trim().is_empty() {
-            return Err(BriefTemplateError::Blank);
-        }
-        if body.contains('\0') {
-            return Err(BriefTemplateError::Nul);
-        }
+        check_body(body)?;
         Ok(Self {
             level,
             name: name.to_string(),
             body: body.to_string(),
         })
+    }
+    /// An edited template: the name is checked only when it is not `current_name`, the stored one (it may predate
+    /// the rule), so a stored name never blocks an edit of the body. The text is checked as `new` checks it.
+    pub fn edited(
+        level: BriefTemplateLevel,
+        current_name: &str,
+        name: &str,
+        body: &str,
+    ) -> Result<Self, BriefTemplateError> {
+        if name.trim() == current_name {
+            check_body(body)?;
+            return Ok(Self::from_persisted(
+                level,
+                current_name.to_string(),
+                body.to_string(),
+            ));
+        }
+        Self::new(level, name, body)
     }
     /// A stored row. It does not validate.
     pub fn from_persisted(level: BriefTemplateLevel, name: String, body: String) -> Self {
@@ -82,6 +106,27 @@ impl BriefTemplate {
 mod tests {
     use super::*;
     use reeve_protocol::BriefTemplateLevel::{Epic, Initiative};
+
+    /// Catches: an edit that sends the stored name padded with spaces being judged as a new name (and a stored name
+    /// with a direction mark then blocking a body edit), and an edit with a blank or NUL body being accepted.
+    #[test]
+    fn an_edit_keeps_the_stored_name_unchecked_and_still_checks_the_body() {
+        let stored = "Scen\u{200e}ario";
+        let t = BriefTemplate::edited(Initiative, stored, &format!(" {stored} "), "new").unwrap();
+        assert_eq!((t.name(), t.body()), (stored, "new"));
+        assert_eq!(
+            BriefTemplate::edited(Initiative, stored, stored, " ").unwrap_err(),
+            BriefTemplateError::Blank
+        );
+        assert_eq!(
+            BriefTemplate::edited(Initiative, stored, stored, "a\0").unwrap_err(),
+            BriefTemplateError::Nul
+        );
+        assert_eq!(
+            BriefTemplate::edited(Initiative, stored, "Other\u{202e}", "x").unwrap_err(),
+            BriefTemplateError::Name
+        );
+    }
 
     #[test]
     fn a_name_is_stored_trimmed_and_is_one_line_of_1_to_100_characters() {

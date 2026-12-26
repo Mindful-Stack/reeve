@@ -96,17 +96,49 @@ pub enum ItemError {
     Horizon(String),
     #[error("a criterion must not be blank")]
     BlankCriterion,
+    /// A title a request names holds a character `reeve_protocol::is_off_the_line` names.
+    #[error(
+        "a title must be one line, with no tab or other control character, line or paragraph separator or direction character"
+    )]
+    UnsafeTitle,
+    /// Criterion number `n` (counting from 1) a request names holds one.
+    #[error(
+        "criterion {0} must be one line, with no tab or other control character, line or paragraph separator or direction character"
+    )]
+    UnsafeCriterion(usize),
     /// The value is the caller's, cut by `reeve_protocol::echo`.
     #[error("target month must be YYYY-MM, for example 2027-03, not {0:?}")]
     TargetMonth(String),
 }
 
+/// A title a request names: 1 to 200 characters, on one line (the rule of a web link's title and a template's name,
+/// `reeve_protocol::is_off_the_line`). It judges only what a request names: a stored title is never checked here.
 pub(crate) fn check_title(t: &str) -> Result<(), ItemError> {
     let n = t.trim().chars().count();
-    if (1..=200).contains(&n) {
+    if !(1..=200).contains(&n) {
+        Err(ItemError::Title)
+    } else if !reeve_protocol::is_one_clean_line(t.trim()) {
+        Err(ItemError::UnsafeTitle)
+    } else {
+        Ok(())
+    }
+}
+
+/// A title in an edit: the one the item has is kept as stored (it may predate the rule), any other is checked.
+pub fn check_title_change(current: &str, next: &str) -> Result<(), ItemError> {
+    if next.trim() == current {
         Ok(())
     } else {
-        Err(ItemError::Title)
+        check_title(next)
+    }
+}
+
+/// Criterion number `position` (from 1) a request names, on one line. Blank ones are refused by their own rule.
+pub fn check_criterion(position: usize, text: &str) -> Result<(), ItemError> {
+    if reeve_protocol::is_one_clean_line(text.trim()) {
+        Ok(())
+    } else {
+        Err(ItemError::UnsafeCriterion(position))
     }
 }
 
@@ -151,6 +183,32 @@ impl Initiative {
         owner: Option<String>,
     ) -> Result<Self, ItemError> {
         check_title(title)?;
+        Self::build(key, title, brief, horizon, buckets, target_month, owner)
+    }
+    /// An edited initiative: `title` is checked only when it is not `current_title`, the stored one.
+    #[allow(clippy::too_many_arguments)]
+    pub fn edited(
+        key: Key,
+        current_title: &str,
+        title: &str,
+        brief: &str,
+        horizon: &str,
+        buckets: &[String],
+        target_month: Option<String>,
+        owner: Option<String>,
+    ) -> Result<Self, ItemError> {
+        check_title_change(current_title, title)?;
+        Self::build(key, title, brief, horizon, buckets, target_month, owner)
+    }
+    fn build(
+        key: Key,
+        title: &str,
+        brief: &str,
+        horizon: &str,
+        buckets: &[String],
+        target_month: Option<String>,
+        owner: Option<String>,
+    ) -> Result<Self, ItemError> {
         if !buckets.iter().any(|b| b == horizon) {
             return Err(ItemError::Horizon(horizon.into()));
         }
@@ -232,7 +290,21 @@ impl Epic {
         brief: &str,
     ) -> Result<Self, ItemError> {
         check_title(title)?;
-        Ok(Self {
+        Ok(Self::build(key, title, initiative, brief))
+    }
+    /// An edited epic: `title` is checked only when it is not `current_title`, the stored one.
+    pub fn edited(
+        key: Key,
+        current_title: &str,
+        title: &str,
+        initiative: Option<Key>,
+        brief: &str,
+    ) -> Result<Self, ItemError> {
+        check_title_change(current_title, title)?;
+        Ok(Self::build(key, title, initiative, brief))
+    }
+    fn build(key: Key, title: &str, initiative: Option<Key>, brief: &str) -> Self {
+        Self {
             key,
             title: title.trim().into(),
             initiative,
@@ -240,7 +312,7 @@ impl Epic {
             discovery: None,
             external_ref: None,
             version: 1,
-        })
+        }
     }
     pub fn from_persisted(
         key: Key,
@@ -305,6 +377,10 @@ impl Story {
         if criteria.iter().any(|c| c.trim().is_empty()) {
             return Err(ItemError::BlankCriterion);
         }
+        criteria
+            .iter()
+            .enumerate()
+            .try_for_each(|(i, c)| check_criterion(i + 1, c))?;
         Ok(Self {
             key,
             title: title.trim().into(),
@@ -510,6 +586,81 @@ mod tests {
             e.to_string().chars().count()
         );
     }
+    const UNSAFE: [&str; 6] = [
+        "a\tb",
+        "a\nb",
+        "a\u{1b}[2Jb",
+        "a\u{2028}b",
+        "a\u{202e}b",
+        "a\0b",
+    ];
+
+    /// Catches: a title or criterion with a control character, line or paragraph separator or bidirectional control
+    /// being stored from a create, at the item levels the constructors serve.
+    #[test]
+    fn a_new_item_refuses_an_unsafe_title_or_criterion() {
+        let b = vec!["Now".to_string()];
+        for bad in UNSAFE {
+            let k = || "ABC-1".parse().unwrap();
+            assert_eq!(
+                Initiative::new(k(), bad, "", "Now", &b, None, None).unwrap_err(),
+                ItemError::UnsafeTitle,
+                "{bad:?}"
+            );
+            assert_eq!(
+                Epic::new(k(), bad, None, "").unwrap_err(),
+                ItemError::UnsafeTitle
+            );
+            assert_eq!(
+                Story::new(k(), bad, Kind::Story, None, "", vec![], None, vec![]).unwrap_err(),
+                ItemError::UnsafeTitle
+            );
+            assert_eq!(
+                Story::new(
+                    k(),
+                    "t",
+                    Kind::Story,
+                    None,
+                    "",
+                    vec!["ok".into(), bad.into()],
+                    None,
+                    vec![]
+                )
+                .unwrap_err(),
+                ItemError::UnsafeCriterion(2)
+            );
+        }
+        assert!(
+            Epic::new(
+                "ABC-1".parse().unwrap(),
+                "Åke \u{200d} 😀",
+                None,
+                "multi\nline brief"
+            )
+            .is_ok()
+        );
+    }
+
+    /// Catches: an edit that leaves a stored title alone being refused because the stored title breaks the rule.
+    #[test]
+    fn an_edit_keeps_a_stored_unsafe_title_but_refuses_a_new_one() {
+        let k = || "ABC-1".parse::<Key>().unwrap();
+        assert!(Epic::edited(k(), "old\ttitle", "old\ttitle", None, "b").is_ok());
+        assert_eq!(
+            Epic::edited(k(), "old\ttitle", "new\ttitle", None, "b").unwrap_err(),
+            ItemError::UnsafeTitle
+        );
+        assert!(Epic::edited(k(), "old\ttitle", "clean", None, "b").is_ok());
+    }
+
+    /// Catches: a title that differs from the stored one only by surrounding spaces being judged as a new title (the
+    /// stored title is kept trimmed, so an edit that sends it padded must still pass).
+    #[test]
+    fn a_padded_stored_title_is_not_a_new_title() {
+        assert!(check_title_change("old\ttitle", "  old\ttitle ").is_ok());
+        assert!(check_title_change("old\ttitle", " new\ttitle ").is_err());
+    }
+
     #[test]
     fn new_validates_title_and_horizon() {
         let b = vec!["Now".to_string(), "Later".to_string()];
