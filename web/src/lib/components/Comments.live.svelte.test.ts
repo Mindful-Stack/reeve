@@ -8,11 +8,12 @@ import { comment, me } from '#lib/test/fixtures.ts';
 import { session } from '#lib/me.svelte.ts';
 import Comments from './Comments.svelte';
 
-const net = vi.hoisted(() => ({ patch: null as unknown, get: null as null | Promise<unknown>, sent: [] as string[] }));
+const net = vi.hoisted(() => ({ patch: null as unknown, get: null as null | Promise<unknown>, sent: [] as string[], onPatch: null as null | ((b: unknown) => void) }));
 vi.mock('#lib/api/client.ts', async (orig) => {
 	const { installFetch } = await import('#lib/test/net.ts');
-	installFetch(async ({ method, path }) => {
+	installFetch(async ({ method, path, body }) => {
 		net.sent.push(`${method} ${path}`);
+		if (method === 'PATCH') net.onPatch?.(body);
 		if (method === 'PATCH' && net.patch) return net.patch;
 		if (method === 'GET' && net.get) return await net.get;
 		return [];
@@ -29,6 +30,7 @@ afterEach(() => {
 	net.patch = null;
 	net.get = null;
 	net.sent = [];
+	net.onPatch = null;
 });
 
 function editing(): { props: { itemKey: string; comments: Comment[]; onposted: () => void }; li: () => Element } {
@@ -101,5 +103,46 @@ describe('Comments under a live reload', () => {
 		expect(li().querySelector('textarea')).toBeNull();
 		expect(document.body.textContent).not.toContain('the other tab’s wording');
 		expect(document.body.textContent).not.toContain('my draft');
+	});
+
+	it('a conflict reload answered after a live refresh brought a newer, still editable revision shows that revision and saves over it', async () => {
+		// r124 round 6, the interleaving: the 409's reload GET is held (it will read revision 4); a live refresh delivers
+		// revision 5, still editable; then the GET answers. The older thread is not handed back, but the conflict is shown
+		// with the newer wording, and the next save names revision 5.
+		const { json } = await import('#lib/test/net.ts');
+		net.patch = json({ outcome: 'error', code: 'conflict', message: 'version conflict: current is 4', current: 4 }, 409);
+		let answerGet!: (v: unknown) => void;
+		net.get = new Promise((r) => (answerGet = r));
+		const handed: Comment[][] = [];
+		const bodies: unknown[] = [];
+		session.me = me({ email: 'dan@example.com' });
+		const props = $state({
+			itemKey: 'ABC-6',
+			comments: [comment({ id: 7, author: 'dan@example.com', body: 'third', revision: 3 })],
+			onposted: (t: Comment[]) => handed.push(t)
+		});
+		app = mount(Comments, { target: document.body, props });
+		flushSync();
+		const li = () => document.body.querySelector('.thread > li')!;
+		[...li().querySelectorAll('button')].find((b) => b.textContent === 'Edit')!.click();
+		flushSync();
+		const area = li().querySelector<HTMLTextAreaElement>('textarea')!;
+		area.value = 'my draft';
+		area.dispatchEvent(new Event('input'));
+		flushSync();
+		li().querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+		await vi.waitFor(() => expect(net.sent).toContain('GET /api/v1/items/ABC-6/comments'));
+		props.comments = [comment({ id: 7, author: 'dan@example.com', body: 'fifth wording', revision: 5 })];
+		flushSync();
+		answerGet([comment({ id: 7, author: 'dan@example.com', body: 'fourth wording', revision: 4 })]);
+		await vi.waitFor(() => expect(li().querySelector('[role=alert]')?.textContent).toContain('changed since you opened it'));
+		expect(handed).toEqual([]);
+		expect(li().querySelector('.current')?.textContent).toContain('fifth wording');
+		expect(li().querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('my draft');
+		net.patch = [comment({ id: 7, body: 'my draft', revision: 6 })];
+		net.onPatch = (b: unknown) => bodies.push(b);
+		li().querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+		await vi.waitFor(() => expect(handed).toHaveLength(1));
+		expect(bodies.at(-1)).toEqual({ body: 'my draft', revision: 5 });
 	});
 });

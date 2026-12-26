@@ -90,18 +90,20 @@
 		try {
 			const thread = await unwrap(api.GET('/api/v1/items/{key}/comments', { params: { path: { key: itemKey } } }));
 			const now = thread.find((c) => c.id === id);
-			// A live refresh may have answered first (r124): when the editor has closed meanwhile, or the thread already
-			// holds a newer revision of the comment, this answer is older than what is shown and is dropped.
+			if (editing?.id !== id) return; // the editor closed meanwhile (r124): nothing to show
+			// A live refresh may have answered first with a newer revision: the older thread is not handed back, and the
+			// conflict is shown against the newer comment the drawer already holds.
 			const shown = comments.find((c) => c.id === id);
-			if (editing?.id !== id || (shown && now && (shown.revision ?? 0) > (now.revision ?? 0))) return;
-			onposted(thread);
-			if (!now || now.removed_at) {
+			const newer = shown != null && now != null && (shown.revision ?? 0) > (now.revision ?? 0);
+			if (!newer) onposted(thread);
+			const latest = newer ? shown : now;
+			if (!latest || latest.removed_at) {
 				editing = null;
 				error = 'The comment was removed while you edited it; your text was not saved.';
 				return;
 			}
-			editing = { id, revision: now.revision };
-			current = now.body;
+			editing = { id, revision: latest.revision };
+			current = latest.body;
 			editError = 'This comment changed since you opened it. Your text is kept; it now reads as shown. Save again to replace it.';
 		} catch (e) {
 			editError = `This comment changed since you opened it, and reloading it failed: ${errorMessage(e)}`;

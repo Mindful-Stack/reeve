@@ -277,18 +277,22 @@
 	 *  safe, but it also replays a comment its author has since edited or removed (GRA-1054); then the next replacement
 	 *  key is tried, `…:again:1`, `…:again:2`, so two tabs retrying the same drop send the same keys and leave one
 	 *  comment. The drop never goes ahead without the comment that says why. */
+	/** The fewest replacement keys a drop tries, whatever the story's thread holds. */
+	const MIN_TRIES = 10;
+
 	async function commentDuplicate(key: string, dup: string): Promise<boolean> {
 		const text = duplicateText(dup);
 		const send = (idempotency_key: string) =>
 			unwrap(api.POST('/api/v1/stories/{key}/comments', { params: { path: { key } }, body: { body: text, idempotency_key } }));
 		const holds = (thread: Comment[]) => thread.some((c) => !c.removed_at && c.body === text);
 		try {
-			// Each key that replays names a comment of this story, so a drop needs at most one try more than the story has
-			// comments: a bound per drop that grows with the story, never a lifetime limit (r124).
+			// A key that replays names a comment of this story, or (keys are instance-wide) of another item that took it.
+			// So a drop tries at least MIN_TRIES keys and one more than the story has comments: a bound per drop that grows
+			// with the story, never a lifetime limit (r124).
 			const base = duplicateCommentKey(key, dup);
 			let thread = await send(base);
 			for (let n = 1; !holds(thread); n++) {
-				if (n > thread.length + 1) {
+				if (n > Math.max(thread.length + 1, MIN_TRIES)) {
 					notice = { text: `${key} was not dropped: the duplicate comment is not in its thread.` };
 					return false;
 				}

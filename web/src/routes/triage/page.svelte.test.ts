@@ -86,7 +86,10 @@ vi.mock('#lib/api/client.ts', async (orig) => {
 			if (n.failComment) return failure('comment refused');
 			const list = (n.comments[key] ??= []);
 			// A keyless comment is inserted every time; a keyed one once.
-			if (sent.idempotency_key == null || !list.some((c) => c.key === sent.idempotency_key)) list.push({ body: sent.body, key: sent.idempotency_key });
+			// Keys are instance-wide, as on the server: a key some other item's comment holds replays that comment, and this
+			// story's thread does not show it.
+			const taken = Object.values(n.comments).some((l) => l.some((c) => c.key === sent.idempotency_key));
+			if (sent.idempotency_key == null || !taken) list.push({ body: sent.body, key: sent.idempotency_key });
 			// The thread, as the server answers it: a removed comment is its marker, without text.
 			return list.map((c, i) =>
 				comment({ id: i + 1, body: c.removed ? '' : (c.body ?? ''), removed_at: c.removed ? '2026-10-02T00:00:00Z' : null })
@@ -1070,6 +1073,22 @@ describe('similar and duplicates', () => {
 		const keys = net.s.writes.filter((w) => w.path.endsWith('/comments')).map((w) => w.body.idempotency_key);
 		expect(keys.at(-1)).toBe('triage-dup:GRA-9:GRA-3:again:11');
 		expect(net.s.comments['GRA-9'].filter((c) => !c.removed)).toHaveLength(1);
+	});
+	it('replacement keys another item already holds are passed over, even on a story with no comments yet', async () => {
+		// r124 round 6: idempotency keys are instance-wide, so the bound keeps a floor of tries besides the thread's size.
+		net.s.comments['GRA-12'] = [
+			{ body: 'x', key: 'triage-dup:GRA-9:GRA-3' },
+			{ body: 'y', key: 'triage-dup:GRA-9:GRA-3:again:1' }
+		];
+		const t = await open();
+		await vi.waitFor(() => expect(hits()).toHaveLength(2));
+		press(t.list(), '1');
+		press(t.list(), 'd');
+		press(t.list(), 'd');
+		await vi.waitFor(() => expect(t.status()).toMatch(/^Dropped GRA-9/));
+		const keys = net.s.writes.filter((w) => w.path.endsWith('/comments')).map((w) => w.body.idempotency_key);
+		expect(keys).toEqual(['triage-dup:GRA-9:GRA-3', 'triage-dup:GRA-9:GRA-3:again:1', 'triage-dup:GRA-9:GRA-3:again:2']);
+		expect(net.s.comments['GRA-9']).toEqual([{ body: 'Duplicate of GRA-3.', key: 'triage-dup:GRA-9:GRA-3:again:2' }]);
 	});
 	it('Inspect links the hit into the drawer over this page; with the drawer open the item and its draft stay', async () => {
 		const t = await open();
