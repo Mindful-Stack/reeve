@@ -1224,6 +1224,7 @@ async function expectScrollShadows(wrap: Locator): Promise<{ shadow: string; sur
  *  wrapper's left edge (within a pixel), paints the opaque `surface` (never transparent), and is what a pointer over it
  *  hits, not a column sliding underneath. Rows in the viewport only (a pointer cannot hit the rest). */
 async function expectStickyFirstColumn(wrap: Locator, surface: string): Promise<void> {
+	await wrap.scrollIntoViewIfNeeded();
 	const m = await wrap.evaluate(async (w) => {
 		w.scrollLeft = w.scrollWidth;
 		await new Promise((r) => requestAnimationFrame(r));
@@ -2131,15 +2132,15 @@ test('moving a ready story from todo to done explains the rule and moves it to I
 	});
 	await page.goto(`/board?story=${s.key}`);
 	const drawer = page.getByTestId('story-drawer');
-	await drawer.getByRole('button', { name: new RegExp(`^Move ${s.key}, now To do`) }).click();
-	await page.getByRole('menuitem', { name: 'Move to Done' }).click();
+	await drawer.getByRole('button', { name: new RegExp(`^Move ${s.key}, now todo`) }).click();
+	await page.getByRole('menuitem', { name: 'Move to done' }).click();
 	const dialog = page.getByRole('dialog');
 	await expect(dialog.getByRole('button', { name: 'dropped' })).toBeVisible();
 	await expect(dialog.getByRole('button', { name: 'completed' })).toHaveCount(0);
 	await expect(dialog).toContainText('From To do, only dropped is.');
 	await dialog.getByRole('button', { name: 'Move to In progress instead' }).click();
 	await expect(dialog).toBeHidden();
-	await expect(drawer.getByRole('button', { name: new RegExp(`^Move ${s.key}, now In progress`) })).toBeVisible();
+	await expect(drawer.getByRole('button', { name: new RegExp(`^Move ${s.key}, now in progress`) })).toBeVisible();
 	expect(await deliveryOf(page, s.key)).toBe('in_progress');
 });
 
@@ -2147,13 +2148,13 @@ test('the done hint on an unready story meets the readiness gate: the override p
 	const s = await chore(page, `Done hint gate smoke ${crypto.randomUUID().slice(0, 6)}`);
 	await page.goto(`/board?story=${s.key}`);
 	const drawer = page.getByTestId('story-drawer');
-	await drawer.getByRole('button', { name: new RegExp(`^Move ${s.key}, now To do`) }).click();
-	await page.getByRole('menuitem', { name: 'Move to Done' }).click();
+	await drawer.getByRole('button', { name: new RegExp(`^Move ${s.key}, now todo`) }).click();
+	await page.getByRole('menuitem', { name: 'Move to done' }).click();
 	await page.getByRole('dialog').getByRole('button', { name: 'Move to In progress instead' }).click();
 	const prompt = page.getByRole('dialog');
 	await expect(prompt.getByLabel('Reason')).toBeVisible();
 	await prompt.getByRole('button', { name: 'Cancel' }).click();
 	await expect(prompt).toBeHidden();
-	await expect(drawer.getByRole('button', { name: new RegExp(`^Move ${s.key}, now To do`) })).toBeVisible();
+	await expect(drawer.getByRole('button', { name: new RegExp(`^Move ${s.key}, now todo`) })).toBeVisible();
 	expect(await deliveryOf(page, s.key)).toBe('todo');
 });
