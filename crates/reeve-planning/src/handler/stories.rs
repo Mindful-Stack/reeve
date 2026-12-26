@@ -347,10 +347,15 @@ impl Handlers {
                 "a criterion must not be blank".into(),
             ));
         }
-        // A criterion the story already holds is kept as stored; one a request adds or rewrites follows the rule.
+        // A criterion the story already holds is kept as stored, once per stored copy; one a request adds, rewrites
+        // or repeats follows the rule.
+        let mut stored: Vec<&str> = cur.criteria().iter().map(|o| o.text.as_str()).collect();
         for (i, x) in criteria.iter().enumerate() {
-            if !cur.criteria().iter().any(|o| o.text == x.text) {
-                check_criterion(i + 1, &x.text)?;
+            match stored.iter().position(|o| *o == x.text) {
+                Some(at) => {
+                    stored.swap_remove(at);
+                }
+                None => check_criterion(i + 1, &x.text)?,
             }
         }
         let mut tx = self.pool.begin().await?;

@@ -53,6 +53,19 @@ fn plan_key(id: &str, name: &str) -> String {
     format!("plan:{}:{id}:{name}", id.len())
 }
 
+/// `text` with every character `reeve_protocol::is_off_the_line` names replaced one for one, a whitespace one by a
+/// space and any other by `?`: its length and what trimming leaves of it are unchanged, so the constructors judge it
+/// on every rule but the one-line rule. For an entry an earlier apply already made, which a replay never writes again.
+fn without_line_rule(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            c if !reeve_protocol::is_off_the_line(c) => c,
+            c if c.is_whitespace() => ' ',
+            _ => '?',
+        })
+        .collect()
+}
+
 /// What every reference of a plan names, kept by the place a reference stands in. A plan name is one item
 /// wherever it stands (names are unique and never key-shaped). Anything else is an existing item, and which one
 /// depends on what the place takes: a place that takes one level (a story's `epic`, an epic's `initiative`, a
@@ -513,11 +526,17 @@ impl Handlers {
         // References, checked once every item's own rules are: (the reference, the type it must name, where it is).
         let mut pending: Vec<(String, Option<ItemType>, String)> = vec![];
 
+        // The one-line rule (GRA-968) judges only the entries a replay still has to create: an entry an earlier apply
+        // made (perhaps before the rule) is answered as it stands, so a partly applied plan resumes unchanged. Every
+        // other rule judges every entry, as before.
         for i in &p.initiatives {
             let at = format!("initiative {:?}", i.name);
+            let title = self
+                .line_ruled(id, &i.name, ItemType::Initiative, &i.title)
+                .await?;
             if let Err(e) = Initiative::new(
                 probe_key.clone(),
-                &i.title,
+                &title,
                 i.brief.as_deref().unwrap_or(""),
                 &i.horizon,
                 &self.settings.horizon_buckets,
@@ -540,9 +559,12 @@ impl Handlers {
         }
         for e in &p.epics {
             let at = format!("epic {:?}", e.name);
+            let title = self
+                .line_ruled(id, &e.name, ItemType::Epic, &e.title)
+                .await?;
             if let Err(err) = Epic::new(
                 probe_key.clone(),
-                &e.title,
+                &title,
                 None,
                 e.brief.as_deref().unwrap_or(""),
             ) {
@@ -563,13 +585,25 @@ impl Handlers {
         }
         for s in &p.stories {
             let at = format!("story {:?}", s.name);
+            let (title, criteria) = if std::iter::once(&s.title)
+                .chain(&s.criteria)
+                .all(|t| reeve_protocol::is_one_clean_line(t))
+                || !self.made_by_plan(id, &s.name, ItemType::Story).await?
+            {
+                (s.title.clone(), s.criteria.clone())
+            } else {
+                (
+                    without_line_rule(&s.title),
+                    s.criteria.iter().map(|c| without_line_rule(c)).collect(),
+                )
+            };
             if let Err(err) = Story::new(
                 probe_key.clone(),
-                &s.title,
+                &title,
                 s.kind.unwrap_or(Kind::Story),
                 None,
                 s.description.as_deref().unwrap_or(""),
-                s.criteria.clone(),
+                criteria,
                 None,
                 s.labels.clone(),
             ) {
@@ -712,6 +746,37 @@ impl Handlers {
             Ok(refs)
         } else {
             Err(HandlerError::Validation(errors.join("; ")))
+        }
+    }
+
+    /// Whether an earlier apply of plan `id` made `name` as a `level`: a replay answers that item as it stands.
+    async fn made_by_plan(
+        &self,
+        id: &str,
+        name: &str,
+        level: ItemType,
+    ) -> Result<bool, HandlerError> {
+        Ok(self
+            .ports
+            .keys
+            .find_by_idempotency(level, &plan_key(id, name))
+            .await?
+            .is_some())
+    }
+
+    /// `title` as the plan check judges it: as given, unless it breaks the one-line rule and an earlier apply already
+    /// made the entry (`without_line_rule`).
+    async fn line_ruled(
+        &self,
+        id: &str,
+        name: &str,
+        level: ItemType,
+        title: &str,
+    ) -> Result<String, HandlerError> {
+        if !reeve_protocol::is_one_clean_line(title) && self.made_by_plan(id, name, level).await? {
+            Ok(without_line_rule(title))
+        } else {
+            Ok(title.to_string())
         }
     }
 

@@ -2611,27 +2611,181 @@ async fn unsafe_titles_and_criteria_are_refused_on_write_and_stored_ones_are_lef
         .await,
         Err(HandlerError::Validation(_))
     ));
-    // A plan is checked as a create is, before anything is written.
     // A plan is checked as a create is, before anything is written: a clean initiative that comes first in the plan
-    // is not created either.
-    let plan: reeve_protocol::ApplyPlan = serde_json::from_value(serde_json::json!({
+    // is not created either. Each unsafe field stands alone in its plan, so each preflight check is caught on its own.
+    for (epic_title, criterion, refusal) in [
+        (
+            "E\tvil",
+            "clean",
+            "epic \"e\": a title must be one line, with no tab or other control character",
+        ),
+        (
+            "Clean epic",
+            "x\u{202e}y",
+            "story \"a\": criterion 1 must be one line, with no tab or other control character",
+        ),
+    ] {
+        let plan: reeve_protocol::ApplyPlan = serde_json::from_value(serde_json::json!({
+            "id": "p",
+            "initiatives": [{"name": "clean", "title": "Clean initiative", "horizon": "Now"}],
+            "epics": [{"name": "e", "title": epic_title}],
+            "stories": [{"name": "a", "title": "A", "epic": "e", "criteria": [criterion]}]
+        }))
+        .unwrap();
+        match h.apply_plan(&dan, plan).await {
+            Err(HandlerError::Validation(m)) => {
+                assert!(m.contains(refusal), "{refusal:?} not in {m:?}");
+                assert!(!m.contains(';'), "one problem only: {m:?}");
+            }
+            other => panic!("{epic_title:?}/{criterion:?}: {other:?}"),
+        }
+        let rows: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM initiatives) + (SELECT count(*) FROM epics) + (SELECT count(*) FROM stories WHERE title <> 'tab' || E'\\t' || 'here')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            rows, 0,
+            "the plan wrote nothing (the test's own story is not counted)"
+        );
+    }
+}
+
+/// Catches: an edit multiplying a stored unsafe criterion (every copy in the request matching the one stored text),
+/// and an edit that only toggles a stored unsafe criterion's completion being refused.
+#[tokio::test]
+async fn an_edit_keeps_each_stored_unsafe_criterion_once() {
+    let (_c, pool) = common::pg().await;
+    let (h, _sink) = mk(pool.clone());
+    let dan = ctx("dan@example.com", false);
+    let s = h
+        .create_story(
+            &dan,
+            "k",
+            "fine",
+            Kind::Story,
+            None,
+            "",
+            vec!["fine criterion".into()],
+            vec![],
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE stories SET criteria = jsonb_build_array(jsonb_build_object('text', E'a\\tb', 'done', false)) WHERE key = $1")
+        .bind(s.key().to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let legacy = |done: bool| Criterion {
+        text: "a\tb".into(),
+        done,
+    };
+    let edit = |version: i64, criteria: Vec<Criterion>| {
+        h.edit_story(
+            &dan,
+            s.key(),
+            version,
+            None,
+            None,
+            None,
+            None,
+            Some(criteria),
+            None,
+            None,
+            None,
+            None,
+        )
+    };
+    let toggled = edit(1, vec![legacy(true)]).await.unwrap();
+    assert_eq!(toggled.criteria(), &[legacy(true)][..]);
+    match edit(toggled.version(), vec![legacy(true), legacy(false)]).await {
+        Err(HandlerError::Validation(m)) => {
+            assert!(m.contains("criterion 2 must be one line"), "{m}")
+        }
+        other => panic!("a second copy of the stored criterion was kept: {other:?}"),
+    }
+    assert_eq!(
+        h.get_story(s.key()).await.unwrap().criteria(),
+        &[legacy(true)][..],
+        "the refused edit wrote nothing"
+    );
+}
+
+/// Catches: a replay of a plan applied before the text rule, whose stored story holds a multiline criterion and whose
+/// epic holds a tab, being refused, so a partly applied plan can no longer resume. An entry the replay still has to
+/// create is checked as any create is.
+#[tokio::test]
+async fn a_plan_replay_keeps_its_stored_unsafe_text_and_checks_what_it_creates() {
+    let (_c, pool) = common::pg().await;
+    let (h, _sink) = mk(pool.clone());
+    let dan = ctx("dan@example.com", false);
+    let plan = |stories: serde_json::Value| -> reeve_protocol::ApplyPlan {
+        serde_json::from_value(serde_json::json!({
+            "id": "p",
+            "epics": [{"name": "e", "title": "E\tvil"}],
+            "stories": stories
+        }))
+        .unwrap()
+    };
+    // The first apply, as an older server took it: made clean here, then given the old text in the rows.
+    let first: reeve_protocol::ApplyPlan = serde_json::from_value(serde_json::json!({
         "id": "p",
-        "initiatives": [{"name": "clean", "title": "Clean initiative", "horizon": "Now"}],
-        "epics": [{"name": "e", "title": "E\tvil"}],
-        "stories": [{"name": "a", "title": "A", "epic": "e", "criteria": ["x\u{202e}y"]}]
+        "epics": [{"name": "e", "title": "Evil"}],
+        "stories": [{"name": "a", "title": "A", "epic": "e", "criteria": ["one"]}]
     }))
     .unwrap();
-    assert!(h.apply_plan(&dan, plan).await.is_err());
-    let rows: i64 = sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM initiatives) + (SELECT count(*) FROM epics) + (SELECT count(*) FROM stories WHERE title <> 'tab' || E'\\t' || 'here')",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        rows, 0,
-        "the plan wrote nothing (the test's own story is not counted)"
+    h.apply_plan(&dan, first).await.unwrap();
+    sqlx::query("UPDATE epics SET title = E'E\\tvil'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE stories SET criteria = jsonb_build_array(jsonb_build_object('text', E'one\\ntwo', 'done', false))")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let story_a =
+        serde_json::json!({"name": "a", "title": "A", "epic": "e", "criteria": ["one\ntwo"]});
+    let replayed = h
+        .apply_plan(&dan, plan(serde_json::json!([story_a.clone()])))
+        .await;
+    let replayed = replayed.expect("a replay of the applied plan resumes");
+    assert_eq!(replayed.items.len(), 2);
+    assert!(
+        replayed.items.iter().all(|i| !i.created),
+        "{:?}",
+        replayed.items
     );
+    // A story the replay still has to create is checked: its unsafe criterion is refused, and nothing is written.
+    match h
+        .apply_plan(
+            &dan,
+            plan(serde_json::json!([
+                story_a,
+                {"name": "b", "title": "B", "epic": "e", "criteria": ["three\nfour"]}
+            ])),
+        )
+        .await
+    {
+        Err(HandlerError::Validation(m)) => {
+            assert!(
+                m.contains("story \"b\": criterion 1 must be one line"),
+                "{m}"
+            );
+            assert!(
+                !m.contains("story \"a\"") && !m.contains("epic \"e\""),
+                "{m}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    let stories: i64 = sqlx::query_scalar("SELECT count(*) FROM stories")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(stories, 1, "the refused replay created nothing");
 }
 
 /// Catches: an epic, an initiative or a brief template whose stored title or name holds an unsafe character being
