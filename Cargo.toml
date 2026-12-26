@@ -67,7 +67,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 
 # Build output stays small (kb: lore/knowledge/frameworks/rust/build-output-size.md). Line tables keep file:line in
 # panics and backtraces; dependencies carry no debug info; incremental caches only pile up across branches and
-# worktrees. The test profile inherits dev's. CARGO_INCREMENTAL=1 turns incremental back on for an edit loop.
+# worktrees. The test profile inherits dev's. CARGO_INCREMENTAL=1 turns incremental back on for an edit loop; CARGO_PROFILE_DEV_DEBUG=true gives a debugger locals.
 [profile.dev]
 debug = "line-tables-only"
 incremental = false
