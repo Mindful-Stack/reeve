@@ -10017,6 +10017,72 @@ async fn a_clear_of_an_unmarked_item_answers_no_mark_whatever_a_concurrent_mark_
     );
 }
 
+/// GRA-969: a move that changes nothing (done to done) answers the story's own mark and promise as the locked row
+/// held them, and its urgency from the delivery it read. Another caller then reopens the story, replaces its mark and
+/// clears its promise before the answer is built. Catches an unchanged move whose answer reads them after the commit:
+/// it would say `delivery: done` beside `urgent_mark.done: false`, list the story as its own urgent source, and carry
+/// the other caller's mark and no promise.
+#[tokio::test]
+async fn an_unchanged_move_answers_the_mark_and_promise_its_row_held() {
+    let (_c, pool) = common::pg().await;
+    let h = mk_db(pool.clone()).await;
+    let c = promise_ctx();
+    let s = plain_story(&h, &c, "s", "S", None).await;
+    set_promise(
+        &h,
+        ItemType::Story,
+        &s,
+        &Promise::from_persisted(nov(20), "pm@x".into(), c.now, None),
+    )
+    .await;
+    h.mark_urgent(&c, ItemType::Story, &s, Some("mine".into()))
+        .await
+        .unwrap();
+    let done = h
+        .move_story(
+            &c,
+            &s,
+            1,
+            DeliveryState::Done,
+            Some(Resolution::Dropped),
+            Some("not needed".into()),
+        )
+        .await
+        .unwrap();
+    let unchanged = h
+        .move_story_reporting(&c, &s, done.version(), DeliveryState::Done, None, None)
+        .await
+        .unwrap();
+    assert_eq!(unchanged.item.version(), done.version(), "nothing changed");
+    sqlx::query(
+        "UPDATE stories SET delivery = 'in_progress', resolution = NULL, done_at = NULL, version = version + 1, \
+         urgent_at = now(), urgent_by = 'them@example.com', urgent_reason = 'theirs', \
+         promised_on = NULL, promised_by = NULL, promised_at = NULL, promised_to = NULL WHERE key = $1",
+    )
+    .bind(s.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let dto = h.story_dto_written(&unchanged, c.now).await.unwrap();
+    assert_eq!(dto.delivery, DeliveryState::Done, "{dto:?}");
+    assert_eq!(
+        dto.urgent_mark
+            .as_ref()
+            .map(|m| (m.reason.as_deref(), m.done)),
+        Some((Some("mine"), true)),
+        "the mark as the row held it, on a done story: {dto:?}"
+    );
+    assert!(
+        dto.urgent_sources.is_empty(),
+        "a mark on a done story makes nothing urgent: {dto:?}"
+    );
+    assert_eq!(
+        dto.promise.as_ref().map(|p| p.on),
+        Some(nov(20)),
+        "the promise as the row held it: {dto:?}"
+    );
+}
+
 /// Two real promise writes on one row (a set then a set, a set then a clear, on a story and an epic): the first pauses
 /// in its entry while it holds the row, the second is started and seen blocked on that row, then the first is released.
 /// Both commit, each logs the promise the other left as its `previous`, and the stored promise is what the last entry

@@ -431,7 +431,7 @@ impl Handlers {
             key: i.key(),
             parent: None,
             done: false,
-            mark,
+            mark: Some(mark),
         });
         let urg = self.urgency_with_in(tx, now, own).await?;
         let mut dto = self.initiative_dto_of_in(tx, i, &urg).await?;

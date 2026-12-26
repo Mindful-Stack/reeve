@@ -305,15 +305,24 @@ async fn a_move_answers_the_story_its_move_left() {
     landed_title(&h, &format!("/api/v1/stories/{s}"), 5).await;
 }
 
-/// A move to done of a marked, promised story answers its own mark and promise as the move left the row, and its
-/// urgency from the delivery the move wrote (kb/ADR-0024 R5: a mark on a done story makes nothing urgent). The other
-/// write reopens the story, clears its promise and replaces its mark. Catches a move whose answer reads the mark or
-/// the promise after the commit: it would say `delivery: done` beside `urgent_mark.done: false`, list the story as
-/// its own urgent source, and carry the other write's mark and no promise.
+/// A move to done of a marked, promised story under a marked epic answers its own mark and promise as the move left
+/// the row, and its urgency from the delivery the move wrote (kb/ADR-0024 R5: a mark on a done story makes nothing
+/// urgent, and an epic's mark skips its done stories). The other write reopens the story, clears its promise and
+/// replaces its mark. Catches a move whose answer reads the mark, the promise or the story's delivery after the
+/// commit: it would say `delivery: done` beside `urgent_mark.done: false`, list the story or its epic as an urgent
+/// source, and carry the other write's mark and no promise.
 #[tokio::test]
 async fn a_move_answers_the_mark_and_promise_its_move_left() {
     let mut h = harness().await;
-    let s = story(&h, "mvu-s", None).await;
+    let e = epic(&h, "mvu-e").await;
+    ok(
+        &h,
+        "POST",
+        &format!("/api/v1/epics/{e}/urgent"),
+        Some(json!({"reason": "the epic's"})),
+    )
+    .await;
+    let s = story(&h, "mvu-s", Some(&e)).await;
     let on = (chrono::Utc::now().date_naive() + chrono::Days::new(60)).to_string();
     ok(
         &h,
@@ -362,7 +371,7 @@ async fn a_move_answers_the_mark_and_promise_its_move_left() {
     assert_eq!(
         moved["urgent_sources"],
         json!([]),
-        "a mark on a done story makes nothing urgent: {moved}"
+        "neither its own mark nor its epic's makes a done story urgent: {moved}"
     );
     assert_eq!(
         moved.pointer("/promise/on").and_then(Value::as_str),

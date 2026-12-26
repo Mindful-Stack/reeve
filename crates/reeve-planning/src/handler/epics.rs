@@ -423,7 +423,7 @@ impl Handlers {
             key: e.key(),
             parent: e.initiative().cloned(),
             done: false,
-            mark,
+            mark: Some(mark),
         });
         let urg = self.urgency_with_in(tx, now, own).await?;
         let clock = self.promise_clock_in(tx, now).await?;

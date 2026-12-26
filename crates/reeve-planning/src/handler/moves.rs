@@ -5,7 +5,7 @@ use reeve_protocol::{DeliveryState, Key, Reason, Resolution, TokenKind, Via};
 
 impl Handlers {
     /// The gate. Readiness, the two rules, the state change and the activity entry all happen inside one transaction.
-    /// Answers the story as this move left it, read on that transaction (the row it read when nothing changes).
+    /// Answers the story as this move left it, read on that transaction (the row it holds when nothing changes).
     pub async fn move_story(
         &self,
         c: &Ctx,
@@ -74,8 +74,18 @@ impl Handlers {
         );
         let (from, override_reason) = match outcome {
             Ok(Moved::Unchanged) => {
+                // Nothing to write: the answer is the row this move holds locked, its own mark and promise and its
+                // `done_at` included, read now for the answer only, so a write landing after the rollback is not in it.
+                let left = self.ports.stories.delivery_row_in(&mut tx, key).await?;
                 tx.rollback().await?;
-                return Ok(Written::bare(story));
+                return Ok(Written {
+                    item: story,
+                    row: RowFacts {
+                        done_at: Some(left.done_at),
+                        mark: Some(left.mark),
+                        promise: Some(left.promise),
+                    },
+                });
             }
             Ok(Moved::Moved {
                 from,

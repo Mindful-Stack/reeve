@@ -36,14 +36,15 @@ fn clean_reason(r: Option<String>) -> Result<Option<String>, HandlerError> {
     Ok(r)
 }
 
-/// One item's own urgent mark as a write left it, for `urgency_with_in`: `parent` and `done` are what the stored fact
-/// would say (a story's epic and whether it is done, an epic's initiative).
+/// One item as the answer gives it, for `urgency_with_in`: `parent` and `done` are what the answer says (a story's
+/// epic and whether it is done, an epic's initiative), and `mark` its own urgent mark as a write left it.
 pub(crate) struct OwnMark<'a> {
     pub(crate) item: ItemType,
     pub(crate) key: &'a Key,
     pub(crate) parent: Option<Key>,
     pub(crate) done: bool,
-    pub(crate) mark: Option<UrgentMark>,
+    /// `None`: no write read the mark, so the stored one is kept, with this item's `parent` and `done`.
+    pub(crate) mark: Option<Option<UrgentMark>>,
 }
 
 impl Handlers {
@@ -58,8 +59,9 @@ impl Handlers {
         self.urgency_with_in(tx, now, None).await
     }
 
-    /// `urgency_in`, with one item's own mark taken from `own` (the mark as a write left it, `Written`'s) in place of
-    /// the one read here, so the urgency it spreads is computed from it too.
+    /// `urgency_in`, with one item as `own` gives it in place of what is read here: its own mark (the mark as a write
+    /// left it, `Written`'s) when given, and for a story its epic and whether it is done, so the urgency the answer
+    /// carries agrees with the delivery it carries (kb/ADR-0024 R5) whatever another writer did since.
     pub(crate) async fn urgency_with_in(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -67,16 +69,27 @@ impl Handlers {
         own: Option<OwnMark<'_>>,
     ) -> Result<Urgency, HandlerError> {
         let mut marks = self.ports.urgency.urgent_marks_in(tx).await?;
-        if let Some(o) = own {
-            marks.retain(|m| !(m.item == o.item && &m.key == o.key));
-            if let Some(mark) = o.mark {
-                marks.push(MarkFact {
-                    item: o.item,
-                    key: o.key.clone(),
-                    mark,
-                    parent: o.parent,
-                    done: o.done,
-                });
+        if let Some(o) = &own {
+            let is_own = |m: &MarkFact| m.item == o.item && &m.key == o.key;
+            match &o.mark {
+                Some(written) => {
+                    marks.retain(|m| !is_own(m));
+                    if let Some(mark) = written {
+                        marks.push(MarkFact {
+                            item: o.item,
+                            key: o.key.clone(),
+                            mark: mark.clone(),
+                            parent: o.parent.clone(),
+                            done: o.done,
+                        });
+                    }
+                }
+                None => {
+                    for m in marks.iter_mut().filter(|m| is_own(m)) {
+                        m.parent = o.parent.clone();
+                        m.done = o.done;
+                    }
+                }
             }
         }
         let mut epics = Vec::new();
@@ -93,11 +106,18 @@ impl Handlers {
                 ItemType::Story => epics.extend(m.parent.clone()),
             }
         }
-        let lineage = self
+        let mut lineage = self
             .ports
             .reads
             .urgency_lineage_in(tx, &epics, &initiatives)
             .await?;
+        // A story as `own` gives it: under its epic, done or not, so a mark above it reaches it as the answer says.
+        if let Some(o) = own.filter(|o| o.item == ItemType::Story) {
+            lineage.stories.retain(|(s, _, _)| s != o.key);
+            if let Some(e) = o.parent {
+                lineage.stories.push((o.key.clone(), e, o.done));
+            }
+        }
         Ok(urgency(
             &marks,
             &lineage,

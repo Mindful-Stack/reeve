@@ -898,14 +898,15 @@ impl Handlers {
         row: &RowFacts,
         now: DateTime<Utc>,
     ) -> Result<StoryDto, HandlerError> {
-        let own = row.mark.clone().map(|mark| OwnMark {
+        // Always this story as given: its delivery and epic are the answer's, even where its mark is read here.
+        let own = OwnMark {
             item: ItemType::Story,
             key: story.key(),
             parent: story.epic().cloned(),
             done: story.delivery() == DeliveryState::Done,
-            mark,
-        });
-        let urg = self.urgency_with_in(tx, now, own).await?;
+            mark: row.mark.clone(),
+        };
+        let urg = self.urgency_with_in(tx, now, Some(own)).await?;
         let clock = self.promise_clock_in(tx, now).await?;
         let mut dto = self
             .story_dtos_in(tx, std::slice::from_ref(story), &urg, &clock)
