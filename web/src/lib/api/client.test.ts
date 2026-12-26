@@ -25,6 +25,7 @@ const story: StoryWithReadiness = {
 		labels: [],
 		criteria: [{ text: 'columns render', done: false }],
 		blocked_by: [],
+		blocked_by_titled: [],
 		prs: [],
 		goals: [],
 		urgent_mark: null,

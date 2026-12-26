@@ -91,6 +91,24 @@ pub struct CriterionDto {
     pub done: bool,
 }
 
+impl StoryDto {
+    /// Each blocker's key with its title, in `blocked_by`'s order. The title is empty when the server that answered
+    /// sent no `blocked_by_titled` (an older one), so a client always has the keys.
+    pub fn blockers(&self) -> Vec<(&Key, &str)> {
+        self.blocked_by
+            .iter()
+            .map(|k| {
+                let title = self
+                    .blocked_by_titled
+                    .iter()
+                    .find(|b| b.key == *k)
+                    .map_or("", |b| b.title.as_str());
+                (k, title)
+            })
+            .collect()
+    }
+}
+
 /// A story that blocks another, with its title, so a row can say what it is waiting on without a second read.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct BlockerDto {
@@ -109,8 +127,12 @@ pub struct StoryDto {
     pub owner: Option<String>,
     pub labels: Vec<String>,
     pub rank: i32,
-    /// The stories blocking this one, in key-number order, each with its title.
-    pub blocked_by: Vec<BlockerDto>,
+    pub blocked_by: Vec<Key>,
+    /// The same stories, in the same order, each with its title (GRA-885). Added beside `blocked_by`, which keeps its
+    /// shape, so an older client reads a newer server and a newer client an older one (JSON without it reads as none).
+    #[serde(default)]
+    #[schema(required = true)]
+    pub blocked_by_titled: Vec<BlockerDto>,
     pub delivery: DeliveryState,
     pub resolution: Option<Resolution>,
     pub external_ref: Option<String>,

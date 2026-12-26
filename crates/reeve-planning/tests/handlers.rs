@@ -499,10 +499,6 @@ async fn ready_epic(h: &Handlers, c: &Ctx) -> reeve_protocol::Key {
     epic.key().clone()
 }
 
-fn blocker_keys(b: &[reeve_protocol::BlockerDto]) -> Vec<Key> {
-    b.iter().map(|b| b.key.clone()).collect()
-}
-
 fn count(sink: &MemSink, action: &str, key: &str) -> usize {
     sink.0
         .lock()
@@ -2059,7 +2055,7 @@ async fn story_dtos_in_assembles_and_matches_story_dto() {
         batched[0]
             .blocked_by
             .iter()
-            .map(|b| b.key.to_string())
+            .map(ToString::to_string)
             .collect::<Vec<_>>(),
         ["ABC-9", "ABC-10"]
     );
@@ -2076,10 +2072,7 @@ async fn story_dtos_in_assembles_and_matches_story_dto() {
         })
         .collect();
     assert_eq!(blocked_by_reasons, ["ABC-9", "ABC-10"]);
-    assert_eq!(
-        blocker_keys(&batched[3].blocked_by),
-        vec![stories[1].key().clone()]
-    );
+    assert_eq!(batched[3].blocked_by, vec![stories[1].key().clone()]);
     assert_eq!(
         batched[0].prs.iter().map(|p| p.number).collect::<Vec<_>>(),
         [3, 7]
@@ -3393,6 +3386,38 @@ async fn list_stories_costs_the_same_for_three_and_twelve_stories() {
     assert_eq!(marked.story.urgent_sources.len(), 1, "the mark is active");
 }
 
+/// The list reads each story's blockers and their titles in one statement, whatever the number of blockers: a list of
+/// stories with none costs what one with five costs (GRA-885). Goes red if the titles are read by a statement of their own.
+#[tokio::test]
+async fn the_story_list_costs_the_same_with_no_blockers_and_with_five() {
+    let (_c, pool) = common::pg_counted().await;
+    let (h, _sink) = mk(pool.clone());
+    let c = ctx("dan@example.com", false);
+    let keys = seed_board(&h, "a", 6, 1).await;
+    let list = || {
+        let h = h.clone();
+        async move {
+            h.list_stories(
+                &StoryFilter::default(),
+                None,
+                None,
+                false,
+                DoneFilter::All,
+                Utc::now(),
+            )
+            .await
+            .unwrap();
+        }
+    };
+    list().await; // warm up
+    let none = common::statements(&pool, list).await;
+    for b in &keys[1..] {
+        h.add_block(&c, &keys[0], b).await.unwrap();
+    }
+    let five = common::statements(&pool, list).await;
+    assert_eq!(none, five);
+}
+
 /// The context reads its blockers in a fixed number of statements: five blockers cost what one costs, and they come
 /// in key-number order.
 #[tokio::test]
@@ -3449,7 +3474,7 @@ async fn story_context_costs_the_same_for_one_and_five_blockers() {
             .collect::<Vec<_>>(),
         blockers
     );
-    assert_eq!(blocker_keys(&ctx_dto.story.blocked_by), blockers);
+    assert_eq!(ctx_dto.story.blocked_by, blockers);
     assert_eq!(ctx_dto.story.urgent_sources.len(), 1, "the mark is active");
     assert_eq!(ctx_dto.comments.len(), 1);
     assert_eq!(ctx_dto.required_decisions.len(), 2);
@@ -3520,7 +3545,7 @@ async fn list_pairs_each_story_with_its_own_readiness() {
             owner: None,
         }]
     );
-    assert_eq!(blocker_keys(&s_row.story.blocked_by), vec![b.clone()]);
+    assert_eq!(s_row.story.blocked_by, vec![b.clone()]);
     assert!(find(&list, &a).readiness.ready);
     assert!(find(&list, &b).readiness.ready);
 
@@ -3547,11 +3572,7 @@ async fn list_pairs_each_story_with_its_own_readiness() {
         .unwrap();
     let s_row = find(&list, &s);
     assert!(s_row.readiness.ready, "{:?}", s_row.readiness);
-    assert_eq!(
-        blocker_keys(&s_row.story.blocked_by),
-        vec![b.clone()],
-        "the edge stays"
-    );
+    assert_eq!(s_row.story.blocked_by, vec![b.clone()], "the edge stays");
 }
 
 /// The snapshot fixture: story S under an epic with discovery and a criterion, blocked by B (todo); story T (todo,
@@ -3730,7 +3751,7 @@ async fn list_stories_reads_one_snapshot() {
     assert!(row(&s).readiness.ready);
     assert_eq!(row(&s).story.prs.len(), 1);
     assert_eq!(row(&b).story.delivery, DeliveryState::Done);
-    assert_eq!(blocker_keys(&row(&t).story.blocked_by), vec![s.clone()]);
+    assert_eq!(row(&t).story.blocked_by, vec![s.clone()]);
     assert_eq!(
         row(&t).readiness.reasons,
         vec![Reason::BlockedBy {
@@ -4720,7 +4741,7 @@ async fn remove_block_deletes_one_edge_and_logs_unblocked_last() {
 
     let dto = h.story_dto(s.key(), Utc::now()).await.unwrap();
     assert_eq!(
-        blocker_keys(&dto.blocked_by),
+        dto.blocked_by,
         vec![c.key().clone()],
         "only the named edge goes"
     );
@@ -5447,8 +5468,7 @@ async fn decision_queue_costs_the_same_for_few_and_many() {
     q().await; // warm up: prepared statements, catalog caches
     let few = common::statements(&pool, q).await;
     // Measured before the readiness queue (GRA-611): discovery rows add no statement (spec §5).
-    // 18 plus the one statement that reads the blockers' titles (GRA-885), however many blockers there are.
-    assert_eq!(few, 19, "the counter measured {few} statements");
+    assert_eq!(few, 18, "the counter measured {few} statements");
     seed_board(&h, "b", 9, 100).await;
     seed_board(&h, "c", 4, 200).await;
     let many = common::statements(&pool, q).await;
@@ -13979,7 +13999,7 @@ async fn a_story_dto_as_written_keeps_the_written_story_and_reads_the_rest() {
         "not in the aggregate: read from the store"
     );
     assert_eq!(
-        blocker_keys(&dto.blocked_by),
+        dto.blocked_by,
         vec![blocker.key().clone()],
         "another table: read from the store"
     );
@@ -14532,6 +14552,9 @@ async fn a_story_edit_that_moves_it_records_the_epic_it_left_and_joined() {
                 assert_eq!(entry.payload["to"], name(to), "step {n}");
             }
             None => {
+                // `fields` names every field the edit changed, as an epic's does: a retitle says "title", no change none.
+                let want = (n == 0).then(|| serde_json::json!(["title"]));
+                assert_eq!(entry.payload.get("fields"), want.as_ref(), "step {n}");
                 assert!(entry.payload.get("from").is_none(), "step {n}");
                 assert!(entry.payload.get("to").is_none(), "step {n}");
             }
@@ -14539,8 +14562,8 @@ async fn a_story_edit_that_moves_it_records_the_epic_it_left_and_joined() {
     }
 }
 
-/// GRA-885: a story's `blocked_by` carries each blocker's title, in key-number order, in a list and in a single read.
-/// Goes red if the title is dropped or left empty.
+/// GRA-885: a story's `blocked_by_titled` carries each blocker's title beside `blocked_by`, which keeps its keys, in
+/// key-number order, in a list and in a single read. Goes red if the title is dropped, left empty or missing from the list.
 #[tokio::test]
 async fn blocked_by_carries_each_blockers_title() {
     let (_db, pool) = common::pg().await;
@@ -14581,8 +14604,27 @@ async fn blocked_by_carries_each_blockers_title() {
             title: "Second blocker".into(),
         },
     ];
+    let one = h.story_dto(&keys[0], Utc::now()).await.unwrap();
+    assert_eq!(one.blocked_by_titled, want);
     assert_eq!(
-        h.story_dto(&keys[0], Utc::now()).await.unwrap().blocked_by,
-        want
+        one.blocked_by,
+        vec![keys[1].clone(), keys[2].clone()],
+        "blocked_by keeps its shape: the keys, in the same order"
+    );
+    let list = h
+        .list_stories(
+            &StoryFilter::default(),
+            None,
+            None,
+            false,
+            DoneFilter::All,
+            Utc::now(),
+        )
+        .await
+        .unwrap();
+    let held = list.iter().find(|r| r.story.key == keys[0]).unwrap();
+    assert_eq!(
+        held.story.blocked_by_titled, want,
+        "the list carries them too"
     );
 }

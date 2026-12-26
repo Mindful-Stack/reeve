@@ -114,11 +114,15 @@ function editMoveWords(payload: unknown): string | null {
 	return null;
 }
 
-/** A `moved` entry's words when the move made its mover the item's owner (the payload's `owner`); null for a move
- *  that kept the owner, which reads as "moved". */
+/** A `moved` entry's words: the state it moved to (with its resolution for done), and the owner when the move made
+ *  its mover the owner (the payload's `owner`). Null for a payload with neither, which reads as "moved". */
 function movedWords(payload: unknown): string | null {
+	const to = nonEmpty(payloadField(payload, 'to'));
 	const owner = nonEmpty(payloadField(payload, 'owner'));
-	return owner == null ? null : `moved, now owned by ${owner}`;
+	if (to == null && owner == null) return null;
+	const resolution = nonEmpty(payloadField(payload, 'resolution'));
+	const state = to == null ? '' : ` to ${to.replaceAll('_', ' ')}${to === 'done' && resolution != null ? ` (${resolution.replaceAll('_', ' ')})` : ''}`;
+	return `moved${state}${owner == null ? '' : `, now owned by ${owner}`}`;
 }
 
 /** A blocker entry's words: the blocker's key is the payload's `blocker`. Null without one. */

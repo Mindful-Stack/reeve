@@ -480,8 +480,12 @@ async fn keys_items_versions_and_readiness_inputs() {
             .await
             .unwrap()
             .remove(&ku)
-            .unwrap(),
-        vec![k3.clone()]
+            .unwrap()
+            .into_iter()
+            .map(|b| (b.key, !b.title.is_empty()))
+            .collect::<Vec<_>>(),
+        vec![(k3.clone(), true)],
+        "each blocker comes with its title"
     );
     tx.rollback().await.unwrap();
 

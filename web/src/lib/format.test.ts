@@ -113,8 +113,10 @@ describe('actionLabel', () => {
 		expect(actionLabel('edited', moved(null, 'ABC-9'))).toBe('edited and moved to epic ABC-9');
 		expect(actionLabel('edited', moved('ABC-3', null))).toBe('edited and taken out of epic ABC-3');
 		expect(actionLabel('edited', moved(null, null))).toBeNull();
-		expect(actionLabel('moved', { from: 'todo', to: 'in_progress', owner: 'ann@example.com' })).toBe('moved, now owned by ann@example.com');
-		expect(actionLabel('moved', { from: 'todo', to: 'in_progress' })).toBeNull();
+		expect(actionLabel('moved', { from: 'todo', to: 'in_progress', owner: 'ann@example.com' })).toBe('moved to in progress, now owned by ann@example.com');
+		expect(actionLabel('moved', { from: 'todo', to: 'in_progress', resolution: null })).toBe('moved to in progress');
+		expect(actionLabel('moved', { from: 'in_progress', to: 'done', resolution: 'completed' })).toBe('moved to done (completed)');
+		expect(actionLabel('moved', { owner: 'ann@example.com' })).toBe('moved, now owned by ann@example.com');
 		expect(actionLabel('moved', { owner: '' })).toBeNull();
 		expect(actionLabel('blocked_by', { blocker: 'ABC-8' })).toBe('added blocker ABC-8');
 		expect(actionLabel('unblocked', { blocker: 'ABC-8' })).toBe('removed blocker ABC-8');
@@ -182,14 +184,14 @@ describe('actionLabel', () => {
 describe('entryAction', () => {
 	it('adds the client a write was made through, to worded and plain actions alike', async () => {
 		const { entryAction } = await import('./format.ts');
-		expect(entryAction('moved', { from: 'todo', to: 'in_progress', client: 'claude.ai' })).toBe('moved via claude.ai');
+		expect(entryAction('moved', { from: 'todo', to: 'in_progress', client: 'claude.ai' })).toBe('moved to in progress via claude.ai');
 		expect(entryAction('goal_linked', { client: 'chatgpt.com' })).toBe('goal linked via chatgpt.com');
 		expect(entryAction('attachment_added', { filename: 'shot.png', client: 'claude.ai' })).toBe('added attachment shot.png via claude.ai');
 		expect(entryAction('web_link_added', { title: 'Scenario page', client: 'claude.ai' })).toBe('added web link Scenario page via claude.ai');
 	});
 	it('reads as before without a client', async () => {
 		const { entryAction } = await import('./format.ts');
-		expect(entryAction('moved', { from: 'todo', to: 'in_progress' })).toBe('moved');
+		expect(entryAction('moved', { from: 'todo', to: 'in_progress' })).toBe('moved to in progress');
 		expect(entryAction('attachment_added', { filename: 'shot.png' })).toBe('added attachment shot.png');
 		for (const payload of [null, undefined, 'text', {}, { client: '' }, { client: 7 }, { client: null }]) expect(entryAction('edited', payload)).toBe('edited');
 	});

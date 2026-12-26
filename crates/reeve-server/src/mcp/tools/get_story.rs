@@ -2,8 +2,8 @@
 use super::{
     Tool, ToolError,
     bound::{
-        MAX_OTHER_TEXT, MAX_OWN_TEXT, MAX_RECENT, bound_links, bound_web_links, cut, cut_goal,
-        emptied, most_recent, sent_bytes,
+        MAX_LINK_TITLE_BYTES, MAX_OTHER_TEXT, MAX_OWN_TEXT, MAX_RECENT, bound_links,
+        bound_web_links, cut, cut_bytes, cut_goal, emptied, most_recent, sent_bytes,
     },
 };
 use crate::{
@@ -72,6 +72,7 @@ fn bounded(context: StoryContextDto) -> StoryContextResult {
         cut(&mut criterion.text, MAX_OTHER_TEXT);
     }
     cut_goal_outcomes(&mut story);
+    cut_blocker_titles(&mut story);
     if let Some(epic) = &mut epic {
         cut(&mut epic.brief, MAX_OTHER_TEXT);
     }
@@ -84,6 +85,7 @@ fn bounded(context: StoryContextDto) -> StoryContextResult {
             cut(&mut criterion.text, MAX_OTHER_TEXT);
         }
         cut_goal_outcomes(blocker);
+        cut_blocker_titles(blocker);
     }
     for comment in &mut comments {
         cut(&mut comment.body, MAX_OTHER_TEXT);
@@ -125,6 +127,14 @@ fn bounded(context: StoryContextDto) -> StoryContextResult {
     result
 }
 
+/// A story's `blocked_by_titled` carries each blocker's title, which is text another person wrote with no length
+/// limit: cut at a link title's bound, since a title is what it is.
+fn cut_blocker_titles(story: &mut StoryDto) {
+    for blocker in &mut story.blocked_by_titled {
+        cut_bytes(&mut blocker.title, MAX_LINK_TITLE_BYTES);
+    }
+}
+
 /// A story carries the goals it serves as short references (`GoalRefDto`), each with the goal's outcome, which has
 /// no length limit: cut like every other text that comes along. Only a whole story carries them, and only
 /// `get_story` answers whole stories (the story and its blockers).
@@ -136,7 +146,7 @@ fn cut_goal_outcomes(story: &mut StoryDto) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::bound::{MAX_LINK_TITLE_BYTES, MAX_LINKS, MAX_WEB_LINKS, capped, cut_bytes};
+    use super::super::bound::{MAX_LINKS, MAX_WEB_LINKS, capped};
     use super::*;
 
     /// In memory, so that it needs no sprint or goal link in a database: a context whose blocker
@@ -188,6 +198,40 @@ mod tests {
         }
         assert_eq!(sent.goals[0].goal.outcome, "Customers can book");
         assert_eq!(sent.goals[0].goal.notes, cut_long);
+    }
+
+    /// A blocker's title is a story title written by someone else, with no length limit of its own: it is cut like a
+    /// link's title, on the story's `blocked_by_titled` and on each blocker's own (GRA-885). Goes red if either stays long.
+    #[test]
+    fn blocker_titles_are_cut_like_link_titles() {
+        let long = "å".repeat(MAX_LINK_TITLE_BYTES);
+        let story = |key: &str, blocked_by: &str| {
+            json!({
+                "key": key, "title": "A story", "kind": "story", "epic": null, "description": "",
+                "criteria": [], "owner": null, "labels": [], "rank": 0, "blocked_by": [blocked_by],
+                "blocked_by_titled": [{"key": blocked_by, "title": long}], "delivery": "todo",
+                "resolution": null, "external_ref": null, "version": 1, "prs": [], "goals": []
+            })
+        };
+        let context: StoryContextDto = serde_json::from_value(json!({
+            "story": story("TST-1", "TST-2"), "epic": null, "initiative": null, "required_decisions": [],
+            "blockers": [story("TST-2", "TST-3")], "comments": [],
+            "readiness": {"ready": true, "reasons": []}, "goals": [], "attachments": []
+        }))
+        .unwrap();
+        let sent = bounded(context).context;
+        for titled in [
+            &sent.story.blocked_by_titled,
+            &sent.blockers[0].blocked_by_titled,
+        ] {
+            let title = &titled[0].title;
+            assert!(
+                title.len() < long.len() + 40 && title.len() <= MAX_LINK_TITLE_BYTES + 40,
+                "{}",
+                title.len()
+            );
+            assert_ne!(title, &long, "the title was cut");
+        }
     }
 
     /// The answer `bounded` must give when no row of either list fits: both lists empty (or absent, for a story

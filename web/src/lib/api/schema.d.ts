@@ -4159,8 +4159,12 @@ export interface components {
             /** @enum {string} */
             outcome: "ok";
             value: {
-                /** @description The stories blocking this one, in key-number order, each with its title. */
-                blocked_by: components["schemas"]["BlockerDto"][];
+                blocked_by: components["schemas"]["Key"][];
+                /**
+                 * @description The same stories, in the same order, each with its title (GRA-885). Added beside `blocked_by`, which keeps its
+                 *     shape, so an older client reads a newer server and a newer client an older one (JSON without it reads as none).
+                 */
+                blocked_by_titled: components["schemas"]["BlockerDto"][];
                 criteria: components["schemas"]["CriterionDto"][];
                 delivery: components["schemas"]["DeliveryState"];
                 description: string;
@@ -5182,8 +5186,12 @@ export interface components {
             story: components["schemas"]["StoryDto"];
         };
         StoryDto: {
-            /** @description The stories blocking this one, in key-number order, each with its title. */
-            blocked_by: components["schemas"]["BlockerDto"][];
+            blocked_by: components["schemas"]["Key"][];
+            /**
+             * @description The same stories, in the same order, each with its title (GRA-885). Added beside `blocked_by`, which keeps its
+             *     shape, so an older client reads a newer server and a newer client an older one (JSON without it reads as none).
+             */
+            blocked_by_titled: components["schemas"]["BlockerDto"][];
             criteria: components["schemas"]["CriterionDto"][];
             delivery: components["schemas"]["DeliveryState"];
             description: string;

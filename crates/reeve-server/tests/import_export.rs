@@ -653,7 +653,7 @@ async fn export_holds_every_item_created_before_it() {
     let stories = e["stories"].as_array().unwrap();
     assert_eq!(stories.len(), 2);
     assert_eq!(stories[0]["key"], key.as_str(), "stories by key number");
-    assert_eq!(blocker_keys(&stories[1]["blocked_by"]), json!([key]));
+    assert_eq!(stories[1]["blocked_by"], json!([key]));
     assert_eq!(stories[0]["prs"][0]["number"], 7, "{e}");
     assert_eq!(e["decisions"].as_array().unwrap().len(), 1);
     assert_eq!(e["comments"][0]["body"], "first");
@@ -1463,11 +1463,4 @@ fn the_importer_has_no_path_to_an_item_link_or_a_web_link() {
             );
         }
     }
-}
-
-/// The keys of a story's `blocked_by`, each of which also carries its title (GRA-885).
-fn blocker_keys(v: &serde_json::Value) -> serde_json::Value {
-    v.as_array()
-        .map(|a| a.iter().map(|b| b["key"].clone()).collect())
-        .unwrap_or(serde_json::Value::Null)
 }

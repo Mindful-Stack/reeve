@@ -89,6 +89,7 @@ impl From<&Story> for StoryDto {
             labels: s.labels().to_vec(),
             rank: s.rank(),
             blocked_by: vec![],
+            blocked_by_titled: vec![],
             delivery: s.delivery(),
             resolution: s.resolution(),
             external_ref: s.external_ref().map(str::to_owned),

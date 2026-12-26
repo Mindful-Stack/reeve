@@ -50,7 +50,7 @@ fn story_dto_carries_every_field() {
         json!({
             "key": "ABC-3", "title": "T", "kind": "bug", "epic": "ABC-2", "description": "D",
             "criteria": [{"text": "c", "done": true}], "owner": "o@x", "labels": ["l"], "rank": 4,
-            "blocked_by": [], "delivery": "done", "resolution": "dropped", "external_ref": "SCRUM-9",
+            "blocked_by": [], "blocked_by_titled": [], "delivery": "done", "resolution": "dropped", "external_ref": "SCRUM-9",
             "version": 7, "prs": [], "goals": [], "urgent_mark": null, "urgent_sources": [],
             "promise": null
         })

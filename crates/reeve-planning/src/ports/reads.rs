@@ -12,12 +12,13 @@ pub trait PlanningReads: Send + Sync {
         stories: &[Key],
     ) -> Result<HashMap<Key, ReadinessInput>, RepoError>;
     /// The blockers of many stories in one statement on the caller's transaction, each list in key-number order
-    /// (`ABC-9` before `ABC-10`); a story without blockers has no entry.
+    /// (`ABC-9` before `ABC-10`), each with its title (read by the same statement); a story without blockers has no
+    /// entry.
     async fn blockers_of_many(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         stories: &[Key],
-    ) -> Result<HashMap<Key, Vec<Key>>, RepoError>;
+    ) -> Result<HashMap<Key, Vec<reeve_protocol::BlockerDto>>, RepoError>;
     /// The stories with these keys, in the order given; a key with no row is skipped. One statement. Callers pass
     /// distinct keys.
     async fn stories_by_keys(

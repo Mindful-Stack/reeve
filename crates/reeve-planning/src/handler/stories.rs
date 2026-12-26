@@ -5,8 +5,8 @@ use super::*;
 use crate::domain::promise::{self, Clock, StoryFacts, StoryPromise, story_promise};
 use crate::domain::{items::*, readiness::compute_readiness, urgency::Urgency};
 use reeve_protocol::{
-    BlockerDto, DeliveryState, DoneFilter, GoalContextDto, GoalRefDto, ItemType, Key, Kind,
-    Readiness, StoryContextDto, StoryDto, StorySort, StoryWithReadiness,
+    DeliveryState, DoneFilter, GoalContextDto, GoalRefDto, ItemType, Key, Kind, Readiness,
+    StoryContextDto, StoryDto, StorySort, StoryWithReadiness,
 };
 use sqlx::{Postgres, Transaction};
 
@@ -347,12 +347,34 @@ impl Handlers {
                 "a criterion must not be blank".into(),
             ));
         }
-        // A move to another epic or out of one changes which discovery mark and required decisions this story waits
-        // on, so the entry names the epic it left and joined (null for none), as an epic's move names its
-        // initiatives. Any other edit keeps the entry's payload empty.
+        let kind = kind.unwrap_or(cur.kind());
+        let description = description.unwrap_or_else(|| cur.description().into());
+        let owner = owner
+            .map(|o| o.map(|e| reeve_protocol::normalise_email(&e)))
+            .unwrap_or(cur.owner().map(String::from));
+        let labels = labels.unwrap_or_else(|| cur.labels().to_vec());
+        // The entry names every field the edit changed, as an epic's does (`fields`; an external reference is
+        // recorded beside it by `with_ref`). Only a move to another epic or out of one carries values, the epic it
+        // left and joined (null for none): it changes which discovery mark and required decisions this story waits
+        // on, and a bare `edited` would not tell it from a retitle. Other fields are named, never copied.
+        let fields: Vec<&str> = [
+            ("title", title != cur.title()),
+            ("description", description != cur.description()),
+            ("kind", kind != cur.kind()),
+            ("epic", epic.as_ref() != cur.epic()),
+            ("criteria", criteria != cur.criteria()),
+            ("owner", owner.as_deref() != cur.owner()),
+            ("labels", labels != cur.labels()),
+            ("rank", rank.is_some_and(|r| r != cur.rank())),
+        ]
+        .into_iter()
+        .filter_map(|(field, changed)| changed.then_some(field))
+        .collect();
         let mut payload = serde_json::json!({});
+        if !fields.is_empty() {
+            payload["fields"] = serde_json::json!(fields);
+        }
         if epic.as_ref() != cur.epic() {
-            payload["fields"] = serde_json::json!(["epic"]);
             payload["from"] = serde_json::json!({"epic": cur.epic().map(ToString::to_string)});
             payload["to"] = serde_json::json!({"epic": epic.as_ref().map(ToString::to_string)});
         }
@@ -363,14 +385,12 @@ impl Handlers {
         let next = Story::from_persisted(
             cur.key().clone(),
             title,
-            kind.unwrap_or(cur.kind()),
+            kind,
             epic,
-            description.unwrap_or_else(|| cur.description().into()),
+            description,
             criteria,
-            owner
-                .map(|o| o.map(|e| reeve_protocol::normalise_email(&e)))
-                .unwrap_or(cur.owner().map(String::from)),
-            labels.unwrap_or_else(|| cur.labels().to_vec()),
+            owner,
+            labels,
             cur.rank(),
             cur.delivery(),
             cur.resolution(),
@@ -927,13 +947,6 @@ impl Handlers {
         }
         let keys: Vec<Key> = stories.iter().map(|s| s.key().clone()).collect();
         let mut blockers = self.ports.reads.blockers_of_many(tx, &keys).await?;
-        // Each blocker's title, in one statement for every blocker of every story listed.
-        let blocker_keys: Vec<Key> = blockers.values().flatten().cloned().collect();
-        let heads = if blocker_keys.is_empty() {
-            Default::default()
-        } else {
-            self.ports.reads.item_heads_in(tx, &blocker_keys).await?
-        };
         let mut prs = self.ports.reads.pull_requests_for_many(tx, &keys).await?;
         let mut goals = self.ports.reads.active_goals_of_stories(tx, &keys).await?;
         let promises = self.ports.reads.promise_facts_in(tx, &keys, &[]).await?;
@@ -944,14 +957,11 @@ impl Handlers {
             .iter()
             .map(|s| {
                 let mut dto = StoryDto::from(s);
-                dto.blocked_by = blockers
-                    .remove(s.key())
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|key| BlockerDto {
-                        title: heads.get(&key).map(|h| h.title.clone()).unwrap_or_default(),
-                        key,
-                    })
+                dto.blocked_by_titled = blockers.remove(s.key()).unwrap_or_default();
+                dto.blocked_by = dto
+                    .blocked_by_titled
+                    .iter()
+                    .map(|b| b.key.clone())
                     .collect();
                 dto.prs = prs
                     .remove(s.key())
@@ -1053,7 +1063,10 @@ impl Handlers {
             .blockers_of_many(tx, std::slice::from_ref(key))
             .await?
             .remove(key)
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into_iter()
+            .map(|b| b.key)
+            .collect::<Vec<_>>();
         let mut stories = vec![s];
         stories.extend(self.ports.reads.stories_by_keys(tx, &blocker_keys).await?);
         let mut dtos = self

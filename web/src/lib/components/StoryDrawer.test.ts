@@ -186,7 +186,7 @@ describe('StoryDrawer opened by an external reference', () => {
 
 describe('StoryDrawer removes a block', () => {
 	it('sends one DELETE for the edge and reloads the story', async () => {
-		let blockers = [{ key: 'RV-6', title: 'Dunning run' }];
+		let blockers = ['RV-6'];
 		net.answers.of = (url, method) => {
 			if (method === 'DELETE' && url.pathname === '/api/v1/stories/RV-5/blocks/RV-6') {
 				blockers = [];
@@ -221,7 +221,7 @@ describe('StoryDrawer removes a block', () => {
 		net.answers.of = (url, method) => {
 			if (method === 'DELETE')
 				return failure('no story RV-6', 404, 'not_found');
-			if (url.pathname === '/api/v1/stories/RV-5') return storyDto({ ...story, blocked_by: [{ key: 'RV-6', title: 'Dunning run' }] });
+			if (url.pathname === '/api/v1/stories/RV-5') return storyDto({ ...story, blocked_by: ['RV-6'] });
 			return answer(url, method);
 		};
 		app = mount(StoryDrawer, { target: document.body, props: { storyKey: 'RV-5', onclose: () => {} } });
@@ -248,7 +248,8 @@ describe('StoryDrawer relations', () => {
 			url.pathname === '/api/v1/stories/RV-5'
 				? storyDto({
 						...story,
-						blocked_by: [{ key: 'RV-6', title: 'Dunning run' }],
+						blocked_by: ['RV-6'],
+						blocked_by_titled: [{ key: 'RV-6', title: 'Dunning run' }],
 						links: [itemLink({ type: 'follows', direction: 'in', label: 'is followed by', item: { key: 'RV-9', level: 'story', title: 'Dunning' } })],
 						web_links: [webLink({ id: 4, title: 'Scenario page', url: 'https://example.com/wiki/scenario' })]
 					})

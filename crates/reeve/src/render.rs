@@ -163,12 +163,12 @@ pub fn story_with_relations(s: &StoryDto, blockers: &[StoryDto]) -> String {
     lines.extend(stale_hint(ItemType::Story, s.urgent_mark.as_ref(), &s.key));
     lines.extend(s.promise.as_ref().map(promise::line_text));
     let blocked_by: Vec<BlockerLine<'_>> = s
-        .blocked_by
-        .iter()
-        .map(|b| BlockerLine {
-            key: &b.key,
-            title: &b.title,
-            detail: blockers.iter().find(|x| x.key == b.key),
+        .blockers()
+        .into_iter()
+        .map(|(key, title)| BlockerLine {
+            key,
+            title,
+            detail: blockers.iter().find(|x| x.key == *key),
         })
         .collect();
     with_block(
@@ -1756,6 +1756,7 @@ mod tests {
             labels: vec![],
             rank: 1,
             blocked_by: vec![],
+            blocked_by_titled: vec![],
             delivery: DeliveryState::Todo,
             resolution: None,
             external_ref: None,
@@ -2042,7 +2043,8 @@ mod tests {
             }],
             owner: Some("dan@example.com".into()),
             labels: vec!["web".into(), "api".into()],
-            blocked_by: vec![blocker_of("ABC-8")],
+            blocked_by: vec!["ABC-8".parse().unwrap()],
+            blocked_by_titled: vec![blocker_of("ABC-8")],
             external_ref: Some("SCRUM-1".into()),
             goals: vec![GoalRefDto {
                 id: 12,
@@ -2122,7 +2124,8 @@ mod tests {
             title: "Hosting".into(),
             owner: Some("eva@example.com".into()),
             delivery: DeliveryState::InProgress,
-            blocked_by: vec![blocker_of("ABC-9")],
+            blocked_by: vec!["ABC-9".parse().unwrap()],
+            blocked_by_titled: vec![blocker_of("ABC-9")],
             ..full_story(promised(true, false))
         }
     }
@@ -5241,7 +5244,8 @@ mod tests {
             ),
         ];
         let s = StoryDto {
-            blocked_by: vec![blocker_of("ABC-28")],
+            blocked_by: vec!["ABC-28".parse().unwrap()],
+            blocked_by_titled: vec![blocker_of("ABC-28")],
             links: Some(links.clone()),
             ..dto(vec![])
         };
@@ -5305,7 +5309,8 @@ mod tests {
         };
         let c = StoryContextDto {
             story: StoryDto {
-                blocked_by: vec![
+                blocked_by: vec![blocker.key.clone(), unowned.key.clone()],
+                blocked_by_titled: vec![
                     BlockerDto {
                         key: blocker.key.clone(),
                         title: blocker.title.clone(),
@@ -5357,7 +5362,8 @@ mod tests {
         };
         let block = "web links:\n  Scenario page  https://example.com/wiki/scenario";
         let s = StoryDto {
-            blocked_by: vec![blocker_of("ABC-28")],
+            blocked_by: vec!["ABC-28".parse().unwrap()],
+            blocked_by_titled: vec![blocker_of("ABC-28")],
             web_links: Some(vec![page.clone()]),
             ..dto(vec![])
         };
