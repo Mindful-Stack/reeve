@@ -96,11 +96,16 @@ pub enum ItemError {
     Horizon(String),
     #[error("a criterion must not be blank")]
     BlankCriterion,
-    /// A title or a criterion a request names holds a character `reeve_protocol::is_off_the_line` names.
+    /// A title a request names holds a character `reeve_protocol::is_off_the_line` names.
     #[error(
-        "a title or a criterion must be one line, with no tab or other control character, line or paragraph separator or bidirectional control"
+        "a title must be one line, with no tab or other control character, line or paragraph separator or direction character"
     )]
-    OffTheLine,
+    UnsafeTitle,
+    /// Criterion number `n` (counting from 1) a request names holds one.
+    #[error(
+        "criterion {0} must be one line, with no tab or other control character, line or paragraph separator or direction character"
+    )]
+    UnsafeCriterion(usize),
     /// The value is the caller's, cut by `reeve_protocol::echo`.
     #[error("target month must be YYYY-MM, for example 2027-03, not {0:?}")]
     TargetMonth(String),
@@ -113,7 +118,7 @@ pub(crate) fn check_title(t: &str) -> Result<(), ItemError> {
     if !(1..=200).contains(&n) {
         Err(ItemError::Title)
     } else if !reeve_protocol::is_one_clean_line(t.trim()) {
-        Err(ItemError::OffTheLine)
+        Err(ItemError::UnsafeTitle)
     } else {
         Ok(())
     }
@@ -121,19 +126,19 @@ pub(crate) fn check_title(t: &str) -> Result<(), ItemError> {
 
 /// A title in an edit: the one the item has is kept as stored (it may predate the rule), any other is checked.
 pub fn check_title_change(current: &str, next: &str) -> Result<(), ItemError> {
-    if next == current {
+    if next.trim() == current {
         Ok(())
     } else {
         check_title(next)
     }
 }
 
-/// A criterion a request names, on one line. Blank ones are refused by their own rule.
-pub fn check_criterion(text: &str) -> Result<(), ItemError> {
+/// Criterion number `position` (from 1) a request names, on one line. Blank ones are refused by their own rule.
+pub fn check_criterion(position: usize, text: &str) -> Result<(), ItemError> {
     if reeve_protocol::is_one_clean_line(text.trim()) {
         Ok(())
     } else {
-        Err(ItemError::OffTheLine)
+        Err(ItemError::UnsafeCriterion(position))
     }
 }
 
@@ -372,7 +377,10 @@ impl Story {
         if criteria.iter().any(|c| c.trim().is_empty()) {
             return Err(ItemError::BlankCriterion);
         }
-        criteria.iter().try_for_each(|c| check_criterion(c))?;
+        criteria
+            .iter()
+            .enumerate()
+            .try_for_each(|(i, c)| check_criterion(i + 1, c))?;
         Ok(Self {
             key,
             title: title.trim().into(),
@@ -596,16 +604,16 @@ mod tests {
             let k = || "ABC-1".parse().unwrap();
             assert_eq!(
                 Initiative::new(k(), bad, "", "Now", &b, None, None).unwrap_err(),
-                ItemError::OffTheLine,
+                ItemError::UnsafeTitle,
                 "{bad:?}"
             );
             assert_eq!(
                 Epic::new(k(), bad, None, "").unwrap_err(),
-                ItemError::OffTheLine
+                ItemError::UnsafeTitle
             );
             assert_eq!(
                 Story::new(k(), bad, Kind::Story, None, "", vec![], None, vec![]).unwrap_err(),
-                ItemError::OffTheLine
+                ItemError::UnsafeTitle
             );
             assert_eq!(
                 Story::new(
@@ -614,12 +622,12 @@ mod tests {
                     Kind::Story,
                     None,
                     "",
-                    vec![bad.into()],
+                    vec!["ok".into(), bad.into()],
                     None,
                     vec![]
                 )
                 .unwrap_err(),
-                ItemError::OffTheLine
+                ItemError::UnsafeCriterion(2)
             );
         }
         assert!(
@@ -640,9 +648,17 @@ mod tests {
         assert!(Epic::edited(k(), "old\ttitle", "old\ttitle", None, "b").is_ok());
         assert_eq!(
             Epic::edited(k(), "old\ttitle", "new\ttitle", None, "b").unwrap_err(),
-            ItemError::OffTheLine
+            ItemError::UnsafeTitle
         );
         assert!(Epic::edited(k(), "old\ttitle", "clean", None, "b").is_ok());
+    }
+
+    /// Catches: a title that differs from the stored one only by surrounding spaces being judged as a new title (the
+    /// stored title is kept trimmed, so an edit that sends it padded must still pass).
+    #[test]
+    fn a_padded_stored_title_is_not_a_new_title() {
+        assert!(check_title_change("old\ttitle", "  old\ttitle ").is_ok());
+        assert!(check_title_change("old\ttitle", " new\ttitle ").is_err());
     }
 
     #[test]

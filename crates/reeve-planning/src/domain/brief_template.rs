@@ -59,6 +59,29 @@ impl BriefTemplate {
             body: body.to_string(),
         })
     }
+    /// An edited template: the name is checked only when it is not `current_name`, the stored one (it may predate
+    /// the rule), so a stored name never blocks an edit of the body. The text is checked as `new` checks it.
+    pub fn edited(
+        level: BriefTemplateLevel,
+        current_name: &str,
+        name: &str,
+        body: &str,
+    ) -> Result<Self, BriefTemplateError> {
+        if name == current_name {
+            if body.trim().is_empty() {
+                return Err(BriefTemplateError::Blank);
+            }
+            if body.contains('\0') {
+                return Err(BriefTemplateError::Nul);
+            }
+            return Ok(Self::from_persisted(
+                level,
+                name.to_string(),
+                body.to_string(),
+            ));
+        }
+        Self::new(level, name, body)
+    }
     /// A stored row. It does not validate.
     pub fn from_persisted(level: BriefTemplateLevel, name: String, body: String) -> Self {
         Self { level, name, body }

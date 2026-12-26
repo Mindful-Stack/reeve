@@ -53,7 +53,7 @@ pub(crate) async fn create_epic(
     b: CreateEpic,
 ) -> Result<(EpicDto, bool), AppError> {
     // The key's space is the caller's to decide, never the body's.
-    let idem = who.write_key(&b.idempotency_key)?;
+    let idem = who.item_key(&b.idempotency_key)?;
     let initiative =
         resolve_opt(&state.handlers, b.initiative.as_ref(), ItemType::Initiative).await?;
     // The brief the caller sent, or the template it asked for (`template`, `default_template`). A caller that asks

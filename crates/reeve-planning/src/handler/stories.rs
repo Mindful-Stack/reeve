@@ -348,9 +348,9 @@ impl Handlers {
             ));
         }
         // A criterion the story already holds is kept as stored; one a request adds or rewrites follows the rule.
-        for x in &criteria {
+        for (i, x) in criteria.iter().enumerate() {
             if !cur.criteria().iter().any(|o| o.text == x.text) {
-                check_criterion(&x.text)?;
+                check_criterion(i + 1, &x.text)?;
             }
         }
         let mut tx = self.pool.begin().await?;

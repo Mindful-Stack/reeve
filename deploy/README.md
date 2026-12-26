@@ -534,9 +534,9 @@ From this release a `[[repos]]` name must be a single directory name: not empty,
 
 ### Upgrading: the `plan:` idempotency key prefix
 
-From this release a single create (`POST /api/v1/stories`, `/epics` and `/initiatives`, `reeve story create` and the other create commands, and the MCP create tools) refuses an idempotency key that starts with `plan:`. That prefix belongs to `reeve apply`, which stores `plan:<length of the plan id>:<plan id>:<name>` for each item it creates, so that one plan name is one item at one level. A hand-written key of that shape from a single create could put one name at two levels. Existing rows are not touched, and `reeve apply` still creates and replays its items.
+From this release a single create of an initiative, an epic, a story or a required decision (`POST /api/v1/initiatives`, `/epics`, `/stories` and `/decisions`, the CLI's create commands and the MCP create tools) refuses an idempotency key that starts with `plan:`. Comments are not refused: a plan creates none. That prefix belongs to `reeve apply`, which stores `plan:<length of the plan id>:<plan id>:<name>` for each item it creates, so that one plan name is one item at one level. A hand-written key of that shape from a single create could put one name at two levels. Existing rows are not touched, and `reeve apply` still creates and replays its items.
 
-Before deploying, check that no stored key with the prefix was written by a single create. A plan writes `plan:<length of the plan id>:<plan id>:<name>`, and its name is one item at one level, so the same key must never be stored at two levels. Run this against the planning database; an empty result means no forged key put a name at two levels:
+Before deploying, check that no stored key with the prefix was written by a single create. The server stores no plans, so it cannot tell you which plan ids are real: compare the plan ids in the keys with the plan files you applied (the `id` in each file). A key with an id none of your plans has was written by hand. A hand-written key at a level where the same plan also wrote that name cannot be told apart from the plan's own, and nothing here finds it. What you can find is the same key at two levels, which a plan never makes:
 
 ```sql
 SELECT idempotency_key, array_agg(level ORDER BY level) AS levels
@@ -544,11 +544,12 @@ FROM (
   SELECT 'initiative' AS level, idempotency_key FROM initiatives WHERE idempotency_key LIKE 'plan:%'
   UNION ALL SELECT 'epic', idempotency_key FROM epics WHERE idempotency_key LIKE 'plan:%'
   UNION ALL SELECT 'story', idempotency_key FROM stories WHERE idempotency_key LIKE 'plan:%'
+  UNION ALL SELECT 'required_decision', idempotency_key FROM required_decisions WHERE idempotency_key LIKE 'plan:%'
 ) AS k
 GROUP BY idempotency_key HAVING count(*) > 1;
 ```
 
-Then list the keys with the prefix (`SELECT key, idempotency_key FROM stories WHERE idempotency_key LIKE 'plan:%'`, and the same for `epics` and `initiatives`) and compare their plan ids with the plans that were applied: a row whose plan id no plan has is a single create's. Nothing stops the deploy otherwise: the rule refuses new keys and never reads stored ones, so a stored key stays as it is.
+List the keys themselves to read the plan ids (`SELECT idempotency_key FROM stories WHERE idempotency_key LIKE 'plan:%'`, and the same for `epics`, `initiatives` and `required_decisions`). Nothing stops the deploy otherwise: the rule refuses new keys and never reads stored ones.
 
 ### Set it up
 

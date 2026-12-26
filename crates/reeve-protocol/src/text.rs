@@ -37,7 +37,7 @@ pub fn record_repo_problem(repo: &str) -> Option<&'static str> {
         || !is_one_clean_line(repo)
     {
         return Some(
-            "a record's repository must be one plain directory name: no slash, no leading dot or dash, no whitespace and no control or direction character",
+            "a record's repository must be one plain directory name: no slash, no leading dot or dash, no whitespace, and no tab or other control character, line or paragraph separator or direction character",
         );
     }
     None
@@ -48,7 +48,7 @@ pub fn record_repo_problem(repo: &str) -> Option<&'static str> {
 pub fn record_path_problem(path: &str) -> Option<&'static str> {
     if path.is_empty() || !is_one_clean_line(path) {
         return Some(
-            "a record's path must be one line, with no control, line separator or direction character",
+            "a record's path must be one line, with no tab or other control character, line or paragraph separator or direction character",
         );
     }
     None

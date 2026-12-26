@@ -642,25 +642,25 @@ mod tests {
                 "a/b",
                 "a.md",
                 "r",
-                "a record's repository must be one plain directory name: no slash, no leading dot or dash, no whitespace and no control or direction character",
+                "a record's repository must be one plain directory name: no slash, no leading dot or dash, no whitespace, and no tab or other control character, line or paragraph separator or direction character",
             ),
             (
                 ".kb",
                 "a.md",
                 "r",
-                "a record's repository must be one plain directory name: no slash, no leading dot or dash, no whitespace and no control or direction character",
+                "a record's repository must be one plain directory name: no slash, no leading dot or dash, no whitespace, and no tab or other control character, line or paragraph separator or direction character",
             ),
             (
                 "-kb",
                 "a.md",
                 "r",
-                "a record's repository must be one plain directory name: no slash, no leading dot or dash, no whitespace and no control or direction character",
+                "a record's repository must be one plain directory name: no slash, no leading dot or dash, no whitespace, and no tab or other control character, line or paragraph separator or direction character",
             ),
             (
                 "k b",
                 "a.md",
                 "r",
-                "a record's repository must be one plain directory name: no slash, no leading dot or dash, no whitespace and no control or direction character",
+                "a record's repository must be one plain directory name: no slash, no leading dot or dash, no whitespace, and no tab or other control character, line or paragraph separator or direction character",
             ),
             (
                 "kb",
@@ -712,7 +712,7 @@ mod tests {
         ] {
             let e = RecordRef::new(repo, path, "r").unwrap_err().to_string();
             assert!(
-                e.contains("one plain directory name") || e.contains("must be one line"),
+                e.contains("one plain directory name") || e.contains("path must be one line"),
                 "{e}"
             );
             assert!(

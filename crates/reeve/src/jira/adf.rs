@@ -22,6 +22,16 @@ pub fn to_markdown(doc: &Value, issue_url: &str) -> String {
 /// `expand`, `layoutSection`/`layoutColumn`, `blockquote`, ...): a section opened inside a container ends with it,
 /// a section open around a container reaches into it, and a heading inside a container ends the section around it.
 /// A container left empty by the lifting is dropped.
+/// Text as the server takes a title or a criterion: one line. Every character the server refuses
+/// (`reeve_protocol::is_off_the_line`: a line break from a hard break or a nested list, a tab, a line separator, a
+/// bidirectional control) becomes a space, runs of spaces become one and the ends are trimmed.
+pub fn one_line(text: &str) -> String {
+    text.split(|c: char| c == ' ' || reeve_protocol::is_off_the_line(c))
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 pub fn split_criteria(doc: &Value, heading: &str, issue_url: &str) -> (String, Vec<CriterionDto>) {
     let mut split = Split {
         text: Renderer::plain(issue_url),
@@ -102,7 +112,7 @@ fn heading_key(s: &str) -> String {
 /// dropped. Everything else, including a node without `content`, is kept as it was.
 fn strip_tasks(node: &Value, r: &Renderer, out: &mut Vec<CriterionDto>) -> Option<Value> {
     if node_type(node) == "taskItem" {
-        let text = r.inline(children(node)).trim().to_string();
+        let text = one_line(&r.inline(children(node)));
         if !text.is_empty() {
             let done = node["attrs"]["state"].as_str() == Some("DONE");
             out.push(CriterionDto { text, done });
@@ -424,14 +434,14 @@ impl<'a> Renderer<'a> {
 
     /// A list item as one criterion line.
     fn item_text(&self, item: &Value) -> String {
-        children(item)
-            .iter()
-            .map(|c| self.block(c, 0))
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ")
-            .trim()
-            .to_string()
+        one_line(
+            &children(item)
+                .iter()
+                .map(|c| self.block(c, 0))
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" "),
+        )
     }
 
     fn inline(&self, nodes: &[Value]) -> String {
@@ -567,6 +577,33 @@ mod tests {
                 None => assert_eq!(to_markdown(&s["adf"], url), expected_md, "{name}"),
             }
         }
+    }
+
+    /// Catches: a criterion with a hard break (Shift+Enter), a nested sub-list or a tab reaching the server with a line
+    /// break in it, which the server refuses, so `reeve import jira --apply` would fail on that story. Also a task item.
+    #[test]
+    fn criteria_are_one_line_whatever_the_issue_holds() {
+        let text = |t: &str| json!({"type": "text", "text": t});
+        let para = |nodes: Vec<Value>| json!({"type": "paragraph", "content": nodes});
+        let doc = json!({"type": "doc", "version": 1, "content": [
+            {"type": "heading", "attrs": {"level": 2}, "content": [text("Acceptance criteria")]},
+            {"type": "bulletList", "content": [
+                {"type": "listItem", "content": [
+                    para(vec![text("First"), json!({"type": "hardBreak"}), text("second\tline")]),
+                    {"type": "bulletList", "content": [
+                        {"type": "listItem", "content": [para(vec![text("nested\u{202e}one")])]}
+                    ]}
+                ]}
+            ]},
+            {"type": "taskList", "attrs": {"localId": "t"}, "content": [
+                {"type": "taskItem", "attrs": {"localId": "i", "state": "TODO"},
+                 "content": [text("a"), json!({"type": "hardBreak"}), text("b")]}
+            ]}
+        ]});
+        let (_, criteria) = split_criteria(&doc, "acceptance criteria", "https://x/browse/A-1");
+        let texts: Vec<&str> = criteria.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(texts, ["First second line - nested one", "a b"]);
+        assert_eq!(one_line("a\u{2028}b\t\u{200e}c  d"), "a b c d");
     }
 
     #[test]

@@ -2612,13 +2612,122 @@ async fn unsafe_titles_and_criteria_are_refused_on_write_and_stored_ones_are_lef
         Err(HandlerError::Validation(_))
     ));
     // A plan is checked as a create is, before anything is written.
+    // A plan is checked as a create is, before anything is written: a clean initiative that comes first in the plan
+    // is not created either.
     let plan: reeve_protocol::ApplyPlan = serde_json::from_value(serde_json::json!({
         "id": "p",
+        "initiatives": [{"name": "clean", "title": "Clean initiative", "horizon": "Now"}],
         "epics": [{"name": "e", "title": "E\tvil"}],
         "stories": [{"name": "a", "title": "A", "epic": "e", "criteria": ["x\u{202e}y"]}]
     }))
     .unwrap();
     assert!(h.apply_plan(&dan, plan).await.is_err());
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM initiatives) + (SELECT count(*) FROM epics) + (SELECT count(*) FROM stories WHERE title <> 'tab' || E'\\t' || 'here')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows, 0,
+        "the plan wrote nothing (the test's own story is not counted)"
+    );
+}
+
+/// Catches: an epic, an initiative or a brief template whose stored title or name holds an unsafe character being
+/// uneditable. An edit of another field keeps the stored text; a new title is still refused.
+#[tokio::test]
+async fn a_stored_unsafe_title_or_name_does_not_block_editing_the_rest() {
+    use BriefTemplateLevel::Initiative as TemplateInitiative;
+    let (_c, pool) = common::pg().await;
+    let (h, _sink) = mk(pool.clone());
+    let dan = ctx("dan@example.com", false);
+    let ini = h
+        .create_initiative(&dan, "i", "Init", "", "Now", None, None, None)
+        .await
+        .unwrap();
+    let epic = h
+        .create_epic(&dan, "e", "Epic", None, "", None)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE initiatives SET title = E'ini\\ttitle'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE epics SET title = E'epic\\ttitle'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let i = h
+        .edit_initiative(
+            &dan,
+            ini.key(),
+            1,
+            None,
+            Some("new brief".into()),
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!((i.title(), i.brief()), ("ini\ttitle", "new brief"));
+    assert!(
+        h.edit_initiative(
+            &dan,
+            ini.key(),
+            2,
+            Some("x\ty".into()),
+            None,
+            None,
+            None,
+            None,
+            None
+        )
+        .await
+        .is_err()
+    );
+    let e = h
+        .edit_epic(
+            &dan,
+            epic.key(),
+            1,
+            None,
+            Some("new brief".into()),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!((e.title(), e.brief()), ("epic\ttitle", "new brief"));
+    assert!(
+        h.edit_epic(&dan, epic.key(), 2, Some("x\ty".into()), None, None, None)
+            .await
+            .is_err()
+    );
+    // A template with a stored name holding a direction mark can still have its body edited.
+    let t = h
+        .create_brief_template(&dan, TemplateInitiative, "Scenario", "# Body")
+        .await
+        .unwrap();
+    sqlx::query("UPDATE brief_templates SET name = E'Scen\\u200Eario'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let edited = h
+        .edit_brief_template(&dan, t.id, 1, None, Some("# New body".into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        (edited.name.as_str(), edited.body.as_str()),
+        ("Scen\u{200e}ario", "# New body")
+    );
+    assert!(
+        h.edit_brief_template(&dan, t.id, 2, Some("a\u{202e}b".into()), None)
+            .await
+            .is_err()
+    );
 }
 
 /// The planning skills reclassify a story: `kind` on an edit changes it and leaves everything else alone.

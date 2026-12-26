@@ -189,8 +189,9 @@ impl Handlers {
             });
         }
         let level = cur.template.level();
-        let next = BriefTemplate::new(
+        let next = BriefTemplate::edited(
             level,
+            cur.template.name(),
             name.as_deref().unwrap_or(cur.template.name()),
             body.as_deref().unwrap_or(cur.template.body()),
         )?;

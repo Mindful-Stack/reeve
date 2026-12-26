@@ -3,7 +3,7 @@
 //! their wire requests exist only through `request(<the parent's created key>)`, so a request can never be sent with
 //! a placeholder parent.
 
-use super::adf::{split_criteria, to_markdown};
+use super::adf::{one_line, split_criteria, to_markdown};
 use super::client::{Comment, Issue, User};
 use super::mapping::Mapping;
 use chrono::NaiveDate;
@@ -560,7 +560,8 @@ fn description(issue: &Issue, m: &Mapping) -> String {
 }
 
 fn title(issue: &Issue, warnings: &mut Vec<Warning>) -> String {
-    let t = issue.fields.summary.trim();
+    let t = one_line(&issue.fields.summary);
+    let t = t.as_str();
     if t.chars().count() > MAX_TITLE_CHARS {
         warnings.push(Warning::TitleTruncated {
             issue: issue.key.clone(),
@@ -948,6 +949,17 @@ mod tests {
         assert!(p.warnings.contains(&Warning::TitleTruncated {
             issue: "SCRUM-13".into()
         }));
+    }
+
+    /// Catches: a Jira summary with a tab or a line break being sent as a title, which the server refuses.
+    #[test]
+    fn a_title_is_one_line() {
+        let mut w = vec![];
+        let i: Issue = serde_json::from_value(serde_json::json!({
+            "key": "A-1", "fields": {"summary": " Sign\tup\u{202e}\nnow "}
+        }))
+        .unwrap();
+        assert_eq!(title(&i, &mut w), "Sign up now");
     }
 
     /// Catches lifted items duplicated in the body, and a brief losing its acceptance section.

@@ -11,8 +11,9 @@
 //! another level (`check_name_levels`). Two applies of one plan id that run at once can both pass that check, so
 //! each create a plan makes (`create_initiative_guarded` and its epic and story forms) also takes a lock on its
 //! idempotency key and looks for the key at the other two levels inside its transaction; the apply that comes
-//! second is refused there (`name_taken_meanwhile`). That covers applies of one plan id: a single create that
-//! sends a plan's key by hand takes no lock and is not stopped (GRA-984 reserves the prefix). A plan is not
+//! second is refused there (`name_taken_meanwhile`). That covers applies of one plan id: a single create of an
+//! initiative, an epic, a story or a required decision refuses a key with the `plan:` prefix, so a plan's key cannot
+//! be sent by hand (GRA-984, `Acting::item_key` in the server). A plan is not
 //! stored: nothing reads a plan's state and it has no lifecycle, so the rule is guarded where an external
 //! reference is, by a lock and a look in the creating transaction.
 //!
