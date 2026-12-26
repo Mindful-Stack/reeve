@@ -1,45 +1,56 @@
 //! Every renderer has a hostile test that calls it (GRA-882, widened by GRA-1002).
 //!
 //! **What a renderer is here.** A function under `src` that is not `async`, not in a `#[cfg(test)]` item and returns
-//! text: `String`, `Option<String>`, `Vec<String>`, `Result<String, _>` (`anyhow::Result<String>` too), a tuple
-//! holding a `String` (`(String, String)`) or a `Cow<str>`, each by its standard path too (`std::string::String`).
-//! Any visibility, private included, as a free function or a method in an `impl` block. Every module outside `OUT_OF_REACH` counts, the command modules (`commands/*.rs`)
-//! included. Each is known by its module-qualified name (`render::story_row`, `commands::auth::connection_line`,
-//! `commands::decision::server_error`), so two functions with one name are two renderers. It checks every such
-//! function, not only those that take a protocol DTO: telling server text from the CLI's own by tokens would be a
-//! guess. One that prints no server text is on `EXEMPT` with the reason.
+//! text: `String`, `Option<String>`, `Vec<String>`, `Result<String, _>` (`anyhow::Result<String>` too), a tuple holding
+//! a `String` (`(String, String)`) or a `Cow<str>`, each by its standard path too (`std::string::String`). Any
+//! visibility, private included, as a free function or a method in an `impl` block. Every module outside `OUT_OF_REACH`
+//! counts, the command modules (`commands/*.rs`) included. Each is known by its module-qualified name
+//! (`render::story_row`, `commands::auth::connection_line`, `commands::decision::server_error`), so two functions with
+//! one name are two renderers. It checks every such function, not only those that take a protocol DTO: telling server
+//! text from the CLI's own by tokens would be a guess. One that prints no server text is on `EXEMPT` with the reason.
 //!
 //! **What counts as its test.** A renderer is tested only when the render argument (the last one) of a call to
-//! `hostile::assert_one_line` or `hostile::assert_no_stored_text`, which make every string of the input hostile, is
-//! the renderer itself (`assert_one_line(&s, &paths, story)`) or is a closure that calls it with one of the closure's
+//! `hostile::assert_one_line` or `hostile::assert_no_stored_text`, which make every string of the input hostile, is the
+//! renderer itself (`assert_one_line(&s, &paths, story)`) or is a closure that calls it with one of the closure's
 //! parameters among the call's arguments (`|s| story_row(s, now)`; not `|v| { harmless("x"); shown(v) }` for
-//! `harmless`). Naming it anywhere else in the test, or in the closure without such a call, counts for nothing; so
-//! does a method call (`x.render()`), which the tokens cannot resolve. The helper's call itself counts only when it
-//! resolves to `crate::hostile`'s check (by path, import or alias), never a method or another module's function of
-//! that name. A call resolves as the compiler would for the usual shapes: a path from `crate`, `self`, `super` or
-//! `Self` (the `impl` block's type); else a name a `use` in a block around the call brings in (innermost first), then
-//! one defined in the calling module, then one the module's explicit `use` brings in (by name or alias), then one a
-//! glob brings in (`use super::*` reaches the parent's own imports). Explicit comes before glob in each scope, a
-//! block's `use` is in scope in that block only, an explicit `use` of a name shadows every outer one even when what it
-//! names cannot be found, and an imported path is followed through re-exports (`pub use`, `use super::f`). A one-segment name bound in the same body (a `let`, a closure's or the function's
-//! parameter, a pattern's binding in an `if let`, a `match` arm or a `for`) is a variable, not a function, wherever in
-//! that body it is bound, whether called or handed over whole. Nothing is credited by a name alone, so `shared` in
-//! two modules is two renderers, each needing a call of its own. A tested renderer's own calls are followed
-//! (`self.f(…)` too, and a function handed on, `.map(story_row)`): a private helper it calls is tested through it.
-//! Hostile calls are read from every function body under `src`, an `#[ignore]`d or platform-gated test included.
+//! `harmless`). Naming it anywhere else in the test, or in the closure without such a call, counts for nothing; so does
+//! a method call (`x.render()`), which the tokens cannot resolve. The helper's call itself counts only when it resolves
+//! to `crate::hostile`'s check (by path, import or alias), never a method or another module's function of that name. A
+//! call resolves as the compiler would for the usual shapes: a path from `crate`, `self`, `super` or `Self` (the `impl`
+//! block's type); else a name a `use` in a block around the call brings in (innermost first), then one defined in the
+//! calling module, then one the module's explicit `use` brings in (by name or alias), then one a glob brings in (`use
+//! super::*` reaches the parent's own imports). Explicit comes before glob in each scope, a block's `use` is in scope
+//! in that block only, an explicit `use` of a name shadows every outer one even when what it names cannot be found, and
+//! an imported path is followed through re-exports (`pub use`, `use super::f`). A one-segment name bound in the same
+//! body (a `let`, a closure's or the function's parameter, a pattern's binding in an `if let`, a `match` arm or a
+//! `for`) is a variable, not a function, wherever in that body it is bound, whether called or handed over whole.
+//! Nothing is credited by a name alone, so `shared` in two modules is two renderers, each needing a call of its own. A
+//! tested renderer's own calls are followed (`self.f(…)` too, and a function handed on, `.map(story_row)`): a private
+//! helper it calls is tested through it. Hostile calls are read from every function body under `src`, an `#[ignore]`d
+//! or platform-gated test included.
 //!
 //! **Credit follows calls, not data.** The check proves that a hostile test reaches a renderer, not that the renderer
 //! saw the hostile values: a renderer called (directly or through a tested one) with other input, or on a branch the
 //! fixture never takes, counts as tested. Whether the fixture drives every branch is the test's job, and a review's.
 //!
+//! **Where it stops.** It is a heuristic over tokens, not Rust's name resolver. It does not model namespaces: a module
+//! and a function imported under one name (`use crate::render; use crate::model::render;`) are one name to it, and the
+//! first explicit import decides, so the function can be reported untested though it is tested (a false failure, never
+//! a false pass). It does not model visibility: a glob brings in every import of the module it names, private ones too,
+//! so with `use crate::support::*; use crate::plain::*;` a private import of the helper in `support` can stand for
+//! `plain`'s public function of the same name, and a renderer can be credited that no hostile check runs. Neither shape
+//! occurs in this crate: its tests import the helper explicitly from `crate::hostile`, and its only sibling globs
+//! (`crate::tui::fixtures::*`, `reeve_protocol::*`) import no helper. Bindings are read from `let`, `if let`, `while
+//! let`, `for`, `match` arms, closures and parameters only, and scope within a body is a block's.
+//!
 //! **Out of reach, stated.** `OUT_OF_REACH` names the files not read for renderers, each with its reason: the TUI
 //! (`src/tui/`, whose ratatui cells drop control characters; lore/knowledge/general/architecture.md says what that
 //! leaves), `jira/` (it builds the items an import sends; its warnings reach the terminal only through
-//! `render::import_report`, which prints each through `line`), the hostile helper and `main.rs`. `async` functions
-//! are commands, not renderers: what one prints goes through `terminal::out`'s guard. Nor are these, by this
-//! definition: text built inline in a function that returns something else (a command's `Outcome`), a function
-//! returning borrowed text (`&str`), a tuple without a `String`, `Display` impls, a trait's default methods and a
-//! `fn` item nested in another function's body. A command's text belongs in a function of its own.
+//! `render::import_report`, which prints each through `line`), the hostile helper and `main.rs`. `async` functions are
+//! commands, not renderers: what one prints goes through `terminal::out`'s guard. Nor are these, by this definition:
+//! text built inline in a function that returns something else (a command's `Outcome`), a function returning borrowed
+//! text (`&str`), a tuple without a `String`, `Display` impls, a trait's default methods and a `fn` item nested in
+//! another function's body. A command's text belongs in a function of its own.
 #[path = "rust_source/mod.rs"]
 mod rust_source;
 use rust_source::{Tok, rust_files, tokens};
@@ -277,8 +288,9 @@ struct HostileCall {
     module: String,
     owner: Option<String>,
     scope: String,
-    /// Where in that body it is.
+    /// Where in that body it is, and where its render argument starts.
     at: usize,
+    render_at: usize,
     render: Vec<Tok>,
     /// The names bound in the test's body (`let`, closures, parameters): not functions.
     bound: BTreeSet<String>,
@@ -544,28 +556,30 @@ fn hostile_calls(body: &[Tok], site: &Site, bound: &BTreeSet<String>, out: &mut 
         }
         let j = next - 1;
         let end = past_group(body, j + 1) - 1;
-        let mut args: Vec<Vec<Tok>> = vec![vec![]];
+        // Each argument with where in the body it starts.
+        let mut args: Vec<(usize, Vec<Tok>)> = vec![(j + 2, vec![])];
         let mut depth = 0i32;
-        for x in &body[j + 2..end] {
+        for (k, x) in body.iter().enumerate().take(end).skip(j + 2) {
             match x {
                 Tok::Punct('(' | '[' | '{') => depth += 1,
                 Tok::Punct(')' | ']' | '}') => depth -= 1,
                 Tok::Punct(',') if depth == 0 => {
-                    args.push(vec![]);
+                    args.push((k + 1, vec![]));
                     continue;
                 }
                 _ => {}
             }
-            args.last_mut().unwrap().push(copy(x));
+            args.last_mut().unwrap().1.push(copy(x));
         }
-        args.retain(|a| !a.is_empty());
-        if let Some(render) = args.pop() {
+        args.retain(|a| !a.1.is_empty());
+        if let Some((render_at, render)) = args.pop() {
             out.calls.push(HostileCall {
                 helper,
                 module: site.module.to_string(),
                 owner: site.owner.map(str::to_string),
                 scope: site.scope.to_string(),
                 at,
+                render_at,
                 render,
                 bound: bound.clone(),
             });
@@ -770,9 +784,11 @@ fn bound_names(body: &[Tok]) -> BTreeSet<String> {
         } else if ident(body.get(j), "for") && !punct(body.get(j + 1), '<') {
             let mut e = j + 1;
             // The pattern, struct patterns' braces included, up to `in`; no `in` before a `;` binds nothing.
+            let assign = |e: usize| punct(body.get(e), '=') && !punct(body.get(e - 1), '.');
             while e < body.len()
                 && !ident(body.get(e), "in")
-                && !matches!(body[e], Tok::Punct(';' | '='))
+                && !punct(body.get(e), ';')
+                && !assign(e)
             {
                 e = skip(body, e);
             }
@@ -889,13 +905,13 @@ fn arm_patterns(body: &[Tok], j: usize, names: &mut BTreeSet<String>) {
 
 /// The paths a render argument calls with the hostile input: the whole argument when it is one path (a function
 /// given by name, which the helper calls), or, in a closure, each `a::b::f(…)` not after a `.` whose arguments name
-/// one of the closure's parameters. A one-segment name in `bound` is a variable or a closure, not a function, whether
-/// called or handed over whole.
-fn called_paths(render: &[Tok], bound: &BTreeSet<String>) -> Vec<Vec<String>> {
+/// one of the closure's parameters, each with where in the argument it is. A one-segment name in `bound` is a variable
+/// or a closure, not a function, whether called or handed over whole.
+fn called_paths(render: &[Tok], bound: &BTreeSet<String>) -> Vec<(Vec<String>, usize)> {
     let (whole, past) = path_at(render, 0);
     if !whole.is_empty() && past == render.len() {
         let shadowed = whole.len() == 1 && bound.contains(&whole[0]);
-        return if shadowed { vec![] } else { vec![whole] };
+        return if shadowed { vec![] } else { vec![(whole, 0)] };
     }
     let start = usize::from(ident(render.first(), "move"));
     if !opens_closure(render, start) {
@@ -914,7 +930,7 @@ fn called_paths(render: &[Tok], bound: &BTreeSet<String>) -> Vec<Vec<String>> {
                 });
                 let shadowed = segs.len() == 1 && bound.contains(&segs[0]);
                 if takes_input && !shadowed {
-                    found.push(segs);
+                    found.push((segs, j));
                 }
             }
             j = next;
@@ -1100,8 +1116,10 @@ fn tested(scan: &Scan) -> BTreeSet<String> {
         if !helper.is_some_and(|h| HOSTILE.iter().any(|n| h.path == format!("hostile::{n}"))) {
             continue;
         }
-        for segs in called_paths(&call.render, &call.bound) {
-            todo.extend(resolve(&segs, &call.module, owner, scope, scan));
+        // Each call the render argument makes resolves where it is: a `use` in the closure's block is in scope there.
+        for (segs, k) in called_paths(&call.render, &call.bound) {
+            let at = Some((call.scope.as_str(), call.render_at + k));
+            todo.extend(resolve(&segs, &call.module, owner, at, scan));
         }
     }
     while let Some(d) = todo.pop() {
@@ -1509,6 +1527,7 @@ fn pattern_bindings_are_not_functions() {
             if let Some(item) = &r.item { o.push_str(&shown(item)); }
             if let K::Due(late) = &r.k { o.push_str(&dated(late)); }
             for Item { part, .. } in &r.items { o.push_str(&parted(part)); }
+            for byte @ 0..=255 in [42u8] { o.push_str(&hex(byte)); }
             o + &r.rows.iter().map(row).collect::<String>()
         }
         pub fn arm(k: &K) -> String {
@@ -1527,6 +1546,7 @@ fn pattern_bindings_are_not_functions() {
         pub fn row(r: &R) -> String { r }
         pub fn late(l: &L) -> String { l }
         pub fn part(p: &P) -> String { p }
+        pub fn byte(b: u8) -> String { b }
         #[cfg(test)]
         mod tests {
             use super::*;
@@ -1543,6 +1563,7 @@ fn pattern_bindings_are_not_functions() {
     assert_eq!(
         untested(&scan, &[]),
         [
+            "render::byte",
             "render::due",
             "render::entry",
             "render::inner",
@@ -1672,13 +1693,14 @@ fn a_hostile_call_in_an_impl_resolves_self() {
 }
 
 /// A `use` in a block is in scope in that block only: a module's import of the same name still names the function
-/// handed to the helper outside it.
+/// handed to the helper outside it, and a `use` in the render closure's block names the function called there.
 #[test]
 fn a_block_local_import_stays_in_its_block() {
     let mut scan = with_helper();
     for (file, src) in [
         ("a.rs", "pub fn row(s: &S) -> String { a }"),
         ("b.rs", "pub fn row(s: &S) -> String { b }"),
+        ("c.rs", "pub fn row(s: &S) -> String { c }"),
     ] {
         scan_file(Path::new(file), src, &mut scan);
     }
@@ -1693,6 +1715,12 @@ fn a_block_local_import_stays_in_its_block() {
                 { use crate::a::row; assert_eq!(row(&s), \"x\"); }
                 let _ = assert_one_line(&s, &p, row);
             }
+        }
+        #[cfg(test)]
+        mod closure {
+            use crate::hostile::*;
+            use crate::b::row;
+            fn t() { let _ = assert_one_line(&s, &p, |s| { use crate::c::row; row(s) }); }
         }
         ",
         &mut scan,
