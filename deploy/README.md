@@ -634,10 +634,13 @@ Migration 1017 lets an epic be closed (GRA-570): `epics` gains `closed_at`, `clo
 The release adds two refusals, `epic_closed` and `epic_has_open_stories`. A `reeve` CLI built before it cannot read
 them: creating, editing or importing a story under a closed epic, or applying a plan that names one, fails with an
 internal error and exit 1 instead of the refusal and exit 2, until `reeve update` (the CLI says so, kb/ADR-0033 R6).
-Either way the refused write changes nothing, but only that write: a Jira import keeps the items it imported before
-the refused story, and a plan whose epic closes after `reeve apply` checked it keeps the items it created before the
-refused one (a plan whose epic was already closed is refused before it writes anything). Run either again once the
-epic is reopened or the story points elsewhere; both resume where they stopped. A CLI from this release on reads any refusal it does not know as such, exit 2, so a
+Either way the refused write changes nothing, but only that write: neither run is undone, and neither need stop at
+the refusal. A Jira import skips the refused story and goes on with the independent items after it (only a refusal
+of the caller or a lost connection ends it), so it keeps what it imported before and after. A plan whose epic closes
+after `reeve apply` checked it keeps the items it created before the refused one, and a replay can create unrelated
+items too (a plan whose epic was already closed is refused before it writes anything). Run either again once the
+epic is reopened or the story points elsewhere; the items already made are recognised and left alone, and the rest
+are created. A CLI from this release on reads any refusal it does not know as such, exit 2, so a
 later release that adds one does not break it. A web tab opened before the deploy needs a reload. A rollback past this
 release restores the pre-release backup (see "Restore after an incident"): every closing since that backup is lost,
 and the stories a merge moved go back to the epic they were in at the backup.
