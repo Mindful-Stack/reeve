@@ -730,6 +730,58 @@ async fn flow() {
             .iter()
             .any(|c| c["body"] == "queue chosen, wiring it up")
     );
+    // GRA-1054: only a comment's author edits or removes it; an admin is refused on someone else's.
+    let c1 = comments["value"][0]["id"].as_i64().unwrap().to_string();
+    let theirs = reeve(&member)
+        .args(["comment", "edit", &c1, "--body", "mine now"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        theirs.status.code(),
+        Some(2),
+        "someone else's comment: refused, exit 2"
+    );
+    let edited = ok(reeve(&human)
+        .args([
+            "comment",
+            "edit",
+            &c1,
+            "--body",
+            "queue chosen (SQS), wiring it up",
+        ])
+        .output()
+        .unwrap());
+    assert!(edited["value"][0]["edited_at"].is_string(), "{edited}");
+    let mia = ok(reeve(&member)
+        .args([
+            "comment",
+            "add",
+            "--idempotency-key",
+            "m1",
+            "--story",
+            &key,
+            "--body",
+            "typo",
+        ])
+        .output()
+        .unwrap());
+    let m1 = mia["value"][1]["id"].as_i64().unwrap().to_string();
+    let admin = reeve(&human).args(["comment", "rm", &m1]).output().unwrap();
+    assert_eq!(
+        admin.status.code(),
+        Some(2),
+        "an admin has no power over another's comment"
+    );
+    let removed = ok(reeve(&member)
+        .args(["comment", "rm", &m1])
+        .output()
+        .unwrap());
+    let marker = &removed["value"][1];
+    assert_eq!(
+        (marker["body"].as_str(), marker["author"].as_str()),
+        (Some(""), Some("mia@example.com"))
+    );
+    assert!(marker["removed_at"].is_string(), "{marker}");
     let done = ok(reeve(&bot)
         .args(["story", "mv", &key, "done", "--resolution", "completed"])
         .output()

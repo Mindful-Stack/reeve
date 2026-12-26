@@ -2809,6 +2809,62 @@ fn comment_takes_any_item_by_key() {
     );
 }
 
+/// Catches (GRA-1054): `comment edit` or `comment rm` on the wrong route or method, the new text not in the body,
+/// a refusal (someone else's comment, 403) not exiting 2 (kb/ADR-0005 R3), or the thread not printed after a change.
+#[test]
+fn comment_edit_and_rm_reach_the_wire() {
+    let (line, body) = capture(&["comment", "edit", "4", "--body", "-the plan"]);
+    assert!(line.starts_with("PATCH /api/v1/comments/4 "), "{line}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+        serde_json::json!({"body": "-the plan"})
+    );
+    let (line, _) = capture(&["comment", "rm", "4"]);
+    assert!(line.starts_with("DELETE /api/v1/comments/4 "), "{line}");
+    // r124: --revision names the revision the edit was read at.
+    let (_, body) = capture(&["comment", "edit", "4", "--body", "x", "--revision", "3"]);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+        serde_json::json!({"body": "x", "revision": 3})
+    );
+    for args in [
+        &["comment", "edit", "4", "--body", "x"][..],
+        &["comment", "rm", "4"][..],
+    ] {
+        let route = if args[1] == "rm" {
+            "DELETE /api/v1/comments/4"
+        } else {
+            "PATCH /api/v1/comments/4"
+        };
+        let (url, server) = serve(vec![(route, 403, forbidden())]);
+        let out = reeve_at(&url, args);
+        server.join().unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            stderr_text(&out)
+        );
+    }
+    let thread = ok(serde_json::json!([
+        {"id": 4, "on_story": "TST-2", "on_decision": null, "author": "dan@example.com", "body": "",
+         "at": "2026-10-31T09:00:00Z", "external_ref": null, "thread_id": 4,
+         "removed_at": "2026-10-31T10:00:00Z"},
+        {"id": 5, "on_story": "TST-2", "on_decision": null, "author": "eva@example.com", "body": "the plan",
+         "at": "2026-10-31T09:01:00Z", "external_ref": null, "thread_id": 4,
+         "edited_at": "2026-10-31T09:30:00Z"}
+    ]));
+    let (url, server) = serve(vec![("DELETE /api/v1/comments/4", 200, thread)]);
+    let out = reeve_at(&url, &["comment", "rm", "4"]);
+    server.join().unwrap();
+    assert!(out.status.success(), "{}", stderr_text(&out));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "2026-10-31 09:00 dan@example.com #4 (removed by its author 2026-10-31 10:00)\n    \
+         2026-10-31 09:01 eva@example.com #5 (edited 2026-10-31 09:30): the plan\n"
+    );
+}
+
 /// Catches: --mention, --ask or --answers not reaching the request, `ask withdraw` or `waiting` on the wrong route, and
 /// `--answers` accepted without `--reply` (a usage error exits 1, as the other conflicts do).
 #[test]

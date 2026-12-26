@@ -6,7 +6,7 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { api, Conflict, unwrap } from '#lib/api/client.ts';
-	import type { EditItem, Epic, SimilarStory, Story } from '#lib/api/types.ts';
+	import type { Comment, EditItem, Epic, SimilarStory, Story } from '#lib/api/types.ts';
 	import { COLUMN_LABEL, fullLabel, KINDS } from '#lib/board.ts';
 	import TriageItem from '#lib/components/TriageItem.svelte';
 	import { hasDrawer, storyHref } from '#lib/drawer.ts';
@@ -273,14 +273,31 @@
 		notice = { text: draft.duplicateOf ? `Marked as a duplicate of ${draft.duplicateOf}.` : 'Duplicate mark cleared.' };
 	}
 
+	/** Posts the duplicate comment and checks the thread then holds it, live and as written. Its key makes a retry
+	 *  safe, but it also replays a comment its author has since edited or removed (GRA-1054); then the next replacement
+	 *  key is tried, `…:again:1`, `…:again:2`, so two tabs retrying the same drop send the same keys and leave one
+	 *  comment. The drop never goes ahead without the comment that says why. */
+	/** The fewest replacement keys a drop tries, whatever the story's thread holds. */
+	const MIN_TRIES = 10;
+
 	async function commentDuplicate(key: string, dup: string): Promise<boolean> {
+		const text = duplicateText(dup);
+		const send = (idempotency_key: string) =>
+			unwrap(api.POST('/api/v1/stories/{key}/comments', { params: { path: { key } }, body: { body: text, idempotency_key } }));
+		const holds = (thread: Comment[]) => thread.some((c) => !c.removed_at && c.body === text);
 		try {
-			await unwrap(
-				api.POST('/api/v1/stories/{key}/comments', {
-					params: { path: { key } },
-					body: { body: duplicateText(dup), idempotency_key: duplicateCommentKey(key, dup) }
-				})
-			);
+			// A key that replays names a comment of this story, or (keys are instance-wide) of another item that took it.
+			// So a drop tries at least MIN_TRIES keys and one more than the story has comments: a bound per drop that grows
+			// with the story, never a lifetime limit (r124).
+			const base = duplicateCommentKey(key, dup);
+			let thread = await send(base);
+			for (let n = 1; !holds(thread); n++) {
+				if (n > Math.max(thread.length + 1, MIN_TRIES)) {
+					notice = { text: `${key} was not dropped: the duplicate comment is not in its thread.` };
+					return false;
+				}
+				thread = await send(`${base}:again:${n}`);
+			}
 			return true;
 		} catch (e) {
 			notice = { text: `${key} was not dropped: the comment failed: ${errorMessage(e)}` };

@@ -10,8 +10,9 @@ pub use domain::{
     },
     brief_template::{BriefTemplate, BriefTemplateError},
     conversation::{
-        Answerer, AskFacts, BODY_MAX_CHARS, CommentTarget, Conversation, NewComment, PEOPLE_MAX,
-        SESSION_MAX_CHARS, check_answer, check_body,
+        Answerer, AskFacts, BODY_MAX_CHARS, ChangeRefused, Changer, CommentChange, CommentFacts,
+        CommentTarget, Conversation, NewComment, PEOPLE_MAX, SESSION_MAX_CHARS, check_answer,
+        check_body, check_change,
     },
     decision::{
         CheckOutcome, Closed, DecisionEdit, DecisionError, FieldChange, PrUrl, RecordRef,

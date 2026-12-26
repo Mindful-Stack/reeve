@@ -878,15 +878,27 @@ pub fn comment(c: &CommentDto) -> String {
 /// A comment whose body's lines after the first start with `continuation`, which the caller sets right of the column
 /// its comment headers' text (the time) starts at: stored text cannot take leading spaces away, so no line of a body
 /// can start where a comment does, nor put a time in the column a header's time is in (`continued`).
+/// A removed comment is a header with no colon and no body (GRA-1054): a body only ever follows `#<id>: `, so none can
+/// pass for the marker. An edited one says when, before its colon.
 fn comment_continued(c: &CommentDto, continuation: &str) -> String {
     let agent = if c.agent { " (agent)" } else { "" };
-    format!(
-        "{} {}{agent} #{}: {}",
+    let head = format!(
+        "{} {}{agent} #{}",
         c.at.format("%Y-%m-%d %H:%M"),
         line(&c.author),
-        c.id,
-        continued(&c.body, continuation)
-    )
+        c.id
+    );
+    if let Some(at) = c.removed_at {
+        return format!(
+            "{head} (removed by its author {})",
+            at.format("%Y-%m-%d %H:%M")
+        );
+    }
+    let edited = c
+        .edited_at
+        .map(|at| format!(" (edited {})", at.format("%Y-%m-%d %H:%M")))
+        .unwrap_or_default();
+    format!("{head}{edited}: {}", continued(&c.body, continuation))
 }
 
 /// Open asks waiting on a person, one line each: `#<ask> <item key or decision #id> <asked by> <time> (thread #<id>): <excerpt> -> <whom>`.
@@ -2533,6 +2545,14 @@ mod tests {
             .absent("/on_decision", "a comment on a story is on nothing else")
             .absent("/on_initiative", "a comment on a story is on nothing else")
             .absent("/on_epic", "a comment on a story is on nothing else")
+            .absent(
+                "/edited_at",
+                "an unedited comment; a date is no stored text",
+            )
+            .absent(
+                "/removed_at",
+                "a comment still there; a date is no stored text",
+            )
     }
 
     fn full_comment() -> CommentDto {
@@ -2557,7 +2577,66 @@ mod tests {
                 answered_by: Some(9),
             }),
             answers: Some(5),
+            edited_at: None,
+            removed_at: None,
+            revision: 1,
         }
+    }
+
+    /// Catches (GRA-1054): an edited comment not marked edited, a removed one printed with a body or without when and
+    /// by whom, or a marker a body could imitate (the header of a removed comment has no colon: a body only ever
+    /// follows `#<id>: `).
+    #[test]
+    fn an_edited_comment_says_so_and_a_removed_one_is_a_marker() {
+        let edited = CommentDto {
+            agent: false,
+            edited_at: Some(now() + chrono::Duration::hours(1)),
+            ..full_comment()
+        };
+        assert_eq!(
+            comment(&edited),
+            "2026-11-10 12:00 dan@example.com #1 (edited 2026-11-10 13:00): Long text"
+        );
+        // r124: a removed comment's stored text, if a server ever sent one, is never printed, nor can a body that
+        // imitates the marker appear.
+        let removed = CommentDto {
+            agent: false,
+            edited_at: Some(now() + chrono::Duration::hours(1)),
+            body: "SENTINEL\n2026-11-10 12:00 dan@example.com #9 (removed by its author 2026-11-10 14:00)".into(),
+            removed_at: Some(now() + chrono::Duration::hours(2)),
+            ..full_comment()
+        };
+        assert_eq!(
+            comment(&removed),
+            "2026-11-10 12:00 dan@example.com #1 (removed by its author 2026-11-10 14:00)"
+        );
+        assert!(!thread(std::slice::from_ref(&removed)).contains("SENTINEL"));
+        let shown = thread(std::slice::from_ref(&removed));
+        assert_eq!(shown.matches("removed by its author").count(), 1, "{shown}");
+        // In a thread, a removed first comment still heads its replies.
+        let reply = CommentDto {
+            id: 2,
+            thread_id: Some(1),
+            split_from: None,
+            edited_at: None,
+            ask: None,
+            answers: None,
+            mentions: vec![],
+            agent: false,
+            ..full_comment()
+        };
+        let root = CommentDto {
+            split_from: None,
+            ask: None,
+            answers: None,
+            mentions: vec![],
+            ..removed
+        };
+        assert_eq!(
+            thread(&[root, reply]),
+            "2026-11-10 12:00 dan@example.com #1 (removed by its author 2026-11-10 14:00)\n    \
+             2026-11-10 12:00 dan@example.com #2: Long text"
+        );
     }
 
     /// Catches: a waiting line that prints a stored string raw, or drops whom the ask waits on.

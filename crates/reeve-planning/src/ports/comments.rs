@@ -67,6 +67,29 @@ pub trait CommentRepo: Send + Sync {
         by: &str,
         at: DateTime<Utc>,
     ) -> Result<(), RepoError>;
+    /// A comment as it stands, for an edit or a removal (GRA-1054), with what it is on; `None` when there is no such
+    /// comment. Locks its thread's first comment, then the comment, then its ask when it is one, in that order, the
+    /// order `comment_on` takes the thread and the ask in, so an edit or removal and an answer cannot deadlock.
+    async fn lock_comment(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        id: i64,
+    ) -> Result<Option<(crate::CommentFacts, crate::CommentTarget)>, RepoError>;
+    /// Replaces a comment's text and marks it edited at `at`.
+    async fn edit_comment(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        id: i64,
+        body: &str,
+        at: DateTime<Utc>,
+    ) -> Result<(), RepoError>;
+    /// Empties a comment's text and marks it removed at `at`; the row stays as the thread's marker.
+    async fn remove_comment(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        id: i64,
+        at: DateTime<Utc>,
+    ) -> Result<(), RepoError>;
     /// Open asks that wait on `email` (already normalised), oldest first.
     async fn waiting_on(&self, email: &str) -> Result<Vec<reeve_protocol::WaitingDto>, RepoError>;
     async fn list_comments_for_story(

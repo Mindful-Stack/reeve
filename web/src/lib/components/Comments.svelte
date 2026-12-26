@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { api, ApiError, Refused, unwrap } from '#lib/api/client.ts';
+	import { api, ApiError, Conflict, Refused, unwrap } from '#lib/api/client.ts';
 	import type { Comment } from '#lib/api/types.ts';
 	import { fullLabel } from '#lib/board.ts';
 	import { age, errorMessage, short } from '#lib/format.ts';
@@ -7,6 +7,7 @@
 	import CommentBody from '#lib/components/CommentBody.svelte';
 	import ImageUploadsRow from '#lib/components/ImageUploadsRow.svelte';
 	import { ImageUploads, attachable } from '#lib/attach.svelte.ts';
+	import { session } from '#lib/me.svelte.ts';
 
 	// A story's comment thread, oldest first, and the form that adds to it. Posting replaces the thread with the one the
 	// server returns, then tells the drawer (which reloads the activity).
@@ -31,6 +32,94 @@
 		() => body,
 		(t) => (body = t)
 	);
+
+	/** GRA-1054: only a comment's author may edit or remove it (the server refuses anyone else, admins included), so
+	 *  the controls show on the signed-in person's own comments only, and never on a removed one. An ask is never
+	 *  edited (r124: an answer names the ask, not the words its person read): it can only be removed. */
+	const mine = (c: Comment): boolean =>
+		!c.removed_at && session.me != null && c.author.toLowerCase() === session.me.email.toLowerCase();
+	const editable = (c: Comment): boolean => mine(c) && !c.ask;
+
+	/** The comment being edited, and the revision the draft is saved over: the one it was opened at, or, after a
+	 *  conflict, the newer one the person chose to overwrite by saving again. */
+	let editing = $state<{ id: number; revision?: number } | null>(null);
+	let editBody = $state('');
+	let editError = $state<string | null>(null);
+	/** After a conflict: the comment's current text, shown beside the draft. */
+	let current = $state<string | null>(null);
+	let changing = $state(false);
+
+	// A live reload can remove the comment, make it no longer editable or take it away: the editor closes, so neither its
+	// old text nor its Save outlives the comment it was for.
+	$effect(() => {
+		const e = editing;
+		if (e && !comments.some((c) => c.id === e.id && editable(c))) editing = null;
+	});
+
+	function startEdit(c: Comment) {
+		editing = { id: c.id, revision: c.revision };
+		editBody = c.body;
+		editError = null;
+		current = null;
+		error = null;
+	}
+
+	function saveEdit(e: SubmitEvent) {
+		e.preventDefault();
+		const text = editBody.trim();
+		const at = editing;
+		if (!text || changing || !at) return;
+		changing = true;
+		editError = null;
+		unwrap(api.PATCH('/api/v1/comments/{id}', { params: { path: { id: at.id } }, body: { body: text, revision: at.revision } }))
+			.then((thread) => {
+				editing = null;
+				onposted(thread);
+			})
+			.catch(async (err: unknown) => {
+				if (err instanceof Conflict) await reloadAfterConflict(at.id);
+				else editError = err instanceof ApiError ? err.message : errorMessage(err);
+			})
+			.finally(() => (changing = false));
+	}
+
+	/** A stale edit (409): the thread is reloaded and handed to the drawer, the draft stays, and the editor shows the
+	 *  wording it would replace; saving again replaces that revision on purpose (lore/knowledge/general/architecture.md:
+	 *  a 409 reloads, says so and keeps the user's text). A comment removed meanwhile closes the editor. */
+	async function reloadAfterConflict(id: number) {
+		try {
+			const thread = await unwrap(api.GET('/api/v1/items/{key}/comments', { params: { path: { key: itemKey } } }));
+			const now = thread.find((c) => c.id === id);
+			if (editing?.id !== id) return; // the editor closed meanwhile (r124): nothing to show
+			// A live refresh may have answered first with a newer revision: the older thread is not handed back, and the
+			// conflict is shown against the newer comment the drawer already holds.
+			const shown = comments.find((c) => c.id === id);
+			const newer = shown != null && now != null && (shown.revision ?? 0) > (now.revision ?? 0);
+			if (!newer) onposted(thread);
+			const latest = newer ? shown : now;
+			if (!latest || latest.removed_at) {
+				editing = null;
+				error = 'The comment was removed while you edited it; your text was not saved.';
+				return;
+			}
+			editing = { id, revision: latest.revision };
+			current = latest.body;
+			editError = 'This comment changed since you opened it. Your text is kept; it now reads as shown. Save again to replace it.';
+		} catch (e) {
+			editError = `This comment changed since you opened it, and reloading it failed: ${errorMessage(e)}`;
+		}
+	}
+
+	function remove(c: Comment) {
+		if (changing) return;
+		if (!confirm('Remove this comment? Its text leaves the thread for everyone, but earlier versions of it stay in the activity history.')) return;
+		changing = true;
+		error = null;
+		unwrap(api.DELETE('/api/v1/comments/{id}', { params: { path: { id: c.id } } }))
+			.then((thread) => onposted(thread))
+			.catch((err: unknown) => (error = err instanceof ApiError ? err.message : errorMessage(err)))
+			.finally(() => (changing = false));
+	}
 
 	async function post(e: SubmitEvent) {
 		e.preventDefault();
@@ -67,9 +156,36 @@
 		<li>
 			<span class="muted"
 				><span title={c.author}>{short(c.author)}</span> ·
-				<span title={new Date(c.at).toLocaleString()}>{age(c.at)}</span></span
+				<span title={new Date(c.at).toLocaleString()}>{age(c.at)}</span
+				>{#if c.removed_at}
+					· <span title={new Date(c.removed_at).toLocaleString()}>removed by its author {age(c.removed_at)}</span
+					>{:else if c.edited_at}
+					· <span title={new Date(c.edited_at).toLocaleString()}>edited</span>{/if}</span
 			>
-			<CommentBody markdown={c.body} />
+			{#if c.removed_at}
+				<!-- A removed comment is its marker alone, whatever was open on it. -->
+			{:else if editing?.id === c.id}
+				<form class="edit" onsubmit={saveEdit}>
+					<textarea rows="3" bind:value={editBody} disabled={changing} aria-label="edit comment {c.id}"></textarea>
+					<p class="muted note">The earlier text stays in the activity history.</p>
+					{#if current !== null}
+						<div class="current"><span class="muted">It now reads:</span><CommentBody markdown={current} /></div>
+					{/if}
+					{#if editError}<p class="error" role="alert">{editError}</p>{/if}
+					<div class="actions">
+						<button type="button" disabled={changing} onclick={() => (editing = null)}>Cancel</button>
+						<button type="submit" disabled={changing || !editBody.trim()}>Save</button>
+					</div>
+				</form>
+			{:else}
+				<CommentBody markdown={c.body} />
+				{#if mine(c)}
+					<div class="actions">
+						{#if editable(c)}<button type="button" class="link" disabled={changing} onclick={() => startEdit(c)}>Edit</button>{/if}
+						<button type="button" class="link" disabled={changing} onclick={() => remove(c)}>Remove</button>
+					</div>
+				{/if}
+			{/if}
 		</li>
 	{:else}
 		<li class="muted">No comments yet.</li>
@@ -115,6 +231,27 @@
 	form > button {
 		justify-self: end;
 		min-width: 7rem;
+	}
+	.actions {
+		display: flex;
+		gap: 0.5rem;
+		justify-content: flex-end;
+	}
+	.current {
+		border-left: 2px solid var(--muted);
+		padding-left: 0.5rem;
+	}
+	.note {
+		margin: 0;
+		font-size: 12px;
+	}
+	.link {
+		border: none;
+		background: none;
+		padding: 0;
+		color: var(--muted);
+		font-size: 12px;
+		cursor: pointer;
 	}
 	textarea {
 		font: inherit;

@@ -127,6 +127,109 @@ pub fn check_answer(ask: &AskFacts, by: &Answerer) -> Result<(), String> {
     Ok(())
 }
 
+/// A comment as it stands, read under its row lock, for an edit or a removal (GRA-1054). `author` must already be
+/// `reeve_protocol::normalise_email`d; `ask_open` is `None` when the comment is no ask; `answers` says whether it
+/// answered an ask.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommentFacts {
+    pub author: String,
+    pub body: String,
+    pub thread_id: i64,
+    pub removed: bool,
+    pub ask_open: Option<bool>,
+    pub answers: bool,
+    pub revision: i64,
+}
+
+/// Who asks to change a comment, and how. `email` must already be normalised; `interactive` is true only for an
+/// interactive token not acting through a connected app.
+#[derive(Debug, Clone, Copy)]
+pub struct Changer<'a> {
+    pub email: &'a str,
+    pub interactive: bool,
+}
+
+/// What the author asks to do to a comment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommentChange<'a> {
+    /// New text, as sent (it is checked and trimmed like a new comment's), and the revision the caller read, if it
+    /// names one.
+    Edit {
+        body: &'a str,
+        revision: Option<i64>,
+    },
+    Remove,
+}
+
+/// Why a change to a comment is refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChangeRefused {
+    /// Only the comment's author may change it; admins included (GRA-1054).
+    NotTheAuthor,
+    /// The reason, for the caller.
+    Invalid(String),
+    /// The edit names a revision the comment is no longer at.
+    Stale { current: i64 },
+}
+
+/// GRA-1054: only the author edits or removes a comment, admins included. A removed comment cannot be edited, and an
+/// ask cannot be edited at all: an answer names the ask, not the words its person read. An answer is changed only
+/// interactively, as it is written (kb/ADR-0034 R3). An edit that names a revision the comment is no longer at is
+/// stale. Answers whether the change changes anything: the same text again (whatever revision it names), or removing
+/// a removed comment, is a repeat that writes nothing.
+pub fn check_change(
+    facts: &CommentFacts,
+    by: Changer<'_>,
+    change: CommentChange<'_>,
+) -> Result<bool, ChangeRefused> {
+    if facts.author != by.email {
+        return Err(ChangeRefused::NotTheAuthor);
+    }
+    let answer_by_agent = || {
+        ChangeRefused::Invalid(
+            "an answer is changed by its person, interactively: not by an agent, a token or a connected app"
+                .into(),
+        )
+    };
+    match change {
+        CommentChange::Remove => {
+            if facts.removed {
+                return Ok(false);
+            }
+            if facts.answers && !by.interactive {
+                return Err(answer_by_agent());
+            }
+            Ok(true)
+        }
+        CommentChange::Edit { body, revision } => {
+            if facts.removed {
+                return Err(ChangeRefused::Invalid(
+                    "this comment was removed: it can't be edited".into(),
+                ));
+            }
+            check_body(body).map_err(ChangeRefused::Invalid)?;
+            if facts.ask_open.is_some() {
+                return Err(ChangeRefused::Invalid(
+                    "an ask can't be edited: remove it (an open ask is withdrawn) and ask again"
+                        .into(),
+                ));
+            }
+            if facts.answers && !by.interactive {
+                return Err(answer_by_agent());
+            }
+            if body.trim() == facts.body {
+                return Ok(false);
+            }
+            match revision {
+                Some(r) if r != facts.revision => Err(ChangeRefused::Stale {
+                    current: facts.revision,
+                }),
+                _ => Ok(true),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,5 +453,139 @@ mod tests {
             .check()
             .is_ok()
         );
+    }
+
+    fn comment_facts() -> CommentFacts {
+        CommentFacts {
+            author: "dan@example.com".into(),
+            body: "hello".into(),
+            thread_id: 1,
+            removed: false,
+            ask_open: None,
+            answers: false,
+            revision: 3,
+        }
+    }
+
+    const DAN: Changer<'static> = Changer {
+        email: "dan@example.com",
+        interactive: true,
+    };
+
+    fn edit(body: &str) -> CommentChange<'_> {
+        CommentChange::Edit {
+            body,
+            revision: None,
+        }
+    }
+
+    /// Catches: a change by anyone but the author accepted, whatever it is (admins have no flag here at all).
+    #[test]
+    fn only_the_author_changes_a_comment() {
+        let eva = Changer {
+            email: "eva@example.com",
+            interactive: true,
+        };
+        for change in [edit("hi"), CommentChange::Remove] {
+            assert_eq!(
+                check_change(&comment_facts(), eva, change),
+                Err(ChangeRefused::NotTheAuthor)
+            );
+        }
+        let removed = CommentFacts {
+            removed: true,
+            ..comment_facts()
+        };
+        assert_eq!(
+            check_change(&removed, eva, CommentChange::Remove),
+            Err(ChangeRefused::NotTheAuthor),
+            "a removed comment is still not someone else's to remove"
+        );
+    }
+
+    /// Catches: a repeat (same text, second removal) treated as a change, so a retry would log twice.
+    #[test]
+    fn a_repeat_changes_nothing() {
+        assert_eq!(
+            check_change(&comment_facts(), DAN, edit(" hello ")),
+            Ok(false)
+        );
+        assert_eq!(check_change(&comment_facts(), DAN, edit("bye")), Ok(true));
+        assert_eq!(
+            check_change(&comment_facts(), DAN, CommentChange::Remove),
+            Ok(true)
+        );
+        let removed = CommentFacts {
+            removed: true,
+            ..comment_facts()
+        };
+        assert_eq!(
+            check_change(&removed, DAN, CommentChange::Remove),
+            Ok(false)
+        );
+        assert!(matches!(
+            check_change(&removed, DAN, edit("again")),
+            Err(ChangeRefused::Invalid(m)) if m.contains("removed")
+        ));
+    }
+
+    /// Catches: an ask edited in any state, or an edit that skips the body checks.
+    #[test]
+    fn an_ask_is_never_edited_and_text_is_checked() {
+        for open in [true, false] {
+            let ask = CommentFacts {
+                ask_open: Some(open),
+                ..comment_facts()
+            };
+            assert!(matches!(
+                check_change(&ask, DAN, edit("q?")),
+                Err(ChangeRefused::Invalid(m)) if m.contains("an ask can't be edited")
+            ));
+            assert_eq!(check_change(&ask, DAN, CommentChange::Remove), Ok(true));
+        }
+        assert!(matches!(
+            check_change(&comment_facts(), DAN, edit("  ")),
+            Err(ChangeRefused::Invalid(_))
+        ));
+    }
+
+    /// Catches (r124): an answer changed by a token or an app; another comment by one is fine.
+    #[test]
+    fn an_answer_is_changed_only_interactively() {
+        let token = Changer {
+            interactive: false,
+            ..DAN
+        };
+        let answer = CommentFacts {
+            answers: true,
+            ..comment_facts()
+        };
+        for change in [edit("x"), CommentChange::Remove] {
+            assert!(matches!(
+                check_change(&answer, token, change),
+                Err(ChangeRefused::Invalid(m)) if m.contains("interactively")
+            ));
+            assert_eq!(check_change(&answer, DAN, change), Ok(true));
+            assert_eq!(check_change(&comment_facts(), token, change), Ok(true));
+        }
+    }
+
+    /// Catches (r124): a stale revision accepted, or a retry of the edit that made the text refused.
+    #[test]
+    fn a_stale_revision_is_refused_unless_the_text_is_already_sent() {
+        let at = |revision| CommentChange::Edit {
+            body: "bye",
+            revision: Some(revision),
+        };
+        assert_eq!(check_change(&comment_facts(), DAN, at(3)), Ok(true));
+        assert_eq!(
+            check_change(&comment_facts(), DAN, at(2)),
+            Err(ChangeRefused::Stale { current: 3 })
+        );
+        let made = CommentFacts {
+            body: "bye".into(),
+            ..comment_facts()
+        };
+        assert_eq!(check_change(&made, DAN, at(2)), Ok(false));
     }
 }
