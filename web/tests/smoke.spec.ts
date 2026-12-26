@@ -2199,7 +2199,7 @@ test('a link in a later column is scrolled out from behind the sticky column whe
 		const stickyRight = w.querySelector('tr')!.firstElementChild!.getBoundingClientRect().right;
 		w.scrollLeft += link.getBoundingClientRect().left - (stickyRight - 10);
 	});
-	const width = (await later.boundingBox())!.width;
+	const box = (await later.boundingBox())!;
 	// Record what the click lands on (and keep it from opening a tab).
 	await wrap.evaluate((w) =>
 		w.addEventListener('click', (e) => {
@@ -2207,7 +2207,8 @@ test('a link in a later column is scrolled out from behind the sticky column whe
 			e.preventDefault();
 		}, { once: true })
 	);
-	await later.click({ position: { x: width - 3, y: 5 }, force: true });
+	// The mouse itself, at the link's visible end: no actionability scrolling first.
+	await page.mouse.click(box.x + box.width - 3, box.y + 5);
 	expect(await page.evaluate(() => (window as unknown as { hit: string }).hit), 'the click activated the link').toBe('link');
 	// Merged cells: the first cell in the second row is the second column, so nothing sticks.
 	const merged = page.locator('.brief [data-table-merged]');
