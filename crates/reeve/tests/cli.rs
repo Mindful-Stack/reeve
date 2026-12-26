@@ -7250,6 +7250,19 @@ fn an_edit_flags_an_old_server_that_ignored_the_template() {
                     && err.contains("version 4"),
                 "{args:?}: {err}"
             );
+            // --json still answers one error envelope on stdout (kb/ADR-0005 R3), naming the version saved.
+            if json {
+                let v: serde_json::Value =
+                    serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+                        panic!("{args:?}: no JSON on stdout ({e}): {:?}", out.stdout)
+                    });
+                assert_eq!(v["outcome"], "error", "{v}");
+                let message = v["message"].as_str().unwrap();
+                assert!(
+                    message.contains("ignored --template") && message.contains("version 4"),
+                    "{v}"
+                );
+            }
         }
         let (url, server) = serve(vec![(route, 200, ok(answer("## Debt\n")))]);
         let out = reeve_at(&url, args);

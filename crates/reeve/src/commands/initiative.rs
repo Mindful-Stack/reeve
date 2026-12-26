@@ -284,11 +284,8 @@ pub async fn run(c: &Client, i: Initiative, json: bool) -> anyhow::Result<i32> {
             let out = c
                 .patch::<InitiativeDto>(&format!("/initiatives/{key}"), serde_json::to_value(edit)?)
                 .await?;
-            if asked
-                && let crate::client::Outcome::Ok(i) = &out
-                && let Some(code) = super::template_ignored(&i.key, i.version, &i.brief)
-            {
-                return Ok(code);
+            if asked && let crate::client::Outcome::Ok(i) = &out {
+                super::template_ignored(&i.key, i.version, &i.brief)?;
             }
             finish(out, json, crate::render::initiative)
         }

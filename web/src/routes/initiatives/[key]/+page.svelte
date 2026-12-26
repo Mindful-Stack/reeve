@@ -591,7 +591,8 @@
 					{#if competing}
 						<div class="competing" role="alert">
 							<p>Someone else wrote this brief while you were editing. Your text is still in the editor.</p>
-							<Brief markdown={competing.text} />
+							<!-- The source, not the rendering: Markdown that renders to nothing is still text a save replaces. -->
+							<textarea readonly rows="6" aria-label="their brief (Markdown)" value={competing.text}></textarea>
 							<div class="actions">
 								<button type="button" onclick={keepCompeting}>Keep their brief</button>
 								<button type="button" onclick={replaceCompeting}>Replace it with mine</button>

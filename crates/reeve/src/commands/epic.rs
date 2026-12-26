@@ -262,11 +262,8 @@ pub async fn run(c: &Client, e: Epic, json: bool) -> anyhow::Result<i32> {
             let out = c
                 .patch::<EpicDto>(&format!("/epics/{key}"), serde_json::to_value(edit)?)
                 .await?;
-            if asked
-                && let crate::client::Outcome::Ok(e) = &out
-                && let Some(code) = super::template_ignored(&e.key, e.version, &e.brief)
-            {
-                return Ok(code);
+            if asked && let crate::client::Outcome::Ok(e) = &out {
+                super::template_ignored(&e.key, e.version, &e.brief)?;
             }
             finish(out, json, crate::render::epic)
         }

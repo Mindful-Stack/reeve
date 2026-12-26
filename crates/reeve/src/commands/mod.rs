@@ -38,16 +38,16 @@ pub fn asks_for_default(
 
 /// An edit that named `--template` and was answered ok with the brief still blank came from a server older than the
 /// template on an edit (GRA-917): it dropped the field and wrote the rest. A template's text is never blank, so a
-/// server that applied one never answers that. Says so and answers exit 1; None when the template was applied.
-pub fn template_ignored(key: &Key, version: i64, brief: &str) -> Option<i32> {
-    if !brief.trim().is_empty() {
-        return None;
+/// server that applied one never answers that. An error, so `cli` reports it as every error is (exit 1, and with
+/// `--json` the error envelope on stdout); Ok when the template was applied.
+pub fn template_ignored(key: &Key, version: i64, brief: &str) -> anyhow::Result<()> {
+    if brief.trim().is_empty() {
+        anyhow::bail!(
+            "this server is older than this CLI and ignored --template: it saved {key} as version {version} with the \
+             brief still empty. Ask the operator to upgrade the server."
+        );
     }
-    crate::terminal::err(&format!(
-        "error: this server is older than this CLI and ignored --template: it saved {key} as version {version} with \
-         the brief still empty. Ask the operator to upgrade the server.\n"
-    ));
-    Some(1)
+    Ok(())
 }
 
 /// A text argument (a brief, a description) given inline, or read from a file whose contents are sent unchanged, so no
