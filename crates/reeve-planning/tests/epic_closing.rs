@@ -742,3 +742,81 @@ async fn a_merge_leaves_a_story_that_entered_done_after_it_was_listed() {
     assert_eq!(sb.epic(), Some(&from));
     assert_eq!(sb.delivery(), DeliveryState::Done);
 }
+
+/// The items of every level that exist, counted from the tables.
+async fn item_counts(h: &Handlers) -> (i64, i64, i64) {
+    let n = |t: &'static str| async move {
+        sqlx::query_scalar::<_, i64>(&format!("SELECT count(*) FROM {t}"))
+            .fetch_one(&h.pool)
+            .await
+            .unwrap()
+    };
+    (n("initiatives").await, n("epics").await, n("stories").await)
+}
+
+/// `reeve apply` refuses a new story under a closed epic before it writes anything (lorekeeper#75 review), with the
+/// refusal a single create gets. Catches a plan that writes its initiatives, epics and earlier stories and only then
+/// meets the closed epic at its story.
+#[tokio::test]
+async fn a_plan_whose_new_story_names_a_closed_epic_writes_nothing() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool);
+    let shut = epic(&h, "Shut for plans").await;
+    h.close_epic(&ctx(), &shut, EpicResolution::Completed, None, false)
+        .await
+        .unwrap();
+    let before = item_counts(&h).await;
+    let plan: reeve_protocol::ApplyPlan = serde_json::from_value(serde_json::json!({
+        "id": "into-closed",
+        "initiatives": [{"name": "i", "title": "I", "horizon": "Now"}],
+        "epics": [{"name": "e", "title": "E", "initiative": "i"}],
+        "stories": [
+            {"name": "a", "title": "A", "epic": "e"},
+            {"name": "b", "title": "B", "epic": shut.to_string()}
+        ]
+    }))
+    .unwrap();
+    match h.apply_plan(&ctx(), plan).await {
+        Err(HandlerError::Refused(r)) => assert_eq!(r, vec![Reason::EpicClosed { epic: shut }]),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(item_counts(&h).await, before, "nothing written");
+}
+
+/// A replay of a plan whose story already exists under an epic that has closed since resumes: only the stories the
+/// plan still has to create are checked, as a replay answers what it made before as existing.
+#[tokio::test]
+async fn a_replayed_plan_whose_story_sits_under_a_since_closed_epic_resumes() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool);
+    let host = epic(&h, "Host").await;
+    let plan = |with_c: bool| -> reeve_protocol::ApplyPlan {
+        let mut stories =
+            vec![serde_json::json!({"name": "a", "title": "A", "epic": host.to_string()})];
+        if with_c {
+            stories.push(serde_json::json!({"name": "c", "title": "C"}));
+        }
+        serde_json::from_value(serde_json::json!({"id": "replay-closed", "stories": stories}))
+            .unwrap()
+    };
+    let first = h.apply_plan(&ctx(), plan(false)).await.unwrap();
+    let a = first.items[0].key.clone();
+    // `a` is done, so the epic can close; the plan's next apply adds `c`.
+    h.move_story(
+        &ctx(),
+        &a,
+        1,
+        DeliveryState::Done,
+        Some(Resolution::Dropped),
+        None,
+    )
+    .await
+    .unwrap();
+    h.close_epic(&ctx(), &host, EpicResolution::Completed, None, false)
+        .await
+        .unwrap();
+    let again = h.apply_plan(&ctx(), plan(true)).await.unwrap();
+    assert_eq!(again.items[0].key, a);
+    assert!(!again.items[0].created);
+    assert!(again.items[1].created);
+}
