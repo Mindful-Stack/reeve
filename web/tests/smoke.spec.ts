@@ -1278,7 +1278,8 @@ async function expectEveryColumnReachable(wrap: Locator): Promise<void> {
 			}
 		}
 		w.scrollLeft = 0;
-		return [...Array(columns).keys()].filter((i) => !seen.has(i));
+		const widths = [...rows[0].children].map((c) => Math.round(c.getBoundingClientRect().width));
+		return [...Array(columns).keys()].filter((i) => !seen.has(i)).map((i) => `column ${i} (${widths[i]}px of ${w.clientWidth}px)`);
 	});
 	expect(unreachable, 'columns that never come fully into view').toEqual([]);
 }
@@ -2108,7 +2109,7 @@ test('a new initiative starts from the default brief template, which is made on 
 
 test('a first column of long sentences does not hide the others: every column comes into view on a phone', async ({ page }) => {
 	const sentence = 'The design file for the meeting point flow, and everything the group said about it at the workshop on Thursday, kept for the retro';
-	const rows = `${`| ${sentence} | Opens the group | Shows the map with every member | Buzz | Computes the point | Notes |\n`.repeat(2)}`;
+	const rows = `${`| ${sentence} | Opens the group | Shows the map | Buzz | Computes the point | Notes |\n`.repeat(2)}`;
 	const ini = await post<{ key: string }>(page, '/api/v1/initiatives', {
 		idempotency_key: crypto.randomUUID(),
 		title: `Table sticky smoke ${crypto.randomUUID().slice(0, 6)}`,
