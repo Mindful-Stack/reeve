@@ -2126,6 +2126,39 @@ async function deliveryOf(page: Page, key: string): Promise<string> {
 	return ((await res.json()) as { value: { delivery: string } }).value.delivery;
 }
 
+test('a long first column in the story drawer on a wide screen does not hide the other columns', async ({ page }) => {
+	const sentence = 'The design file for the meeting point flow, and everything the group said about it at the workshop on Thursday, kept for the retro';
+	const s = await post<{ key: string }>(page, '/api/v1/stories', {
+		idempotency_key: crypto.randomUUID(),
+		title: `Drawer sticky smoke ${crypto.randomUUID().slice(0, 6)}`,
+		kind: 'chore',
+		criteria: [],
+		labels: [],
+		epic: EPIC,
+		description: `| Finding | A | B | C |\n|---|---|---|---|\n${`| ${sentence} | one | two | three |\n`.repeat(2)}`
+	});
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await page.goto(`/board?story=${s.key}`);
+	const wrap = page.locator('[data-testid="story-drawer"] .brief [data-table-scroll]');
+	await expect(wrap).toHaveAttribute('tabindex', '0');
+	await expectEveryColumnReachable(wrap);
+});
+
+test('the board\'s card menu: Move to done from todo shows the hint, and its button moves the card to in progress', async ({ page }) => {
+	const s = await post<{ key: string }>(page, '/api/v1/stories', {
+		idempotency_key: crypto.randomUUID(), title: `Board hint smoke ${crypto.randomUUID().slice(0, 6)}`, kind: 'chore', criteria: ['it moves'], labels: [], epic: EPIC
+	});
+	await page.goto('/board');
+	const card = page.getByTestId(`card-${s.key}`);
+	await card.getByRole('button', { name: `Actions for ${s.key}` }).click();
+	await page.getByRole('menuitem', { name: 'Move to done' }).click();
+	const dialog = page.getByRole('dialog');
+	await expect(dialog).toContainText('From todo, only dropped is offered.');
+	await dialog.getByRole('button', { name: 'Move to in progress instead' }).click();
+	await expect(page.getByTestId('column-in_progress')).toContainText(s.key);
+	expect(await deliveryOf(page, s.key)).toBe('in_progress');
+});
+
 test('moving a ready story from todo to done explains the rule and moves it to In progress instead', async ({ page }) => {
 	const s = await post<{ key: string }>(page, '/api/v1/stories', {
 		idempotency_key: crypto.randomUUID(), title: `Done hint smoke ${crypto.randomUUID().slice(0, 6)}`, kind: 'chore', criteria: ['it moves'], labels: [], epic: EPIC
@@ -2137,8 +2170,8 @@ test('moving a ready story from todo to done explains the rule and moves it to I
 	const dialog = page.getByRole('dialog');
 	await expect(dialog.getByRole('button', { name: 'dropped' })).toBeVisible();
 	await expect(dialog.getByRole('button', { name: 'completed' })).toHaveCount(0);
-	await expect(dialog).toContainText('From To do, only dropped is.');
-	await dialog.getByRole('button', { name: 'Move to In progress instead' }).click();
+	await expect(dialog).toContainText('From todo, only dropped is offered.');
+	await dialog.getByRole('button', { name: 'Move to in progress instead' }).click();
 	await expect(dialog).toBeHidden();
 	await expect(drawer.getByRole('button', { name: new RegExp(`^Move ${s.key}, now in progress`) })).toBeVisible();
 	expect(await deliveryOf(page, s.key)).toBe('in_progress');
@@ -2150,7 +2183,7 @@ test('the done hint on an unready story meets the readiness gate: the override p
 	const drawer = page.getByTestId('story-drawer');
 	await drawer.getByRole('button', { name: new RegExp(`^Move ${s.key}, now todo`) }).click();
 	await page.getByRole('menuitem', { name: 'Move to done' }).click();
-	await page.getByRole('dialog').getByRole('button', { name: 'Move to In progress instead' }).click();
+	await page.getByRole('dialog').getByRole('button', { name: 'Move to in progress instead' }).click();
 	const prompt = page.getByRole('dialog');
 	await expect(prompt.getByLabel('Reason')).toBeVisible();
 	await prompt.getByRole('button', { name: 'Cancel' }).click();

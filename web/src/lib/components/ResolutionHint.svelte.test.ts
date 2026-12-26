@@ -21,9 +21,9 @@ function open(from: 'todo' | 'in_progress' | 'in_review' | 'testing' | 'done') {
 describe('ResolutionHint', () => {
 	it('from todo, explains why completed is missing and moves to In progress on click', () => {
 		const moved = open('todo');
-		expect(document.body.textContent).toMatch(/Completed is only offered from an active state .*From To do, only dropped is\./);
+		expect(document.body.textContent).toContain('Only an item in progress, in review or testing can be completed. From todo, only dropped is offered.');
 		const b = document.body.querySelector('button')!;
-		expect(b.textContent?.trim()).toBe('Move to In progress instead');
+		expect(b.textContent?.trim()).toBe('Move to in progress instead');
 		b.click();
 		expect(moved()).toBe(1);
 	});

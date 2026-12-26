@@ -378,7 +378,7 @@ textarea[data-drop] {
 	/* One pixel past the edge, so scrolled content does not show through the strip a rounded scroll offset leaves. */
 	left: -1px;
 	/* A first column wider than the scroll area would cover every other column at every scroll position. */
-	max-width: 40vw;
+	max-width: min(40vw, 16rem);
 	background-color: var(--table-surface, var(--background));
 	/* border-collapse borders do not travel with a sticky cell: an inset line stands in for the right edge. */
 	box-shadow: inset -1px 0 var(--line);
