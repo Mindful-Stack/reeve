@@ -22,6 +22,7 @@ mod decisions;
 mod epics;
 mod initiatives;
 mod links;
+mod plans;
 mod search;
 mod sprints;
 mod stories;
@@ -42,6 +43,7 @@ pub(crate) use initiatives::{
 pub(crate) use links::{
     WebLinkWritten, add_item_link, add_web_link, list_item_links, remove_item_link, remove_web_link,
 };
+pub(crate) use plans::apply_plan;
 use reeve_identity::AccessPolicy;
 use reeve_protocol::{RequiredDecisionDto, Via};
 pub(crate) use search::{SearchQuery, search};

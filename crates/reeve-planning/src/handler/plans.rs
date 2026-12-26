@@ -527,7 +527,7 @@ impl Handlers {
             }
             // A plan names its initiatives' months as a request does, so the rule for a named month applies
             // (`named_target_month`). The owner is not judged here: who is allowed is identity's to say, and
-            // planning cannot ask.
+            // planning cannot ask; the server's `actions::apply_plan` checks it first.
             if let Err(e) = named_target_month(i.target_month.clone()) {
                 errors.push(format!("{at}: {e}"));
             }

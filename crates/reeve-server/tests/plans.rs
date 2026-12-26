@@ -1247,3 +1247,50 @@ async fn a_plan_with_a_malformed_target_month_writes_nothing_and_names_the_initi
         "the one without a month too"
     );
 }
+
+/// A plan's initiative whose owner is not an allowed user is refused before anything is written, naming the
+/// initiative and the owner; an allowed owner (any case) and a blank one still apply. Catches: `reeve apply`
+/// storing an owner nobody can sign in as, which the API refuses (GRA-995).
+#[tokio::test]
+async fn a_plan_whose_initiative_owner_is_not_an_allowed_user_writes_nothing() {
+    let h = harness().await;
+    let (st, b) = post(
+        &h,
+        "/api/v1/plans",
+        json!({
+            "id": "o-bad",
+            "initiatives": [
+                {"name": "ok", "title": "Fine", "horizon": "Now", "owner": "Anna@Example.com"},
+                {"name": "eve", "title": "Not ours", "horizon": "Now", "owner": "eve@elsewhere.org"}
+            ],
+            "epics": [{"name": "e", "title": "E", "initiative": "eve"}]
+        }),
+    )
+    .await;
+    assert_eq!(st, 400, "{b}");
+    assert_eq!(b["code"], "validation");
+    assert_eq!(
+        b["message"],
+        "initiative \"eve\": eve@elsewhere.org is not an allowed user"
+    );
+    assert_eq!(
+        (rows(&h, "initiatives").await, rows(&h, "epics").await),
+        (0, 0),
+        "the check runs before anything is written"
+    );
+
+    let (st, b) = post(
+        &h,
+        "/api/v1/plans",
+        json!({
+            "id": "o-ok",
+            "initiatives": [
+                {"name": "a", "title": "A", "horizon": "Now", "owner": "Anna@Example.com"},
+                {"name": "b", "title": "B", "horizon": "Now", "owner": "  "}
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(st, 200, "{b}");
+    assert_eq!(rows(&h, "initiatives").await, 2);
+}

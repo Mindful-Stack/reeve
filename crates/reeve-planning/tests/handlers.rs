@@ -2622,6 +2622,44 @@ async fn import_stores_a_blank_owner_as_none() {
     assert_eq!(h.story_dto(&key, Utc::now()).await.unwrap().owner, None);
 }
 
+/// A blank or whitespace-only imported initiative owner is no owner. Catches: readiness treats "" as none while
+/// anything that checks presence reads the stored empty string as owned.
+#[tokio::test]
+async fn import_stores_a_blank_initiative_owner_as_none() {
+    use reeve_protocol::ImportInitiative;
+    let (_c, pool) = common::pg().await;
+    let (h, _sink) = mk(pool.clone());
+    let c = ctx("dan@example.com", false);
+    for (n, blank) in ["", "   "].into_iter().enumerate() {
+        let ini = h
+            .import_initiative(
+                &c,
+                ImportInitiative {
+                    external_ref: format!("JPD-{}", 70 + n),
+                    title: "Blank owner".into(),
+                    brief: None,
+                    horizon: "Now".into(),
+                    target_month: None,
+                    owner: Some(blank.into()),
+                    discovery_complete: true,
+                },
+            )
+            .await
+            .unwrap();
+        let key = ini.key.unwrap();
+        assert_eq!(
+            h.ports
+                .initiatives
+                .get_initiative(&key)
+                .await
+                .unwrap()
+                .owner(),
+            None,
+            "{blank:?}"
+        );
+    }
+}
+
 /// Grandfathering is create-with-state, never an override; the import is create-only and re-runnable.
 #[tokio::test]
 async fn import_creates_with_state_once_and_never_logs_an_override() {
