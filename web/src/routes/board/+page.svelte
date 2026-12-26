@@ -43,6 +43,7 @@
 	import NudgeBar from '#lib/components/NudgeBar.svelte';
 	import OverridePrompt from '#lib/components/OverridePrompt.svelte';
 	import StoryCard from '#lib/components/StoryCard.svelte';
+	import ResolutionHint from '#lib/components/ResolutionHint.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import Notice from '#lib/ui/Notice.svelte';
 	import PageHeader from '#lib/ui/PageHeader.svelte';
@@ -602,6 +603,15 @@
 				>
 			{/each}
 		</div>
+		<ResolutionHint
+			from={r.item.story.delivery}
+			disabled={busy}
+			onprogress={() => {
+				const item = r.item;
+				resolving = null;
+				startMove(item, 'in_progress');
+			}}
+		/>
 	</Dialog>
 {/if}
 

@@ -52,6 +52,7 @@
 	import ActionsMenu, { type MenuItem } from '#lib/ui/ActionsMenu.svelte';
 	import Avatar from '#lib/ui/Avatar.svelte';
 	import CopyKey from '#lib/ui/CopyKey.svelte';
+	import ResolutionHint from './ResolutionHint.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import Notice from '#lib/ui/Notice.svelte';
 	import Toggle from '#lib/ui/Toggle.svelte';
@@ -996,6 +997,14 @@
 				>
 			{/each}
 		</div>
+		<ResolutionHint
+			from={s.delivery}
+			disabled={busy}
+			onprogress={() => {
+				askResolution = false;
+				runMove({ to: 'in_progress' });
+			}}
+		/>
 	</Dialog>
 {/if}
 
