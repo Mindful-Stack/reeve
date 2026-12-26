@@ -13,11 +13,15 @@ const CAROL: &str = "carol@example.com";
 
 /// Issues carol an interactive token, which writes a `token_issued` entry about her.
 async fn carol_token(h: &Harness) -> String {
-    let policy = h.state.access.load(&h.state.identity).await.unwrap();
-    let log: std::sync::Arc<dyn reeve_identity::IdentityActivity> = h.state.activity.clone();
+    carol_token_on(&h.state).await
+}
+
+async fn carol_token_on(state: &reeve_server::AppState) -> String {
+    let policy = state.access.load(&state.identity).await.unwrap();
+    let log: std::sync::Arc<dyn reeve_identity::IdentityActivity> = state.activity.clone();
     reeve_identity::issue_token(
-        &h.state.pool,
-        &*h.state.tokens,
+        &state.pool,
+        &*state.tokens,
         &*log,
         &policy,
         "test",
@@ -301,5 +305,143 @@ async fn the_stream_follows_a_role_change_while_it_is_open() {
     assert!(
         after.iter().all(|(key, _)| key == "bob@example.com"),
         "{after:?}"
+    );
+}
+
+/// An access store that, once armed, reads the policy and then, before handing that now stale policy back, revokes
+/// bob's admin grant and writes an account entry about carol and a sentinel: the race a demotion has with one poll.
+struct DemoteDuringLoad {
+    inner: std::sync::Arc<dyn reeve_identity::AccessStore>,
+    armed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    state: reeve_server::AppState,
+    admin_app: axum::Router,
+    admin_token: String,
+}
+
+#[async_trait::async_trait]
+impl reeve_identity::AccessStore for DemoteDuringLoad {
+    async fn load(
+        &self,
+        floor: &reeve_identity::IdentityConfig,
+    ) -> Result<reeve_identity::AccessPolicy, sqlx::Error> {
+        let policy = self.inner.load(floor).await?;
+        if self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            let (st, body) = call(
+                &self.admin_app,
+                Some(&self.admin_token),
+                "DELETE",
+                "/api/v1/access/admins/bob@example.com",
+                None,
+            )
+            .await;
+            assert_eq!(st, 200, "{body}");
+            carol_token_on(&self.state).await;
+            let (st, body) = call(
+                &self.admin_app,
+                Some(&self.admin_token),
+                "POST",
+                "/api/v1/initiatives",
+                Some(json!({"idempotency_key":"demoted","title":"demoted","horizon":"Now"})),
+            )
+            .await;
+            assert_eq!(st, 200, "{body}");
+        }
+        Ok(policy)
+    }
+    async fn load_in(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        floor: &reeve_identity::IdentityConfig,
+    ) -> Result<reeve_identity::AccessPolicy, sqlx::Error> {
+        self.inner.load_in(tx, floor).await
+    }
+    async fn lock(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ) -> Result<(), sqlx::Error> {
+        self.inner.lock(tx).await
+    }
+    async fn insert_entry(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        kind: reeve_identity::AccessKind,
+        value: &str,
+        added_by: &str,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), sqlx::Error> {
+        self.inner
+            .insert_entry(tx, kind, value, added_by, now)
+            .await
+    }
+    async fn delete_entry(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        kind: reeve_identity::AccessKind,
+        value: &str,
+    ) -> Result<bool, sqlx::Error> {
+        self.inner.delete_entry(tx, kind, value).await
+    }
+    async fn insert_admin(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        email: &str,
+        added_by: &str,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), sqlx::Error> {
+        self.inner.insert_admin(tx, email, added_by, now).await
+    }
+    async fn delete_admin(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        email: &str,
+    ) -> Result<bool, sqlx::Error> {
+        self.inner.delete_admin(tx, email).await
+    }
+}
+
+/// Catches a batch that is not bounded by the newest id read before the policy: bob's poll reads a policy that still
+/// makes him admin, and carol's `token_issued` is committed after he was demoted, so it must never reach him.
+#[tokio::test]
+async fn an_entry_written_after_a_demotion_never_reaches_the_demoted_stream() {
+    let h = harness_patched(|c| c.events.poll_ms = 50).await;
+    let (st, body) = call(
+        &h.app,
+        Some(&h.admin_token),
+        "POST",
+        "/api/v1/access/admins",
+        Some(json!({"email":"bob@example.com"})),
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    let armed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut racing = h.state.clone();
+    racing.access = std::sync::Arc::new(DemoteDuringLoad {
+        inner: h.state.access.clone(),
+        armed: armed.clone(),
+        state: h.state.clone(),
+        admin_app: h.app.clone(),
+        admin_token: h.admin_token.clone(),
+    });
+    let racing_app = reeve_server::app(racing);
+    let res = call_raw(
+        &racing_app,
+        Request::get("/api/v1/events")
+            .header("authorization", format!("Bearer {}", h.victim_token))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    // Armed after the request was authenticated: the stream's first poll is the load that races.
+    armed.store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut body = res.into_body().into_data_stream();
+    let got = account_keys(&frames_until(&mut body, "demoted").await);
+    assert!(
+        !armed.load(std::sync::atomic::Ordering::SeqCst),
+        "the race ran"
+    );
+    assert!(
+        got.iter().all(|(key, _)| key == "bob@example.com"),
+        "{got:?}"
     );
 }
