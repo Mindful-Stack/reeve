@@ -1,0 +1,434 @@
+//! A write answers the item as its own write left it (GRA-969, the rule GRA-913 set for the edits): another caller's
+//! write that lands between the commit and the answer never shows in the answer's version or title.
+//!
+//! The seam: the router is rebuilt on a pool whose connection hooks land another caller's write on the first
+//! connection taken after the write under test has committed (its activity entry, recorded in the write's own
+//! transaction, is then visible). Any read of the item after the commit runs after that other write, so an answer
+//! built from such a read carries its title and version; an answer built from the write does not.
+mod common;
+use common::*;
+use reeve_server::*;
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
+
+/// Another caller's write, armed for the next write under test: retitle the row that write's activity entry names
+/// to "Theirs" and raise its version. `table` is the item's table, `action` the entry the write under test records.
+#[derive(Clone, Default)]
+struct Between(Arc<Mutex<Option<Armed>>>);
+
+struct Armed {
+    after: i64,
+    action: &'static str,
+    table: &'static str,
+}
+
+impl Between {
+    async fn arm(&self, h: &Harness, table: &'static str, action: &'static str) {
+        let after: i64 = sqlx::query_scalar("SELECT COALESCE(max(id), 0) FROM activity")
+            .fetch_one(&h.state.pool)
+            .await
+            .unwrap();
+        *self.0.lock().unwrap() = Some(Armed {
+            after,
+            action,
+            table,
+        });
+    }
+
+    /// Run on every connection the server takes from its pool: once the armed write's entry is visible (it has
+    /// committed), land the other write on this connection, before whatever the server takes it for.
+    async fn land(&self, conn: &mut sqlx::PgConnection) -> Result<(), sqlx::Error> {
+        let Some((after, action, table)) = self
+            .0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|a| (a.after, a.action, a.table))
+        else {
+            return Ok(());
+        };
+        let entity: Option<String> = sqlx::query_scalar(
+            "SELECT entity_key FROM activity WHERE id > $1 AND action = $2 ORDER BY id DESC LIMIT 1",
+        )
+        .bind(after)
+        .bind(action)
+        .fetch_optional(&mut *conn)
+        .await?;
+        let Some(entity) = entity else {
+            return Ok(());
+        };
+        if self.0.lock().unwrap().take().is_none() {
+            return Ok(());
+        }
+        let key = if table == "required_decisions" {
+            "id::text"
+        } else {
+            "key"
+        };
+        sqlx::query(&format!(
+            "UPDATE {table} SET title = 'Theirs', version = version + 1 WHERE {key} = $1"
+        ))
+        .bind(entity)
+        .execute(&mut *conn)
+        .await?;
+        Ok(())
+    }
+}
+
+/// The harness's router rebuilt on a pool that lands `Between`'s write. Every planning read and write goes through
+/// that pool; sign-in and tokens keep the harness's own.
+async fn interleaved(h: &mut Harness) -> Between {
+    let between = Between::default();
+    let (b1, b2) = (between.clone(), between.clone());
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .test_before_acquire(false)
+        .before_acquire(move |conn, _| {
+            let b = b1.clone();
+            Box::pin(async move { b.land(conn).await.map(|()| true) })
+        })
+        .after_connect(move |conn, _| {
+            let b = b2.clone();
+            Box::pin(async move { b.land(conn).await })
+        })
+        .connect(&h.url)
+        .await
+        .unwrap();
+    let mut state = h.state.clone();
+    state.handlers = reeve_planning::Handlers {
+        ports: reeve_planning::make_planning_ports(pool.clone()),
+        activity: state.handlers.activity.clone(),
+        pool: pool.clone(),
+        settings: state.handlers.settings.clone(),
+    };
+    state.pool = pool;
+    h.app = app(state);
+    between
+}
+
+/// A call as the admin that must succeed: its `value`.
+async fn ok(h: &Harness, method: &str, path: &str, body: Option<Value>) -> Value {
+    let (st, v) = call(&h.app, Some(&h.admin_token), method, path, body).await;
+    assert_eq!(st, 200, "{method} {path}: {v}");
+    v["value"].clone()
+}
+
+/// The control: the other write did land, after the write under test (`version` is the one that write answered).
+async fn landed(h: &Harness, path: &str, version: i64) {
+    let now = ok(h, "GET", path, None).await;
+    assert_eq!(
+        (now["title"].as_str(), now["version"].as_i64()),
+        (Some("Theirs"), Some(version + 1)),
+        "the other write landed after {path}'s write: {now}"
+    );
+}
+
+/// `(title, version)` of an answer.
+fn tv(v: &Value) -> (Option<&str>, Option<i64>) {
+    (v["title"].as_str(), v["version"].as_i64())
+}
+
+async fn story(h: &Harness, idem: &str, epic: Option<&str>) -> String {
+    let v = ok(
+        h,
+        "POST",
+        "/api/v1/stories",
+        Some(
+            json!({"idempotency_key": idem, "title": "Mine", "kind": "story", "epic": epic,
+                    "criteria": ["works"], "labels": []}),
+        ),
+    )
+    .await;
+    key(&v)
+}
+
+async fn epic(h: &Harness, idem: &str) -> String {
+    key(&ok(
+        h,
+        "POST",
+        "/api/v1/epics",
+        Some(json!({"idempotency_key": idem, "title": "Mine"})),
+    )
+    .await)
+}
+
+async fn initiative(h: &Harness, idem: &str) -> String {
+    key(&ok(
+        h,
+        "POST",
+        "/api/v1/initiatives",
+        Some(json!({"idempotency_key": idem, "title": "Mine", "horizon": "Now"})),
+    )
+    .await)
+}
+
+/// Moving a story, over the route and over the chat tool, answers the version its move wrote. Catches a move that
+/// answers a read after the commit: it would carry "Theirs" and the version after the other write.
+#[tokio::test]
+async fn a_move_answers_the_story_its_move_left() {
+    let mut h = mcp_harness().await;
+    let e = ready_epic(&h, "mv-e").await;
+    let s = story(&h, "mv-s", Some(&e)).await;
+    let between = interleaved(&mut h).await;
+
+    between.arm(&h, "stories", "moved").await;
+    let moved = ok(
+        &h,
+        "POST",
+        &format!("/api/v1/stories/{s}/move"),
+        Some(json!({"version": 1, "to": "in_progress"})),
+    )
+    .await;
+    assert_eq!(tv(&moved), (Some("Mine"), Some(2)), "{moved}");
+    assert_eq!(moved["delivery"], "in_progress");
+    landed(&h, &format!("/api/v1/stories/{s}"), 2).await;
+
+    // The chat tool: its receipt is the story as its move left it.
+    let token = issue_mcp_token(&h, "dan@example.com").await.secret;
+    between.arm(&h, "stories", "moved").await;
+    let receipt = answer(
+        &h,
+        &token,
+        "move_story",
+        json!({"key": s, "to": "todo", "version": 3}),
+    )
+    .await;
+    assert_eq!(
+        (
+            receipt["title"].as_str(),
+            receipt["version"].as_i64(),
+            receipt["delivery"].as_str()
+        ),
+        (Some("Theirs"), Some(4), Some("todo")),
+        "the title the story had when this move wrote it, and this move's version: {receipt}"
+    );
+    landed_title(&h, &format!("/api/v1/stories/{s}"), 5).await;
+}
+
+/// After a second retitle to "Theirs", the version only tells the writes apart.
+async fn landed_title(h: &Harness, path: &str, version: i64) {
+    let now = ok(h, "GET", path, None).await;
+    assert_eq!(now["version"].as_i64(), Some(version), "{now}");
+}
+
+/// Ranking a story answers the version its rerank wrote. Catches a rank that answers a read after the commit.
+#[tokio::test]
+async fn a_rank_answers_the_story_its_rank_left() {
+    let mut h = harness().await;
+    let first = story(&h, "rk-1", None).await;
+    let second = story(&h, "rk-2", None).await;
+    let between = interleaved(&mut h).await;
+    between.arm(&h, "stories", "reranked").await;
+    let ranked = ok(
+        &h,
+        "POST",
+        &format!("/api/v1/stories/{second}/rank"),
+        Some(json!({"version": 1, "before": first})),
+    )
+    .await;
+    assert_eq!(tv(&ranked), (Some("Mine"), Some(2)), "{ranked}");
+    landed(&h, &format!("/api/v1/stories/{second}"), 2).await;
+}
+
+/// The discovery mark on an epic and on an initiative answers the version the mark wrote. Catches a mark that
+/// answers a read after the commit.
+#[tokio::test]
+async fn a_discovery_mark_answers_the_item_its_mark_left() {
+    let mut h = harness().await;
+    let e = epic(&h, "dm-e").await;
+    let i = initiative(&h, "dm-i").await;
+    let between = interleaved(&mut h).await;
+    for (table, path) in [
+        ("epics", format!("/api/v1/epics/{e}")),
+        ("initiatives", format!("/api/v1/initiatives/{i}")),
+    ] {
+        between.arm(&h, table, "discovery_marked").await;
+        let marked = ok(
+            &h,
+            "POST",
+            &format!("{path}/discovery"),
+            Some(json!({"version": 1, "complete": true})),
+        )
+        .await;
+        assert_eq!(tv(&marked), (Some("Mine"), Some(2)), "{path}: {marked}");
+        assert!(!marked["discovery_complete"].is_null(), "{marked}");
+        landed(&h, &path, 2).await;
+    }
+}
+
+/// Setting and clearing a promise on a story and on an epic answers the item as it was when the promise was
+/// written: a promise raises no version, so the version is the one the row had then. Catches a promise write that
+/// answers a read after the commit.
+#[tokio::test]
+async fn a_promise_answers_the_item_as_its_write_left_it() {
+    let mut h = harness().await;
+    let s = story(&h, "pr-s", None).await;
+    let e = epic(&h, "pr-e").await;
+    let between = interleaved(&mut h).await;
+    let on = (chrono::Utc::now().date_naive() + chrono::Days::new(60)).to_string();
+    for (table, path, field) in [
+        ("stories", format!("/api/v1/stories/{s}"), "story"),
+        ("epics", format!("/api/v1/epics/{e}"), "epic"),
+    ] {
+        between.arm(&h, table, "promised").await;
+        let set = ok(
+            &h,
+            "POST",
+            &format!("{path}/promise"),
+            Some(json!({"on": on})),
+        )
+        .await;
+        assert_eq!(tv(&set), (Some("Mine"), Some(1)), "{path}: {set}");
+        landed(&h, &path, 1).await;
+
+        between.arm(&h, table, "promise_cleared").await;
+        let cleared = ok(&h, "DELETE", &format!("{path}/promise"), None).await;
+        assert_eq!(cleared["cleared"], true, "{cleared}");
+        assert_eq!(
+            tv(&cleared[field]),
+            (Some("Theirs"), Some(2)),
+            "{path}: the row as the clear found it, not after the next write: {cleared}"
+        );
+        landed_title(&h, &path, 3).await;
+    }
+}
+
+/// Marking and clearing urgent at all three levels answers the item as it was when the mark was written (a mark
+/// raises no version). Catches an urgent write that answers a read after the commit.
+#[tokio::test]
+async fn an_urgent_mark_answers_the_item_as_its_write_left_it() {
+    let mut h = harness().await;
+    let s = story(&h, "ur-s", None).await;
+    let e = epic(&h, "ur-e").await;
+    let i = initiative(&h, "ur-i").await;
+    let between = interleaved(&mut h).await;
+    for (table, path) in [
+        ("stories", format!("/api/v1/stories/{s}")),
+        ("epics", format!("/api/v1/epics/{e}")),
+        ("initiatives", format!("/api/v1/initiatives/{i}")),
+    ] {
+        between.arm(&h, table, "urgent_marked").await;
+        let marked = ok(&h, "POST", &format!("{path}/urgent"), Some(json!({}))).await;
+        assert_eq!(tv(&marked), (Some("Mine"), Some(1)), "{path}: {marked}");
+        landed(&h, &path, 1).await;
+
+        between.arm(&h, table, "urgent_cleared").await;
+        let cleared = ok(&h, "DELETE", &format!("{path}/urgent"), None).await;
+        assert_eq!(
+            tv(&cleared),
+            (Some("Theirs"), Some(2)),
+            "{path}: the row as the clear found it: {cleared}"
+        );
+        landed_title(&h, &path, 3).await;
+    }
+}
+
+/// The required-decision writes (edit, link, check, close) answer the decision as their write left it, read
+/// nothing after the commit. Catches a handler that reads the decision again after its commit: its answer would
+/// carry "Theirs" and the version after the other write, which `reeve decision edit --json` hands an agent for its
+/// next write.
+#[tokio::test]
+async fn a_decision_write_answers_the_decision_its_write_left() {
+    let mut h = harness().await;
+    let s = story(&h, "dc-s", None).await;
+    let d = ok(
+        &h,
+        "POST",
+        "/api/v1/decisions",
+        Some(json!({"idempotency_key": "dc-d", "on": s, "title": "Pick", "decider": "dan@example.com"})),
+    )
+    .await;
+    let id = d["id"].as_i64().unwrap();
+    let path = format!("/api/v1/decisions/{id}");
+    let between = interleaved(&mut h).await;
+
+    between.arm(&h, "required_decisions", "edited").await;
+    let edited = ok(
+        &h,
+        "PATCH",
+        &path,
+        Some(json!({"version": 1, "title": "Mine"})),
+    )
+    .await;
+    assert_eq!(tv(&edited), (Some("Mine"), Some(2)), "edit: {edited}");
+    landed(&h, &path, 2).await;
+
+    between.arm(&h, "required_decisions", "linked").await;
+    let linked = ok(
+        &h,
+        "POST",
+        &format!("{path}/link"),
+        Some(json!({"repo": "orion", "path": "docs/adr/0001.md", "record_id": "ADR-0001"})),
+    )
+    .await;
+    assert_eq!(tv(&linked), (Some("Theirs"), Some(4)), "link: {linked}");
+    landed_title(&h, &path, 5).await;
+
+    between.arm(&h, "required_decisions", "checked").await;
+    let checked = ok(
+        &h,
+        "POST",
+        &format!("{path}/check"),
+        Some(json!({"record_id": "ADR-0001", "version": 5, "check": {"kind": "proposed_pr_open"}})),
+    )
+    .await;
+    assert_eq!(tv(&checked), (Some("Theirs"), Some(6)), "check: {checked}");
+    landed_title(&h, &path, 7).await;
+
+    between.arm(&h, "required_decisions", "closed").await;
+    let closed = ok(
+        &h,
+        "POST",
+        &format!("{path}/close"),
+        Some(json!({"kind": "withdrawn", "reason": "not needed"})),
+    )
+    .await;
+    assert_eq!(tv(&closed), (Some("Theirs"), Some(8)), "close: {closed}");
+    landed_title(&h, &path, 9).await;
+}
+
+/// A fresh create answers the item its insert wrote, at every level and over the chat tool. Catches a create that
+/// answers a read after the commit.
+#[tokio::test]
+async fn a_create_answers_the_item_its_insert_wrote() {
+    let mut h = mcp_harness().await;
+    let between = interleaved(&mut h).await;
+    for (table, path, body) in [
+        (
+            "stories",
+            "/api/v1/stories",
+            json!({"idempotency_key": "cr-s", "title": "Mine", "kind": "story", "criteria": [], "labels": []}),
+        ),
+        (
+            "epics",
+            "/api/v1/epics",
+            json!({"idempotency_key": "cr-e", "title": "Mine"}),
+        ),
+        (
+            "initiatives",
+            "/api/v1/initiatives",
+            json!({"idempotency_key": "cr-i", "title": "Mine", "horizon": "Now"}),
+        ),
+    ] {
+        between.arm(&h, table, "created").await;
+        let made = ok(&h, "POST", path, Some(body)).await;
+        assert_eq!(tv(&made), (Some("Mine"), Some(1)), "{path}: {made}");
+        landed(&h, &format!("{path}/{}", key(&made)), 1).await;
+    }
+
+    let token = issue_mcp_token(&h, "dan@example.com").await.secret;
+    between.arm(&h, "stories", "created").await;
+    let receipt = answer(
+        &h,
+        &token,
+        "create_story",
+        json!({"idempotency_key": "cr-mcp", "title": "Mine", "kind": "story"}),
+    )
+    .await;
+    assert_eq!(tv(&receipt), (Some("Mine"), Some(1)), "{receipt}");
+    landed(
+        &h,
+        &format!("/api/v1/stories/{}", receipt["key"].as_str().unwrap()),
+        1,
+    )
+    .await;
+}
