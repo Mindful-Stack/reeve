@@ -312,12 +312,16 @@ pub fn parse_record(content: &str, path: &str) -> Result<FrontMatter, RecordRead
     if !legacy.found {
         return Err(RecordReadError::NoStatus(path.into()));
     }
-    // Accepted needs both readings: the careful one above, and Lorekeeper's plain one, which skips nothing. A
-    // construct that hides a later status line from the careful reading cannot leave an earlier "Accepted" standing.
+    // Accepted needs three readings to agree: the careful one, the same with nothing hidden by raw HTML, and
+    // Lorekeeper's plain one, which skips nothing. A later status line that any of them sees and the careful one hides
+    // cannot leave an earlier "Accepted" standing.
     let (status, superseded_by) = match legacy.status.as_deref() {
-        Some("accepted") => match plain_status(body) {
-            Some(plain) => plain,
-            None => ("unknown".into(), None),
+        Some("accepted") => match legacy.unhidden {
+            Some(unhidden) if unhidden.0 != "accepted" => unhidden,
+            _ => match plain_status(body) {
+                Some(plain) => plain,
+                None => ("unknown".into(), None),
+            },
         },
         Some(other) => (other.into(), legacy.superseded_by),
         None => ("unknown".into(), None),
@@ -404,6 +408,8 @@ struct Legacy {
     /// The status of the last status line; none when the section has no such line.
     status: Option<String>,
     superseded_by: Option<String>,
+    /// The same reading with nothing hidden by raw HTML: the last status line and the record it names.
+    unhidden: Option<(String, Option<String>)>,
     h1_number: Option<String>,
 }
 
@@ -413,66 +419,85 @@ struct Legacy {
 const BLOCK_TAGS: [&str; 4] = ["details", "pre", "div", "table"];
 const RAW_TEXT_TAGS: [&str; 3] = ["script", "style", "textarea"];
 
-/// Where the raw HTML read so far leaves a browser: inside a comment, a raw-text element or open block elements.
-/// Markdown text there is hidden. Only raw HTML moves it: escaped text such as a paragraph's `-->` never closes a comment.
+/// Where the raw HTML read so far leaves a browser: inside a comment, a tag still being written (its attributes, and a
+/// quoted value with the quote), a raw-text element or open block elements. Markdown text there is hidden. Only raw HTML
+/// moves it: escaped text such as a paragraph's `-->` never closes a comment.
 #[derive(Default)]
 struct HtmlState {
     comment: bool,
+    /// Inside a tag: `Some(None)` between attributes, `Some(Some(q))` inside a value quoted with `q`.
+    tag: Option<Option<u8>>,
+    /// The raw-text element the tag being written opens, entered at its `>`.
+    pending_raw: Option<&'static str>,
     raw: Option<&'static str>,
     depth: usize,
 }
 
 impl HtmlState {
     fn hidden(&self) -> bool {
-        self.comment || self.raw.is_some() || self.depth > 0
+        self.comment || self.tag.is_some() || self.raw.is_some() || self.depth > 0
     }
 
     /// Moves the state through one piece of raw HTML (a block's line or an inline tag), in order, any case.
     fn feed(&mut self, html: &str) {
         let lower = html.to_ascii_lowercase();
-        let mut rest = lower.as_str();
-        loop {
+        let b = lower.as_bytes();
+        let mut i = 0;
+        while i < b.len() {
+            let rest = &lower[i..];
             if self.comment {
-                let Some(i) = rest.find("-->") else { return };
-                rest = &rest[i + 3..];
+                let Some(j) = rest.find("-->") else { return };
+                i += j + 3;
                 self.comment = false;
+            } else if let Some(quote) = self.tag {
+                match (quote, b[i]) {
+                    (Some(q), c) if c == q => self.tag = Some(None),
+                    (None, c @ (b'"' | b'\'')) => self.tag = Some(Some(c)),
+                    (None, b'>') => {
+                        self.tag = None;
+                        self.raw = self.pending_raw.take();
+                    }
+                    _ => {}
+                }
+                i += 1;
             } else if let Some(tag) = self.raw {
                 let end = format!("</{tag}");
-                let Some(i) = rest.find(&end) else { return };
-                rest = &rest[i + end.len()..];
+                let Some(j) = rest.find(&end) else { return };
+                i += j + end.len();
                 self.raw = None;
+                self.tag = Some(None);
             } else {
-                let Some(i) = rest.find('<') else { return };
-                rest = &rest[i..];
-                if let Some(r) = rest.strip_prefix("<!--") {
+                let Some(j) = rest.find('<') else { return };
+                let at = &rest[j..];
+                if at.starts_with("<!--") {
                     self.comment = true;
-                    rest = r;
+                    i += j + 4;
                     continue;
                 }
-                let (close, name) = match rest.strip_prefix("</") {
+                let (close, name) = match at.strip_prefix("</") {
                     Some(r) => (true, r),
-                    None => (false, &rest[1..]),
+                    None => (false, &at[1..]),
                 };
-                let is = |t: &&&str| {
-                    name.strip_prefix(**t).is_some_and(|r| {
-                        r.chars().next().is_none_or(|c| !c.is_ascii_alphanumeric())
-                    })
-                };
-                if let Some(t) = BLOCK_TAGS.iter().find(is) {
+                let len = name
+                    .bytes()
+                    .position(|c| !c.is_ascii_alphanumeric() && c != b'-')
+                    .unwrap_or(name.len());
+                if len == 0 || !name.as_bytes()[0].is_ascii_alphabetic() {
+                    i += j + 1;
+                    continue;
+                }
+                let tag = &name[..len];
+                if BLOCK_TAGS.contains(&tag) {
                     self.depth = if close {
                         self.depth.saturating_sub(1)
                     } else {
                         self.depth + 1
                     };
-                    rest = &name[t.len()..];
-                } else if let Some(t) = RAW_TEXT_TAGS.iter().find(is) {
-                    if !close {
-                        self.raw = Some(t);
-                    }
-                    rest = &name[t.len()..];
-                } else {
-                    rest = &rest[1..];
+                } else if let Some(t) = RAW_TEXT_TAGS.iter().find(|t| **t == tag) {
+                    self.pending_raw = (!close).then_some(*t);
                 }
+                self.tag = Some(None);
+                i += j + (at.len() - name.len()) + len;
             }
         }
     }
@@ -480,23 +505,31 @@ impl HtmlState {
 
 /// Reads the `## Status` section of a record without front matter with a CommonMark parser, so a status line is a line
 /// of a top-level paragraph as it renders: never inside code, a list, a quote or an HTML block, and never where raw HTML
-/// before it (a comment, `<details>`, `<textarea>`, ...) hides it. The section is the first ATX level-2 heading named
-/// Status (any case); the next level 1 or 2 heading ends it. A line keeps emphasis as `*`, a link as `[`..`]`, code in
-/// backticks and inline HTML as `<`, so none of those reads as a plain status word.
+/// before it (a comment, `<details>`, `<textarea>`, an unfinished tag, ...) hides it. The section is the first ATX
+/// level-2 heading named Status (any case); the next level 1 or 2 heading ends it. A line keeps emphasis as `*`, a link
+/// as `[`..`]`, code in backticks and an inline tag as `<`, so none of those reads as a plain status word; an image's
+/// text and a comment add nothing, and a line that starts inside a link or image starts with `[`. The same lines read
+/// with nothing hidden give `unhidden`, so the caller can refuse an `Accepted` that only the HTML reading leaves standing.
 fn read_legacy(content: &str) -> Legacy {
     use pulldown_cmark::{Event, Parser, Tag, TagEnd};
     let mut out = Legacy::default();
     let mut html = HtmlState::default();
     let mut nest = 0usize;
     let mut in_section = false;
-    // The lines of the paragraph or heading being read; reading is off outside one and inside a container.
-    let mut lines: Vec<String> = Vec::new();
+    // The lines of the paragraph or heading being read, as shown and with nothing hidden; reading is off outside one and
+    // inside a container. `links` counts open links and images, `images` open images.
+    let mut lines: Vec<(String, String)> = Vec::new();
     let mut reading = false;
+    let mut heading_hidden = false;
+    let (mut links, mut images) = (0usize, 0usize);
     for (event, range) in Parser::new(content).into_offset_iter() {
-        let shown = reading && !html.hidden();
+        let hidden = html.hidden();
         let mut push = |s: &str| {
-            if let Some(l) = lines.last_mut() {
-                l.push_str(s);
+            if let Some((shown, all)) = lines.last_mut() {
+                if !hidden {
+                    shown.push_str(s);
+                }
+                all.push_str(s);
             }
         };
         match event {
@@ -507,28 +540,37 @@ fn read_legacy(content: &str) -> Legacy {
                 nest = nest.saturating_sub(1);
             }
             Event::Start(Tag::Paragraph | Tag::Heading { .. }) => {
-                lines = vec![String::new()];
-                reading = nest == 0 && !html.hidden();
+                lines = vec![Default::default()];
+                reading = nest == 0;
+                heading_hidden = hidden;
+                (links, images) = (0, 0);
             }
             Event::End(TagEnd::Paragraph) => {
                 if reading && in_section {
-                    for line in &lines {
-                        if let Some((status, by)) = status_line(line) {
+                    for (shown, all) in &lines {
+                        if let Some((status, by)) = status_line(shown) {
                             out.status = Some(status);
                             out.superseded_by = by;
+                        }
+                        if let Some(read) = status_line(all) {
+                            out.unhidden = Some(read);
                         }
                     }
                 }
                 reading = false;
             }
             Event::End(TagEnd::Heading(level)) => {
-                if reading {
+                if reading && !heading_hidden {
                     let level = level as usize;
                     if level <= 2 && in_section {
                         break;
                     }
                     let atx = content[range].trim_start_matches(' ').starts_with('#');
-                    let title = lines.join(" ");
+                    let title = lines
+                        .iter()
+                        .map(|(shown, _)| shown.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ");
                     let title = title.trim();
                     if atx && level == 1 && out.h1_number.is_none() {
                         out.h1_number = title_number(title);
@@ -540,24 +582,49 @@ fn read_legacy(content: &str) -> Legacy {
                 }
                 reading = false;
             }
-            Event::Text(t) if shown => push(&t),
-            Event::Code(c) if shown => push(&format!("`{c}`")),
-            Event::SoftBreak | Event::HardBreak if reading => lines.push(String::new()),
-            Event::Start(Tag::Emphasis | Tag::Strong | Tag::Strikethrough)
-            | Event::End(TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough)
-                if shown =>
-            {
-                push("*");
+            _ if !reading => {
+                if let Event::Html(h) | Event::InlineHtml(h) = event {
+                    html.feed(&h);
+                }
             }
-            Event::Start(Tag::Link { .. } | Tag::Image { .. }) if shown => push("["),
-            Event::End(TagEnd::Link | TagEnd::Image) if shown => push("]"),
-            Event::Html(h) => html.feed(&h),
+            Event::Text(t) if images == 0 => push(&t),
+            Event::Code(c) if images == 0 => push(&format!("`{c}`")),
+            Event::SoftBreak | Event::HardBreak => {
+                lines.push(Default::default());
+                if links > 0 {
+                    let (shown, all) = lines.last_mut().expect("just pushed");
+                    shown.push('[');
+                    all.push('[');
+                }
+            }
+            Event::Start(Tag::Emphasis | Tag::Strong | Tag::Strikethrough)
+            | Event::End(TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough) => push("*"),
+            Event::Start(Tag::Link { .. }) => {
+                links += 1;
+                push("[");
+            }
+            Event::Start(Tag::Image { .. }) => {
+                links += 1;
+                images += 1;
+                push("[");
+            }
+            Event::End(TagEnd::Link) => {
+                links = links.saturating_sub(1);
+                push("]");
+            }
+            Event::End(TagEnd::Image) => {
+                links = links.saturating_sub(1);
+                images = images.saturating_sub(1);
+                push("]");
+            }
             Event::InlineHtml(h) => {
-                if shown {
+                // A comment, or a piece of one, adds no text; any other inline tag reads as `<`.
+                if !html.comment && !h.trim_start().starts_with("<!--") {
                     push("<");
                 }
                 html.feed(&h);
             }
+            Event::Html(h) => html.feed(&h),
             _ => {}
         }
     }
@@ -1485,6 +1552,59 @@ mod tests {
             nygard("## Status\n\nProposed\n\n<script>\n<!--\n</script>\n\nAccepted\n").as_deref(),
             Some("accepted")
         );
+    }
+
+    /// Codex r119 round 3: three ways the parser-based reading accepted a record that is not accepted. A line break
+    /// inside an image or link does not start a status line; tag-shaped text in a quoted attribute is not a tag; an
+    /// inline comment adds no text, so it neither breaks a status word nor a title number. And a later status line that
+    /// only the HTML tracker hides still keeps an earlier `Accepted` from standing.
+    #[test]
+    fn inline_constructs_and_html_attributes_never_produce_a_false_accepted() {
+        let read = |d: &str| {
+            let f = parse_record(d, "0031-q.md").unwrap();
+            (f.status, f.superseded_by)
+        };
+        let sup = ("superseded".to_string(), Some("ADR-0009".to_string()));
+        let mut bad = Vec::new();
+        for (d, want) in [
+            (
+                "## Status\n\nProposed\n\n![old diagram\n    Accepted\n](old.png)\n",
+                ("proposed".to_string(), None),
+            ),
+            (
+                "## Status\n\nProposed\n\n[see\nAccepted\n](x.md)\n",
+                ("proposed".to_string(), None),
+            ),
+            (
+                "## Status\n\nAccepted\n\n<pre title=\"<div>\">x</pre>\n\n**Superseded** by ADR-0009\n",
+                sup.clone(),
+            ),
+            (
+                "## Status\n\nAccepted\n\n**Superseded<!-- date -->** by ADR-0009\n",
+                sup.clone(),
+            ),
+            (
+                "## Status\n\nAccepted\n\n<div>\n\n**Superseded** by ADR-0009\n",
+                sup.clone(),
+            ),
+            (
+                "## Status\n\nAccepted\n\n<div title=\"x\n\n**Superseded** by ADR-0009\n",
+                sup.clone(),
+            ),
+        ] {
+            let got = read(d);
+            if got != want {
+                bad.push(format!("{d:?}: {got:?}, want {want:?}"));
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+        let nums = parse_record(
+            "# <!-- generated --> 32. Queue\n\n## Status\n\nAccepted\n",
+            "0031-q.md",
+        )
+        .unwrap()
+        .file_numbers;
+        assert_eq!(nums, vec!["31", "32"]);
     }
 
     /// N3: neither front matter nor a Status section is its own reading, not "unparsable front matter".
