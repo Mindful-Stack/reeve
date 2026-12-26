@@ -660,7 +660,7 @@ image that made the backup, then upgrade); only a restore rehearsal that exports
 with the 0.10.0 image sees the mark fields differ, so rehearse against the new image with a backup taken after the
 deploy.
 
-Migration 1017 adds `edited_at`, `removed_at` and `revision` to `comments` (GRA-1054), so a comment's author can edit or remove it
+Migration 1018 adds `edited_at`, `removed_at` and `revision` to `comments` (GRA-1054), so a comment's author can edit or remove it
 (`reeve comment edit`, `reeve comment rm`, and the card drawer). As for 1013, a rollback past this release restores the
 pre-release backup (see "Restore after an incident"), and every edit and removal since that backup is lost: a removed
 comment's text comes back with the restore. A CLI older than this release cannot edit or remove a comment and shows a
