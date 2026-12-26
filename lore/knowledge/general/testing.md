@@ -28,3 +28,4 @@ Plus the sign-in path: the Google adapter is tested against an in-process fake O
 
 - [[general/architecture]] for the rules these tests protect.
 - [[frameworks/rust/repo-port-adapter]] for the adapters the repository tests exercise.
+- [[frameworks/rust/build-output-size]] before adding an integration test binary: each one links the whole server.

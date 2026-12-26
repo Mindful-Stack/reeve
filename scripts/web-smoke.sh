@@ -26,8 +26,10 @@ log "building the client"
 
 log "building reeve-server (static-oidc) and reeve"
 cargo build -p reeve-server -p reeve --features reeve-server/static-oidc
-server="$root/target/debug/reeve-server"
-reeve="$root/target/debug/reeve"
+# The binaries sit where cargo put them: CARGO_TARGET_DIR or a config target-dir moves them off $root/target.
+bin="$(cargo metadata --format-version 1 --no-deps | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).target_directory')/debug"
+server="$bin/reeve-server"
+reeve="$bin/reeve"
 
 if [[ -n "${DATABASE_URL:-}" && ( "${CI:-}" == "true" || "${REEVE_SMOKE_ALLOW_DATABASE_URL:-}" == "1" ) ]]; then
 	db="$DATABASE_URL"
