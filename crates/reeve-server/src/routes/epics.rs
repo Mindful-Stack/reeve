@@ -94,7 +94,7 @@ async fn set_promise(
     Ok(ok(s.handlers.epic_dto_written(&written, ctx.now).await?))
 }
 /// Clears the promise (R2); clearing none changes nothing. Interactive only. `cleared` says whether this request
-/// cleared the epic's promise; the epic is read after the write.
+/// cleared the epic's promise; the epic is as the clear left it.
 #[utoipa::path(delete, path = "/epics/{key}/promise", params(("key" = String, Path)), responses((status = 200, body = Response<EpicPromiseCleared>)))]
 async fn clear_promise(
     State(s): State<AppState>,

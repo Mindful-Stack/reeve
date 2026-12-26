@@ -154,7 +154,7 @@ async fn set_promise(
     Ok(ok(s.handlers.story_dto_written(&written, ctx.now).await?))
 }
 /// Clears the promise (R2); clearing none changes nothing. Interactive only. `cleared` says whether this request
-/// cleared the story's own promise; the story is read after the write.
+/// cleared the story's own promise; the story is as the clear left it.
 #[utoipa::path(delete, path = "/stories/{key}/promise", params(("key" = String, Path)), responses((status = 200, body = Response<StoryPromiseCleared>)))]
 async fn clear_promise(
     State(s): State<AppState>,

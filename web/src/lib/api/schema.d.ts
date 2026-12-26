@@ -531,7 +531,7 @@ export interface paths {
         post: operations["epics_key_promise_set_promise"];
         /**
          * Clears the promise (R2); clearing none changes nothing. Interactive only. `cleared` says whether this request
-         *     cleared the epic's promise; the epic is read after the write.
+         *     cleared the epic's promise; the epic is as the clear left it.
          */
         delete: operations["epics_key_promise_clear_promise"];
         options?: never;
@@ -1267,7 +1267,7 @@ export interface paths {
         post: operations["stories_key_promise_set_promise"];
         /**
          * Clears the promise (R2); clearing none changes nothing. Interactive only. `cleared` says whether this request
-         *     cleared the story's own promise; the story is read after the write.
+         *     cleared the story's own promise; the story is as the clear left it.
          */
         delete: operations["stories_key_promise_clear_promise"];
         options?: never;
