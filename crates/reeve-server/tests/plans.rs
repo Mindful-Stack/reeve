@@ -1293,4 +1293,37 @@ async fn a_plan_whose_initiative_owner_is_not_an_allowed_user_writes_nothing() {
     .await;
     assert_eq!(st, 200, "{b}");
     assert_eq!(rows(&h, "initiatives").await, 2);
+    // A blank owner is no owner: stored as NULL, not as an empty string that reads as owned.
+    let stored: Vec<Option<String>> =
+        sqlx::query_scalar("SELECT owner FROM initiatives ORDER BY title")
+            .fetch_all(&h.state.pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, vec![Some("anna@example.com".to_string()), None]);
+}
+
+/// An owner who is not allowed is one problem among the plan's others: every problem is reported at once, each
+/// after its item's name. Catches: the owner check replacing the list `validate_plan` promises.
+#[tokio::test]
+async fn an_owner_problem_joins_the_plans_other_validation_problems() {
+    let h = harness().await;
+    let (st, b) = post(
+        &h,
+        "/api/v1/plans",
+        json!({
+            "id": "o-many",
+            "initiatives": [
+                {"name": "eve", "title": "Not ours", "horizon": "Now", "owner": "eve@elsewhere.org"},
+                {"name": "q3", "title": "Dated", "horizon": "Now", "target_month": "soon"},
+                {"name": "t", "title": "", "horizon": "Now"}
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(st, 400, "{b}");
+    assert_eq!(
+        b["message"],
+        "initiative \"eve\": eve@elsewhere.org is not an allowed user; initiative \"q3\": target month must be YYYY-MM, for example 2027-03, not \"soon\"; initiative \"t\": title must be 1..=200 characters"
+    );
+    assert_eq!(rows(&h, "initiatives").await, 0);
 }

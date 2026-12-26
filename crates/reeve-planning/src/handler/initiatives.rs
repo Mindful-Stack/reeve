@@ -204,7 +204,10 @@ impl Handlers {
             horizon,
             &self.settings.horizon_buckets,
             target_month,
-            owner.map(|e| reeve_protocol::normalise_email(&e)),
+            // A blank owner is no owner (kb/ADR-0027 R6), whichever entry made the initiative.
+            owner
+                .map(|e| reeve_protocol::normalise_email(&e))
+                .filter(|e| !e.is_empty()),
         )?
         .with_external_ref(r);
         if !self

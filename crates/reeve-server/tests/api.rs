@@ -1938,14 +1938,14 @@ async fn an_initiative_owner_must_be_an_allowed_user() {
     )
     .await;
     assert_eq!(st, 200, "{b}");
-    let planned = format!(
+    let imported_too = format!(
         "/api/v1/initiatives/{}",
         b["value"]["key"].as_str().unwrap()
     );
 
     // A stored owner who is not allowed: kept by an edit that does not name the owner, refused when named again,
     // and removed by a clear.
-    for path in [imported, planned] {
+    for path in [imported, imported_too] {
         let (_, stored) = call(&h.app, Some(&h.admin_token), "GET", &path, None).await;
         assert_eq!(
             stored["value"]["owner"], EVE,

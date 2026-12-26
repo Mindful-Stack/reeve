@@ -173,7 +173,19 @@ enum Identity {
 
 impl Handlers {
     pub async fn apply_plan(&self, c: &Ctx, p: ApplyPlan) -> Result<PlanApplied, HandlerError> {
-        let refs = self.validate_plan(&p).await?;
+        self.apply_plan_judging_owners(c, p, &|_| None).await
+    }
+
+    /// `apply_plan`, with the owner check the caller owns: who is allowed is identity's to say and planning has no
+    /// port to ask it (kb/ADR-0010), so the server hands in `refuse_owner`, which answers why a (non-blank) owner
+    /// is refused. Its answers join the other problems in `validate_plan`'s one list.
+    pub async fn apply_plan_judging_owners(
+        &self,
+        c: &Ctx,
+        p: ApplyPlan,
+        refuse_owner: &(dyn Fn(&str) -> Option<String> + Sync),
+    ) -> Result<PlanApplied, HandlerError> {
+        let refs = self.validate_plan(&p, refuse_owner).await?;
         let id = p.id.trim();
         let idem = |name: &str| plan_key(id, name);
         let mut keys: HashMap<String, Key> = HashMap::new();
@@ -464,7 +476,11 @@ impl Handlers {
 
     /// Every problem in the plan, all at once (an agent fixes the file in one pass), before anything is written. Returns
     /// what each reference in the plan names, in the scope of the place it stands in.
-    async fn validate_plan(&self, p: &ApplyPlan) -> Result<Refs, HandlerError> {
+    async fn validate_plan(
+        &self,
+        p: &ApplyPlan,
+        refuse_owner: &(dyn Fn(&str) -> Option<String> + Sync),
+    ) -> Result<Refs, HandlerError> {
         let mut errors: Vec<String> = vec![];
         let id = p.id.trim();
         if id.is_empty() || id.chars().count() > 100 {
@@ -526,10 +542,15 @@ impl Handlers {
                 errors.push(format!("{at}: {e}"));
             }
             // A plan names its initiatives' months as a request does, so the rule for a named month applies
-            // (`named_target_month`). The owner is not judged here: who is allowed is identity's to say, and
-            // planning cannot ask; the server's `actions::apply_plan` checks it first.
+            // (`named_target_month`). The owner is judged by the caller's `refuse_owner` (who is allowed is
+            // identity's to say); a blank owner is no owner and is not judged.
             if let Err(e) = named_target_month(i.target_month.clone()) {
                 errors.push(format!("{at}: {e}"));
+            }
+            if let Some(o) = i.owner.as_deref().filter(|o| !o.trim().is_empty())
+                && let Some(why) = refuse_owner(o)
+            {
+                errors.push(format!("{at}: {why}"));
             }
             if let Some(r) = &i.external_ref
                 && let Err(HandlerError::Validation(m)) = check_item_ref(r, prefix)
