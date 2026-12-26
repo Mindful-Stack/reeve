@@ -4,7 +4,7 @@
 // A table's wrapper (`[data-table-scroll]`, from `renderMarkdown`) is a tab stop, named after its table, while the
 // table is wider than it.
 import type { Attachment } from 'svelte/attachments';
-import { ATTACHMENT_SRC, TABLE_SCROLL } from '#lib/markdown.ts';
+import { ATTACHMENT_SRC, TABLE_MERGED, TABLE_SCROLL } from '#lib/markdown.ts';
 
 function unavailable(img: HTMLImageElement): void {
 	const chip = img.ownerDocument.createElement('span');
@@ -85,6 +85,19 @@ function tableStops(el: HTMLElement): () => void {
 	};
 }
 
+/** A link, or anything else, that takes focus in a later column of a table with a sticky first column may lie behind
+ *  that column, already inside the scrollport, where the browser does not scroll to it: scroll it out from under. */
+function keepFocusClear(e: Event): void {
+	const t = e.target;
+	if (!(t instanceof HTMLElement)) return;
+	const wrap = t.closest<HTMLElement>(`[${TABLE_SCROLL}]`);
+	const cell = t.closest('td, th');
+	const first = wrap?.querySelector('tr')?.firstElementChild;
+	if (!wrap || wrap.hasAttribute(TABLE_MERGED) || !cell || !first || cell === first) return;
+	const behind = first.getBoundingClientRect().right - t.getBoundingClientRect().left;
+	if (behind > 0) wrap.scrollLeft -= behind + 8;
+}
+
 export function rendered(): Attachment<HTMLElement> {
 	return (el) => {
 		// `error` does not bubble: only a capturing listener on the container hears it.
@@ -99,11 +112,13 @@ export function rendered(): Attachment<HTMLElement> {
 			for (const img of el.querySelectorAll<HTMLImageElement>(`img[src="/api/v1/attachments/${id}"]`)) unavailable(img);
 		};
 		el.addEventListener('error', onError, true);
+		el.addEventListener('focusin', keepFocusClear);
 		window.addEventListener('reeve:attachment-removed', onRemoved);
 		const stops = tableStops(el);
 		return () => {
 			stops();
 			el.removeEventListener('error', onError, true);
+			el.removeEventListener('focusin', keepFocusClear);
 			window.removeEventListener('reeve:attachment-removed', onRemoved);
 		};
 	};

@@ -30,6 +30,10 @@ export const ATTACHMENT_SRC = /^\/api\/v1\/attachments\/[0-9a-f-]{36}$/;
 /** The attribute on the wrapper `renderMarkdown` puts around each table; select it as `[data-table-scroll]`. */
 export const TABLE_SCROLL = 'data-table-scroll';
 
+/** The attribute on the wrapper of a table with a cell that spans rows or columns. Its first cell in the markup can sit
+ *  in a later column, so the sticky first column (app.css) is off for it; select it as `[data-table-merged]`. */
+export const TABLE_MERGED = 'data-table-merged';
+
 /** The attribute on a header cell that holds a word of LONG_WORD characters or more; select it as
  *  `th[data-long-word]`. On paper only such a header breaks anywhere (app.css): were every header to, a short one
  *  ("Step", over a column of numbers) would be squeezed to a letter a line whenever the table is wider than the page. */
@@ -66,6 +70,8 @@ export function renderMarkdown(md: string): string {
 		wrap.setAttribute(TABLE_SCROLL, '');
 		table.replaceWith(wrap);
 		wrap.append(table);
+		const spans = (cell: Element, name: string) => Number(cell.getAttribute(name) ?? 1) > 1;
+		if ([...table.querySelectorAll('th, td')].some((c) => spans(c, 'rowspan') || spans(c, 'colspan'))) wrap.setAttribute(TABLE_MERGED, '');
 		// Set here for the same reason as the wrapper's marker: after sanitising, so it is never an author's.
 		for (const th of table.querySelectorAll('th')) {
 			if ((th.textContent ?? '').split(/\s+/).some((word) => [...word].length >= LONG_WORD)) th.setAttribute(LONG_WORD_CELL, '');

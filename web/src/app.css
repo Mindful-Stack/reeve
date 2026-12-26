@@ -370,27 +370,6 @@ textarea[data-drop] {
 	background: color-mix(in srgb, var(--foreground) 7%, transparent);
 	font-weight: 600;
 }
-/* The first column stays in view while the table scrolls sideways. It needs a surface of its own: the cells are
-   otherwise see-through, and the columns that slide under it would show. --table-surface follows the theme (and a
-   container on another surface sets it, as for the scroll cover above). The header's wash is laid over that surface. */
-[data-table-scroll] :is(th, td):first-child {
-	position: sticky;
-	/* One pixel past the edge, so scrolled content does not show through the strip a rounded scroll offset leaves. */
-	left: -1px;
-	/* A first column wider than the scroll area would cover every other column at every scroll position. */
-	max-width: min(40vw, 16rem);
-	background-color: var(--table-surface, var(--background));
-	/* border-collapse borders do not travel with a sticky cell: an inset line stands in for the right edge. */
-	box-shadow: inset -1px 0 var(--line);
-	/* The inset line is the divider: the borders on both sides of it would draw a second one. */
-	border-right: none;
-}
-[data-table-scroll] :is(th, td):nth-child(2) {
-	border-left: none;
-}
-[data-table-scroll] th:first-child {
-	background-image: linear-gradient(color-mix(in srgb, var(--foreground) 7%, transparent), color-mix(in srgb, var(--foreground) 7%, transparent));
-}
 [data-table-scroll] th:not([align]) {
 	text-align: left;
 }
@@ -410,9 +389,30 @@ textarea[data-drop] {
 	[data-table-scroll] :is(td, th[data-long-word]) {
 		overflow-wrap: anywhere;
 	}
-	[data-table-scroll] :is(th, td):first-child {
-		position: static;
-		max-width: none;
-		box-shadow: none;
+}
+
+/* The first column stays in view while the table scrolls sideways. It needs a surface of its own: the cells are
+   otherwise see-through, and the columns that slide under it would show. --table-surface follows the theme (and a
+   container on another surface sets it, as for the scroll cover above). The header's wash is laid over that surface.
+   Screen only (paper does not scroll, and keeps every border), and not for a table with merged cells, whose first
+   cell in the markup can sit in a later column (`renderMarkdown` marks it). */
+@media screen {
+	[data-table-scroll]:not([data-table-merged]) :is(th, td):first-child {
+		position: sticky;
+		/* One pixel past the edge, so scrolled content does not show through the strip a rounded scroll offset leaves. */
+		left: -1px;
+		/* A first column wider than the scroll area would cover every other column at every scroll position. */
+		max-width: min(40vw, 16rem);
+		background-color: var(--table-surface, var(--background));
+		/* border-collapse borders do not travel with a sticky cell: an inset line stands in for the right edge. */
+		box-shadow: inset -1px 0 var(--line);
+		/* The inset line is the divider: the borders on both sides of it would draw a second one. */
+		border-right: none;
+	}
+	[data-table-scroll]:not([data-table-merged]) :is(th, td):nth-child(2) {
+		border-left: none;
+	}
+	[data-table-scroll]:not([data-table-merged]) th:first-child {
+		background-image: linear-gradient(color-mix(in srgb, var(--foreground) 7%, transparent), color-mix(in srgb, var(--foreground) 7%, transparent));
 	}
 }
