@@ -407,122 +407,159 @@ struct Legacy {
     h1_number: Option<String>,
 }
 
-const BLOCK_TAGS: [&str; 6] = ["details", "pre", "div", "table", "script", "style"];
+/// Elements whose content a reader does not see as the record's text: a block (`<details>`, `<pre>`, `<div>`,
+/// `<table>`) until its end tag, and a raw-text element (`<script>`, `<style>`, `<textarea>`) up to its own end tag,
+/// with no comment or tag inside it.
+const BLOCK_TAGS: [&str; 4] = ["details", "pre", "div", "table"];
+const RAW_TEXT_TAGS: [&str; 3] = ["script", "style", "textarea"];
 
-/// CommonMark's type-1 HTML blocks: raw text that runs to the line holding any of their end tags, blank lines included.
-const RAW_TAGS: [&str; 4] = ["script", "pre", "style", "textarea"];
-
-/// Whether `text` (indented at most three spaces) opens a type-1 HTML block: `<` and one of `RAW_TAGS`, any case,
-/// then whitespace, `>` or the end of the line.
-fn raw_block_open(text: &str) -> bool {
-    let lower = text.trim_start_matches(' ').to_ascii_lowercase();
-    RAW_TAGS.iter().any(|tag| {
-        lower
-            .strip_prefix('<')
-            .and_then(|r| r.strip_prefix(tag))
-            .is_some_and(|r| {
-                r.chars()
-                    .next()
-                    .is_none_or(|c| c == '>' || c.is_whitespace())
-            })
-    })
+/// Where the raw HTML read so far leaves a browser: inside a comment, a raw-text element or open block elements.
+/// Markdown text there is hidden. Only raw HTML moves it: escaped text such as a paragraph's `-->` never closes a comment.
+#[derive(Default)]
+struct HtmlState {
+    comment: bool,
+    raw: Option<&'static str>,
+    depth: usize,
 }
 
-/// Whether `line` holds an end tag that closes a type-1 HTML block (`</script>`, `</pre>`, `</style>` or
-/// `</textarea>`, any case: any of them closes any such block).
-fn raw_block_closes(line: &str) -> bool {
-    let lower = line.to_ascii_lowercase();
-    RAW_TAGS
-        .iter()
-        .any(|tag| lower.contains(&format!("</{tag}>")))
+impl HtmlState {
+    fn hidden(&self) -> bool {
+        self.comment || self.raw.is_some() || self.depth > 0
+    }
+
+    /// Moves the state through one piece of raw HTML (a block's line or an inline tag), in order, any case.
+    fn feed(&mut self, html: &str) {
+        let lower = html.to_ascii_lowercase();
+        let mut rest = lower.as_str();
+        loop {
+            if self.comment {
+                let Some(i) = rest.find("-->") else { return };
+                rest = &rest[i + 3..];
+                self.comment = false;
+            } else if let Some(tag) = self.raw {
+                let end = format!("</{tag}");
+                let Some(i) = rest.find(&end) else { return };
+                rest = &rest[i + end.len()..];
+                self.raw = None;
+            } else {
+                let Some(i) = rest.find('<') else { return };
+                rest = &rest[i..];
+                if let Some(r) = rest.strip_prefix("<!--") {
+                    self.comment = true;
+                    rest = r;
+                    continue;
+                }
+                let (close, name) = match rest.strip_prefix("</") {
+                    Some(r) => (true, r),
+                    None => (false, &rest[1..]),
+                };
+                let is = |t: &&&str| {
+                    name.strip_prefix(**t).is_some_and(|r| {
+                        r.chars().next().is_none_or(|c| !c.is_ascii_alphanumeric())
+                    })
+                };
+                if let Some(t) = BLOCK_TAGS.iter().find(is) {
+                    self.depth = if close {
+                        self.depth.saturating_sub(1)
+                    } else {
+                        self.depth + 1
+                    };
+                    rest = &name[t.len()..];
+                } else if let Some(t) = RAW_TEXT_TAGS.iter().find(is) {
+                    if !close {
+                        self.raw = Some(t);
+                    }
+                    rest = &name[t.len()..];
+                } else {
+                    rest = &rest[1..];
+                }
+            }
+        }
+    }
 }
 
-/// Reads the `## Status` section of a record without front matter, in one pass over its lines. Code fences, indented
-/// code, HTML comments and raw HTML blocks are skipped, so nothing in them is a heading or a status line. The section
-/// is the first level-2 heading named Status (any case); a level 1 or 2 heading or a setext underline ends it.
+/// Reads the `## Status` section of a record without front matter with a CommonMark parser, so a status line is a line
+/// of a top-level paragraph as it renders: never inside code, a list, a quote or an HTML block, and never where raw HTML
+/// before it (a comment, `<details>`, `<textarea>`, ...) hides it. The section is the first ATX level-2 heading named
+/// Status (any case); the next level 1 or 2 heading ends it. A line keeps emphasis as `*`, a link as `[`..`]`, code in
+/// backticks and inline HTML as `<`, so none of those reads as a plain status word.
 fn read_legacy(content: &str) -> Legacy {
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
     let mut out = Legacy::default();
-    let mut fence: Option<(char, usize)> = None;
-    let mut in_comment = false;
-    let mut html_depth = 0usize;
-    let mut in_raw = false;
+    let mut html = HtmlState::default();
+    let mut nest = 0usize;
     let mut in_section = false;
-    // The status before the previous line, and whether that line was paragraph text: a setext underline turns it into
-    // a heading, which is not a status line.
-    let mut before_prev: Option<(Option<String>, Option<String>)> = None;
-    for raw in content.lines() {
-        let indent = raw.chars().take_while(|c| *c == ' ').count();
-        if let Some((ch, n)) = fence {
-            let t = raw.trim_start_matches(' ');
-            let run = t.chars().take_while(|c| *c == ch).count();
-            if indent < 4 && run >= n && t[run..].trim().is_empty() {
-                fence = None;
+    // The lines of the paragraph or heading being read; reading is off outside one and inside a container.
+    let mut lines: Vec<String> = Vec::new();
+    let mut reading = false;
+    for (event, range) in Parser::new(content).into_offset_iter() {
+        let shown = reading && !html.hidden();
+        let mut push = |s: &str| {
+            if let Some(l) = lines.last_mut() {
+                l.push_str(s);
             }
-            continue;
-        }
-        // A type-1 HTML block is raw text: no comment, heading or status line inside it, to the line that closes it.
-        if in_raw || (!in_comment && html_depth == 0 && indent < 4 && raw_block_open(raw)) {
-            in_raw = !raw_block_closes(raw);
-            before_prev = None;
-            continue;
-        }
-        // Comments come out of the line first; a line that was only comment does not touch the paragraph state.
-        let line = strip_comments(raw, &mut in_comment);
-        if line.trim().is_empty() {
-            if !raw.trim().is_empty() {
-                continue;
+        };
+        match event {
+            Event::Start(Tag::List(_) | Tag::BlockQuote(_) | Tag::FootnoteDefinition(_)) => {
+                nest += 1
             }
-            before_prev = None;
-            continue;
-        }
-        if indent >= 4 || line.starts_with('\t') {
-            continue;
-        }
-        let text = line.trim_start_matches(' ');
-        if let Some(f) = fence_open(text) {
-            fence = Some(f);
-            before_prev = None;
-            continue;
-        }
-        let (opens, closes) = html_tags(text);
-        if html_depth > 0 || opens > 0 {
-            html_depth = (html_depth + opens).saturating_sub(closes);
-            before_prev = None;
-            continue;
-        }
-        if let Some((level, title)) = atx_heading(text) {
-            before_prev = None;
-            if level <= 2 && in_section {
-                break;
+            Event::End(TagEnd::List(_) | TagEnd::BlockQuote(_) | TagEnd::FootnoteDefinition) => {
+                nest = nest.saturating_sub(1);
             }
-            if level == 1 && out.h1_number.is_none() {
-                out.h1_number = title_number(title);
+            Event::Start(Tag::Paragraph | Tag::Heading { .. }) => {
+                lines = vec![String::new()];
+                reading = nest == 0 && !html.hidden();
             }
-            if level == 2 && !out.found && title.eq_ignore_ascii_case("status") {
-                in_section = true;
-                out.found = true;
+            Event::End(TagEnd::Paragraph) => {
+                if reading && in_section {
+                    for line in &lines {
+                        if let Some((status, by)) = status_line(line) {
+                            out.status = Some(status);
+                            out.superseded_by = by;
+                        }
+                    }
+                }
+                reading = false;
             }
-            continue;
-        }
-        if !in_section {
-            continue;
-        }
-        let t = text.trim_end();
-        if t.len() >= 2 && (t.bytes().all(|b| b == b'=') || t.bytes().all(|b| b == b'-')) {
-            if let Some((status, sup)) = before_prev.take() {
-                // Setext underline: the line above was a heading.
-                out.status = status;
-                out.superseded_by = sup;
-                break;
+            Event::End(TagEnd::Heading(level)) => {
+                if reading {
+                    let level = level as usize;
+                    if level <= 2 && in_section {
+                        break;
+                    }
+                    let atx = content[range].trim_start_matches(' ').starts_with('#');
+                    let title = lines.join(" ");
+                    let title = title.trim();
+                    if atx && level == 1 && out.h1_number.is_none() {
+                        out.h1_number = title_number(title);
+                    }
+                    if atx && level == 2 && !out.found && title.eq_ignore_ascii_case("status") {
+                        in_section = true;
+                        out.found = true;
+                    }
+                }
+                reading = false;
             }
-            continue;
+            Event::Text(t) if shown => push(&t),
+            Event::Code(c) if shown => push(&format!("`{c}`")),
+            Event::SoftBreak | Event::HardBreak if reading => lines.push(String::new()),
+            Event::Start(Tag::Emphasis | Tag::Strong | Tag::Strikethrough)
+            | Event::End(TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough)
+                if shown =>
+            {
+                push("*");
+            }
+            Event::Start(Tag::Link { .. } | Tag::Image { .. }) if shown => push("["),
+            Event::End(TagEnd::Link | TagEnd::Image) if shown => push("]"),
+            Event::Html(h) => html.feed(&h),
+            Event::InlineHtml(h) => {
+                if shown {
+                    push("<");
+                }
+                html.feed(&h);
+            }
+            _ => {}
         }
-        let saved = (out.status.clone(), out.superseded_by.clone());
-        if let Some((status, sup)) = status_line(t) {
-            out.status = Some(status);
-            out.superseded_by = sup;
-        }
-        before_prev = Some(saved);
     }
     out
 }
@@ -554,43 +591,6 @@ fn strip_comments(line: &str, in_comment: &mut bool) -> String {
             }
         }
     }
-}
-
-/// An opening code fence: three or more backticks (whose info string holds no backtick) or tildes.
-fn fence_open(text: &str) -> Option<(char, usize)> {
-    let ch = text.chars().next().filter(|c| matches!(c, '`' | '~'))?;
-    let n = text.chars().take_while(|c| *c == ch).count();
-    (n >= 3 && !(ch == '`' && text[n..].contains('`'))).then_some((ch, n))
-}
-
-/// How many raw-HTML block tags `text` opens and closes (`<details>`, `<pre>`, `<div>` and so on, any case).
-fn html_tags(text: &str) -> (usize, usize) {
-    let lower = text.to_ascii_lowercase();
-    let count = |prefix: &str, tag: &str| {
-        let pat = format!("{prefix}{tag}");
-        lower
-            .match_indices(&pat)
-            .filter(|(i, _)| {
-                lower[i + pat.len()..]
-                    .chars()
-                    .next()
-                    .is_none_or(|c| !c.is_ascii_alphanumeric())
-            })
-            .count()
-    };
-    BLOCK_TAGS
-        .iter()
-        .fold((0, 0), |(o, c), t| (o + count("<", t), c + count("</", t)))
-}
-
-/// An ATX heading (`#` to `######`, then a space or the end of the line): its level and text without closing hashes.
-fn atx_heading(text: &str) -> Option<(usize, &str)> {
-    let level = text.chars().take_while(|c| *c == '#').count();
-    let rest = &text[level..];
-    if !(1..=6).contains(&level) || !(rest.is_empty() || rest.starts_with(' ')) {
-        return None;
-    }
-    Some((level, rest.trim().trim_end_matches('#').trim_end()))
 }
 
 /// The number a title opens with: `ADR-0004: x`, `ADR 4 - x` or `4. x`. A bare number counts only before `.` or `:`.
@@ -1179,9 +1179,10 @@ mod tests {
     fn a_hidden_later_status_line_never_leaves_an_earlier_accepted() {
         let mut bad = Vec::new();
         for (d, want) in [
+            // A setext underline makes the whole paragraph a heading, so the section has no status line at all.
             (
                 "## Status\n\nAccepted\nSuperseded 2026-12-01 by ADR-0009\n---\n",
-                "superseded",
+                "unknown",
             ),
             (
                 "## Status\n\nAccepted\n\nSuperseded 2026-12-01 by ADR-0009\n---\n",
@@ -1211,7 +1212,11 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{bad:#?}");
-        let f = parse_record("## Status\n\nAccepted\nSuperseded by ADR-0009\n---\n", "p").unwrap();
+        let f = parse_record(
+            "## Status\n\nAccepted\n\nSuperseded by ADR-0009\n---\n",
+            "p",
+        )
+        .unwrap();
         assert_eq!(f.superseded_by.as_deref(), Some("ADR-0009"));
         // Both readings agree on a plain accepted record.
         assert_eq!(
@@ -1451,6 +1456,37 @@ mod tests {
         );
     }
 
+    /// Codex r119 round 2: HTML state carries on past a raw block's closing tag (a comment or `<details>` opened on that
+    /// line hides what follows), and a raw block inside a list item or quote hides its lines too. Catches a line scanner
+    /// that drops the rest of the closing line and sees no raw block behind a container marker.
+    #[test]
+    fn html_after_a_raw_block_and_raw_blocks_in_containers_hide_status_lines() {
+        let mut bad = Vec::new();
+        for s in [
+            "<pre>example</pre> <!-- previous status\nAccepted\n-->",
+            "<pre>example</pre><details>\nAccepted\n</details>",
+            "<pre>example</pre><details>\n\nAccepted\n",
+            "- <textarea>\n  Accepted\n  </textarea>",
+            "> <textarea>\n> Accepted\n> </textarea>",
+            "1. <pre>\n   Accepted\n   </pre>",
+            "<pre>\n<textarea>\n</textarea>\nAccepted\n</pre>",
+            "- Superseded by ADR-0009",
+            "Proposed <!-- old\nAccepted\n-->",
+        ] {
+            let d = format!("## Status\n\nProposed\n\n{s}\n");
+            let got = nygard(&d);
+            if got.as_deref() != Some("proposed") {
+                bad.push(format!("{s:?}: {got:?}"));
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+        // `<!--` inside `<script>` is script text, not a comment: the line after the script is read.
+        assert_eq!(
+            nygard("## Status\n\nProposed\n\n<script>\n<!--\n</script>\n\nAccepted\n").as_deref(),
+            Some("accepted")
+        );
+    }
+
     /// N3: neither front matter nor a Status section is its own reading, not "unparsable front matter".
     #[test]
     fn a_file_with_neither_front_matter_nor_a_status_section_says_so() {
@@ -1462,7 +1498,7 @@ mod tests {
         }
     }
 
-    /// N1 and N2: a setext underline ends the section (and the underlined line is the heading, not a status line); a
+    /// N1 and N2: a setext underline ends the section (and the paragraph it underlines is the heading, not status lines); a
     /// backtick fence's info string cannot hold a backtick, so such a line is text; a thematic break is not setext.
     #[test]
     fn setext_headings_and_odd_fences() {
