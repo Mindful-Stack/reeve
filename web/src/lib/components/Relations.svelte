@@ -132,6 +132,8 @@
 		if (free) document.getElementById(`${id}-link-add`)?.focus();
 	}
 
+	/** How many times a reverse add reads this item's links before leaving the list to the host's refetch. */
+	const REREADS = 3;
 	/** `POST /items/{key}/links` in the forward form (`addition`): for a choice read from this item's side, on this item,
 	 *  and the answer is its links; for a reverse choice ("is followed by"), on the other item, whose links the answer
 	 *  is, so this item's are read again. When that read fails the link is added all the same: the list stays as it is
@@ -158,22 +160,28 @@
 			if (focusIsFree(linkForm())) linkForm()?.querySelector<HTMLElement>(PICKER_INPUT)?.focus();
 			return;
 		}
+		/** Whether `answer` is a read that started after the host's current list arrived, so is the newer one. */
+		let fresh = false;
 		if (key !== itemKey) {
-			const beforeRead = hostLinks;
-			try {
-				answer = (await unwrap(api.GET('/api/v1/items/{key}/links', { params: { path: { key: itemKey } } }))).links;
-			} catch {
-				answer = null;
+			answer = null;
+			// A host list passed during a read may have been read before the add landed, or after a deletion since: read
+			// again. When every read overlaps one, or one fails, the host list stays and the refetch below settles it.
+			for (let attempt = 0; attempt < REREADS && !fresh; attempt++) {
+				const beforeRead = hostLinks;
+				let read: ItemLink[];
+				try {
+					read = (await unwrap(api.GET('/api/v1/items/{key}/links', { params: { path: { key: itemKey } } }))).links;
+				} catch {
+					break;
+				}
+				if (hostLinks === beforeRead) [answer, fresh] = [read, true];
 			}
-			// A host list passed during this read was read after the add landed: it stays as it is, even without this
-			// add's row (someone may have removed the link since), and the refetch below confirms it.
-			if (hostLinks !== beforeRead) answer = null;
 		}
 		busy = false;
-		if (answer && hostLinks === under) shownLinks = answer;
+		if (answer && (fresh || hostLinks === under)) shownLinks = answer;
 		else if (answer) {
-			// The host passed a newer list meanwhile (by identity, so possibly an equal one): it stays, with the one row
-			// this write added. No other row of the answer comes back: someone may have removed it since.
+			// A forward add's answer, and the host passed a newer list during the POST (by identity, so possibly an equal
+			// one): it stays, with the one row this write added. No other row comes back: someone may have removed it since.
 			const mine = (l: ItemLink) => l.type === sent.type && l.item.key === other.key && (sent.type === 'relates_to' || l.direction === sent.direction);
 			const added = answer.find(mine);
 			if (added && !hostLinks.some(mine)) shownLinks = [...hostLinks, added];

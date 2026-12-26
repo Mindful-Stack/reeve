@@ -3,7 +3,7 @@
 // host; adding and removing both kinds in the forward form; the informational line; errors beside the control.
 import { createRawSnippet, flushSync, mount, unmount, type ComponentProps } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ItemType } from '#lib/api/types.ts';
+import type { ItemLink, ItemType } from '#lib/api/types.ts';
 import { session } from '#lib/session.svelte.ts';
 import { config, itemLink, searchHit, webLink } from '#lib/test/fixtures.ts';
 import { failure, settle, type Call } from '#lib/test/net.ts';
@@ -362,26 +362,28 @@ describe('Relations: item links', () => {
 		expect(form('Add item link')).toBeNull();
 	});
 
-	it('puts a reverse add\'s own row, read from its in side, on a newer host list', async () => {
+	it('lists the read after a reverse add as it is when the host passed a list during the POST: that read is the newer one', async () => {
 		net.hits = [searchHit({ key: 'ABC-11' })];
 		const theirs = itemLink({ type: 'relates_to', direction: 'out', label: 'relates to', item: to('ABC-3', 'epic') });
-		const { props } = render();
+		const gone = itemLink({ type: 'duplicates', direction: 'out', label: 'duplicates', item: to('ABC-7') });
+		const { props } = render({ links: [gone] });
 		const f = await openForm('Relations', '+ Add item link', 'Add item link');
 		const select = f.querySelector('select')!;
 		select.value = 'duplicates-in';
 		select.dispatchEvent(new Event('change', { bubbles: true }));
 		flushSync();
 		await pick('ABC-11', 'ABC-11');
-		// The host passes a newer list while the POST is out; the read after it then brings this add's own row.
+		// The host passes a list while the POST is out; the read after the POST starts after it, so it is the newer one.
 		const g = gate();
 		net.answer = async () => {
 			await g.opened;
 			return [itemLink({ type: 'duplicates', direction: 'out', label: 'duplicates', item: to('ABC-10') })];
 		};
-		net.read = () => ({ links: [itemLink({ type: 'duplicates', direction: 'in', label: 'is duplicated by', item: to('ABC-11') })], web_links: [] });
+		const mine = itemLink({ type: 'duplicates', direction: 'in', label: 'is duplicated by', item: to('ABC-11') });
+		net.read = () => ({ links: [theirs, mine], web_links: [] });
 		submit(f);
 		await vi.waitFor(() => expect(writes()).toHaveLength(1));
-		props.links = [theirs];
+		props.links = [gone, theirs];
 		flushSync();
 		g.release();
 		await vi.waitFor(() => {
@@ -391,34 +393,98 @@ describe('Relations: item links', () => {
 				['is duplicated by', ['/board?story=ABC-11']]
 			]);
 		});
+		expect(net.calls.filter((c) => c.method === 'GET' && c.path.endsWith('/links'))).toHaveLength(1);
 	});
 
-	it('keeps a host list passed during the read after a reverse add: a link deleted meanwhile is not put back', async () => {
+	/** Opens the form on story ABC-10, picks ABC-11 as "is duplicated by" and submits. The POST answers at once; each
+	 *  read of ABC-10's links waits for `reads[n].release()` and then answers `answers[n]` (a thrown Error fails it).
+	 *  Returns once the first read is out. */
+	async function reverseAddWithReads(answers: (ItemLink[] | Error)[]) {
 		net.hits = [searchHit({ key: 'ABC-11' })];
-		const theirs = itemLink({ type: 'relates_to', direction: 'out', label: 'relates to', item: to('ABC-3', 'epic') });
-		const { props, changed } = render();
+		const rendered = render();
 		const f = await openForm('Relations', '+ Add item link', 'Add item link');
 		const select = f.querySelector('select')!;
 		select.value = 'duplicates-in';
 		select.dispatchEvent(new Event('change', { bubbles: true }));
 		flushSync();
 		await pick('ABC-11', 'ABC-11');
-		const g = gate();
+		const reads = answers.map(() => gate());
+		let n = 0;
 		net.answer = () => [itemLink({ type: 'duplicates', direction: 'out', label: 'duplicates', item: to('ABC-10') })];
-		// The read sees the new link; someone deletes it, and the host's reload, which sees the deletion, arrives
-		// before this read's answer does.
 		net.read = async () => {
-			await g.opened;
-			return { links: [itemLink({ type: 'duplicates', direction: 'in', label: 'is duplicated by', item: to('ABC-11') })], web_links: [] };
+			const at = n++;
+			if (at >= answers.length) throw new Error(`unexpected read ${at + 1}`);
+			await reads[at].opened;
+			const a = answers[at];
+			if (a instanceof Error) throw a;
+			return { links: a, web_links: [] };
 		};
 		submit(f);
-		await vi.waitFor(() => expect(net.calls.some((c) => c.method === 'GET' && c.path === '/api/v1/items/ABC-10/links')).toBe(true));
-		props.links = [theirs];
+		const linkReads = () => net.calls.filter((c) => c.method === 'GET' && c.path === '/api/v1/items/ABC-10/links').length;
+		await vi.waitFor(() => expect(linkReads()).toBe(1));
+		return { ...rendered, reads, linkReads };
+	}
+	const theirs = () => itemLink({ type: 'relates_to', direction: 'out', label: 'relates to', item: to('ABC-3', 'epic') });
+	const mine = () => itemLink({ type: 'duplicates', direction: 'in', label: 'is duplicated by', item: to('ABC-11') });
+
+	it('reads again when the host passes a list during the read after a reverse add: a host read from before the add does not hide it', async () => {
+		// The host's reload started before the POST landed, so it lacks the new link, and arrives while the read is out.
+		const { props, changed, reads, linkReads } = await reverseAddWithReads([[mine()], [theirs(), mine()]]);
+		props.links = [theirs()];
 		flushSync();
-		g.release();
+		reads[0].release();
+		await vi.waitFor(() => expect(linkReads()).toBe(2));
+		reads[1].release();
+		await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+		flushSync();
+		expect(groups()).toEqual([
+			['relates to', ['/epics/ABC-3']],
+			['is duplicated by', ['/board?story=ABC-11']]
+		]);
+	});
+
+	it('reads again when the host passes a list during the read after a reverse add: a link deleted meanwhile is not put back', async () => {
+		// The read sees the new link; someone deletes it, and the host's reload, which sees the deletion, arrives before
+		// this read's answer does. The second read sees the deletion too.
+		const { props, changed, reads, linkReads } = await reverseAddWithReads([[mine()], [theirs()]]);
+		props.links = [theirs()];
+		flushSync();
+		reads[0].release();
+		await vi.waitFor(() => expect(linkReads()).toBe(2));
+		reads[1].release();
 		await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
 		await settle();
 		flushSync();
+		expect(groups()).toEqual([['relates to', ['/epics/ABC-3']]]);
+	});
+
+	it('keeps the host list when the read again fails, or when the host passes a list during every read, and stops reading', async () => {
+		const failed = await reverseAddWithReads([[mine()], new Error('the read failed')]);
+		failed.props.links = [theirs()];
+		flushSync();
+		failed.reads[0].release();
+		await vi.waitFor(() => expect(failed.linkReads()).toBe(2));
+		failed.reads[1].release();
+		await vi.waitFor(() => expect(failed.changed).toHaveBeenCalledTimes(1));
+		flushSync();
+		expect(groups()).toEqual([['relates to', ['/epics/ABC-3']]]);
+		unmount(app!);
+		app = null;
+		document.body.innerHTML = '';
+		net.calls.length = 0;
+
+		// Three reads, each overlapped by a host list: the last host list stays and no fourth read is sent.
+		const busy = await reverseAddWithReads([[mine()], [mine()], [mine()]]);
+		for (let at = 0; at < 3; at++) {
+			busy.props.links = at % 2 ? [] : [theirs()];
+			flushSync();
+			busy.reads[at].release();
+			if (at < 2) await vi.waitFor(() => expect(busy.linkReads()).toBe(at + 2));
+		}
+		await vi.waitFor(() => expect(busy.changed).toHaveBeenCalledTimes(1));
+		await settle();
+		flushSync();
+		expect(busy.linkReads()).toBe(3);
 		expect(groups()).toEqual([['relates to', ['/epics/ABC-3']]]);
 	});
 
