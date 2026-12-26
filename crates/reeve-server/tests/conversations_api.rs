@@ -316,3 +316,144 @@ async fn an_mcp_reply_never_answers() {
         1
     );
 }
+
+/// Catches (GRA-1054): edit and removal routes that let anyone but the author change a comment, an admin included,
+/// that answer something other than the item's comments, or that lose the redaction of sessions on the way back.
+#[tokio::test]
+async fn only_the_author_edits_or_removes_through_the_api() {
+    let h = harness().await;
+    let s = new_story(&h, "s-edit").await;
+    let (st, posted) = call(
+        &h.app,
+        Some(&h.victim_token),
+        "POST",
+        &format!("/api/v1/items/{s}/comments"),
+        Some(json!({"body": "teh plan", "local_agent_session": "sess-9"})),
+    )
+    .await;
+    assert_eq!(st, 200, "{posted}");
+    let id = posted["value"][0]["id"].as_i64().unwrap();
+    let path = format!("/api/v1/comments/{id}");
+    // The admin is not the author: refused like anyone else, and nothing changes.
+    let (st, body) = call(
+        &h.app,
+        Some(&h.admin_token),
+        "PATCH",
+        &path,
+        Some(json!({"body": "admin's"})),
+    )
+    .await;
+    assert_eq!(
+        (st, body["code"].as_str()),
+        (403, Some("forbidden")),
+        "{body}"
+    );
+    let (st, body) = call(&h.app, Some(&h.admin_token), "DELETE", &path, None).await;
+    assert_eq!(
+        (st, body["code"].as_str()),
+        (403, Some("forbidden")),
+        "{body}"
+    );
+    let cs = api(&h, &h.admin_token, &format!("/api/v1/items/{s}/comments")).await;
+    assert_eq!(cs[0]["body"], "teh plan");
+    // The author edits: the answer is the item's comments, marked edited, the session still theirs alone.
+    let (st, edited) = call(
+        &h.app,
+        Some(&h.victim_token),
+        "PATCH",
+        &path,
+        Some(json!({"body": "the plan"})),
+    )
+    .await;
+    assert_eq!(st, 200, "{edited}");
+    let c = &edited["value"][0];
+    assert_eq!(
+        (c["id"].as_i64(), c["body"].as_str()),
+        (Some(id), Some("the plan"))
+    );
+    assert!(
+        c["edited_at"].is_string() && c["removed_at"].is_null(),
+        "{c}"
+    );
+    assert_eq!(c["local_agent_session"], "sess-9");
+    // A blank edit is a validation error.
+    let (st, body) = call(
+        &h.app,
+        Some(&h.victim_token),
+        "PATCH",
+        &path,
+        Some(json!({"body": " "})),
+    )
+    .await;
+    assert_eq!(
+        (st, body["code"].as_str()),
+        (400, Some("validation")),
+        "{body}"
+    );
+    // The author removes it: a marker without text; a retry answers the same.
+    for _ in 0..2 {
+        let (st, removed) = call(&h.app, Some(&h.victim_token), "DELETE", &path, None).await;
+        assert_eq!(st, 200, "{removed}");
+        let c = &removed["value"][0];
+        assert_eq!(
+            (c["body"].as_str(), c["author"].as_str()),
+            (Some(""), Some("bob@example.com"))
+        );
+        assert!(c["removed_at"].is_string(), "{c}");
+    }
+    let (st, body) = call(
+        &h.app,
+        Some(&h.victim_token),
+        "PATCH",
+        &path,
+        Some(json!({"body": "back"})),
+    )
+    .await;
+    assert_eq!(
+        (st, body["code"].as_str()),
+        (400, Some("validation")),
+        "{body}"
+    );
+    assert!(
+        body["message"].as_str().unwrap().contains("removed"),
+        "{body}"
+    );
+    // An admin reading the item still does not see the session.
+    let cs = api(&h, &h.admin_token, &format!("/api/v1/items/{s}/comments")).await;
+    assert!(cs[0]["local_agent_session"].is_null(), "{cs}");
+    // The activity log holds the edit with its earlier text, and the removal without any.
+    let acts = api(
+        &h,
+        &h.admin_token,
+        &format!("/api/v1/activity?entity_type=story&entity_key={s}"),
+    )
+    .await;
+    let all = acts.to_string();
+    let edit = acts
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["action"] == "comment_edited")
+        .expect(&all);
+    assert_eq!(edit["payload"]["previous_body"], "teh plan");
+    let removal = acts
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["action"] == "comment_removed")
+        .expect(&all);
+    assert!(
+        removal["payload"].get("previous_body").is_none(),
+        "{removal}"
+    );
+    // A comment that does not exist is not found.
+    let (st, _) = call(
+        &h.app,
+        Some(&h.victim_token),
+        "DELETE",
+        "/api/v1/comments/999999",
+        None,
+    )
+    .await;
+    assert_eq!(st, 404);
+}

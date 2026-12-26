@@ -333,7 +333,7 @@ const STORY_COLS: &str = "key, title, kind, epic_key, description, criteria, own
 /// mentions, and its ask or answer. Callers add `WHERE` and `ORDER BY`.
 const COMMENT_SELECT: &str = "SELECT comments.id, comments.story_key, comments.decision_id, comments.initiative_key, \
     comments.epic_key, comments.author, comments.body, comments.at, comments.external_ref, comments.thread_id, \
-    comments.split_from, comments.local_agent_session, \
+    comments.split_from, comments.local_agent_session, comments.edited_at, comments.removed_at, \
     ARRAY(SELECT email FROM comment_mentions m WHERE m.comment_id = comments.id ORDER BY email) AS mentions, \
     ARRAY(SELECT email FROM ask_recipients r WHERE r.comment_id = comments.id ORDER BY email) AS asked, \
     a.comment_id IS NOT NULL AS is_ask, a.answered_by, a.withdrawn_at, \
@@ -503,5 +503,7 @@ fn comment_from(r: &sqlx::postgres::PgRow) -> reeve_protocol::CommentDto {
             },
         }),
         answers: r.get("answers"),
+        edited_at: r.get("edited_at"),
+        removed_at: r.get("removed_at"),
     }
 }

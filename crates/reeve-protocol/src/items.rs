@@ -361,6 +361,19 @@ pub struct CommentDto {
     /// The ask this comment answered.
     #[serde(default)]
     pub answers: Option<i64>,
+    /// When its author last edited it (GRA-1054); `at` stays the time it was written.
+    #[serde(default)]
+    pub edited_at: Option<DateTime<Utc>>,
+    /// When its author removed it (GRA-1054): `body` is then empty, and the comment stays in its thread as a marker.
+    /// Only the author removes a comment, so `author` is who removed it.
+    #[serde(default)]
+    pub removed_at: Option<DateTime<Utc>>,
+}
+
+/// `PATCH /api/v1/comments/{id}`: the comment's new text. Only its author may edit it (GRA-1054).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct EditComment {
+    pub body: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

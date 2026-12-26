@@ -1,5 +1,8 @@
 use super::*;
-use crate::{Answerer, CommentTarget, Conversation, NewComment, check_answer, check_body};
+use crate::{
+    Answerer, ChangeRefused, CommentChange, CommentTarget, Conversation, NewComment, check_answer,
+    check_body, check_change,
+};
 use reeve_protocol::Via;
 use reeve_protocol::{CommentDto, Key};
 
@@ -276,6 +279,87 @@ impl Handlers {
             .await?;
         tx.commit().await?;
         Ok(())
+    }
+
+    /// GRA-1054: the author edits a comment's text. Checked like a new comment's; an ask only while it is open, and
+    /// only its text (its people stay as asked). Mentions stay as created and nobody is told. The activity entry
+    /// keeps the earlier text (`previous_body`). The same text again writes nothing. Answers what the comment is on.
+    pub async fn edit_comment(
+        &self,
+        c: &Ctx,
+        id: i64,
+        body: &str,
+    ) -> Result<CommentTarget, HandlerError> {
+        self.change_comment(c, id, CommentChange::Edit(body)).await
+    }
+
+    /// GRA-1054: the author removes a comment. Its row stays in the thread as a marker (who: its author; when:
+    /// `removed_at`) with its text emptied, so the thread and its replies stay whole. Removing an open ask withdraws
+    /// it first (an `ask_withdrawn` entry). The removal's entry holds no text. A second removal writes nothing.
+    /// Answers what the comment is on.
+    pub async fn remove_comment(&self, c: &Ctx, id: i64) -> Result<CommentTarget, HandlerError> {
+        self.change_comment(c, id, CommentChange::Remove).await
+    }
+
+    async fn change_comment(
+        &self,
+        c: &Ctx,
+        id: i64,
+        change: CommentChange<'_>,
+    ) -> Result<CommentTarget, HandlerError> {
+        let mut tx = self.pool.begin().await?;
+        let Some((facts, on)) = self.ports.comments.lock_comment(&mut tx, id).await? else {
+            return Err(HandlerError::NotFound);
+        };
+        let changes = check_change(&facts, &reeve_protocol::normalise_email(&c.actor), change)
+            .map_err(|r| match r {
+                ChangeRefused::NotTheAuthor => HandlerError::Forbidden,
+                ChangeRefused::Invalid(m) => HandlerError::Validation(m),
+            })?;
+        if !changes {
+            tx.rollback().await?;
+            return Ok(on);
+        }
+        let (entity, key) = entity_of(&on);
+        let mut payload = serde_json::json!({"comment_id": id, "thread_id": facts.thread_id});
+        let action = match change {
+            CommentChange::Edit(body) => {
+                self.ports
+                    .comments
+                    .edit_comment(&mut tx, id, body.trim(), c.now)
+                    .await?;
+                payload["previous_body"] = facts.body.into();
+                "comment_edited"
+            }
+            CommentChange::Remove => {
+                let withdraws = facts.ask_open == Some(true);
+                if withdraws {
+                    self.ports
+                        .comments
+                        .set_withdrawn(&mut tx, id, &c.actor, c.now)
+                        .await?;
+                }
+                self.ports
+                    .comments
+                    .remove_comment(&mut tx, id, c.now)
+                    .await?;
+                if withdraws {
+                    let withdrawn = serde_json::json!({"comment_id": id});
+                    self.activity
+                        .record(
+                            &mut tx,
+                            self.rec(c, entity, &key, "ask_withdrawn", withdrawn),
+                        )
+                        .await?;
+                }
+                "comment_removed"
+            }
+        };
+        self.activity
+            .record(&mut tx, self.rec(c, entity, &key, action, payload))
+            .await?;
+        tx.commit().await?;
+        Ok(on)
     }
 
     /// Open asks that wait on `email` (kb/ADR-0034 R3: "waiting on" means the open asks), oldest first.

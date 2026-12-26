@@ -816,6 +816,14 @@
           "body": {
             "type": "string"
           },
+          "edited_at": {
+            "description": "When its author last edited it (GRA-1054); `at` stays the time it was written.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "external_ref": {
             "type": [
               "string",
@@ -877,6 +885,14 @@
               {
                 "$ref": "#/components/schemas/Key"
               }
+            ]
+          },
+          "removed_at": {
+            "description": "When its author removed it (GRA-1054): `body` is then empty, and the comment stays in its thread as a marker.\nOnly the author removes a comment, so `author` is who removed it.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
             ]
           },
           "split_from": {
@@ -1700,6 +1716,18 @@
         },
         "required": [
           "version"
+        ],
+        "type": "object"
+      },
+      "EditComment": {
+        "description": "`PATCH /api/v1/comments/{id}`: the comment's new text. Only its author may edit it (GRA-1054).",
+        "properties": {
+          "body": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "body"
         ],
         "type": "object"
       },
@@ -8890,6 +8918,14 @@
                     "body": {
                       "type": "string"
                     },
+                    "edited_at": {
+                      "description": "When its author last edited it (GRA-1054); `at` stays the time it was written.",
+                      "format": "date-time",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
                     "external_ref": {
                       "type": [
                         "string",
@@ -8951,6 +8987,14 @@
                         {
                           "$ref": "#/components/schemas/Key"
                         }
+                      ]
+                    },
+                    "removed_at": {
+                      "description": "When its author removed it (GRA-1054): `body` is then empty, and the comment stays in its thread as a marker.\nOnly the author removes a comment, so `author` is who removed it.",
+                      "format": "date-time",
+                      "type": [
+                        "string",
+                        "null"
                       ]
                     },
                     "split_from": {
@@ -13547,6 +13591,202 @@
           }
         ],
         "summary": "Makes the template its level's default, taking the mark from the level's previous default. A create that asks\nfor the level's default (`default_template`) starts from it; a create that asks for nothing starts empty."
+      }
+    },
+    "/api/v1/comments/{id}": {
+      "delete": {
+        "operationId": "comment_remove",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Vec_CommentDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Empty"
+                }
+              }
+            },
+            "description": "validation error"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Empty"
+                }
+              }
+            },
+            "description": "unauthenticated"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Empty"
+                }
+              }
+            },
+            "description": "not the comment's author"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Empty"
+                }
+              }
+            },
+            "description": "not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Empty"
+                }
+              }
+            },
+            "description": "version conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Empty"
+                }
+              }
+            },
+            "description": "refused with reasons"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "GRA-1054: the author removes a comment; anyone else, admins included, is refused (403). It stays in its thread as\na marker without its text. Removing an open ask withdraws it. Answers the comments on what it was on; a repeat\nwrites nothing."
+      },
+      "patch": {
+        "operationId": "comment_edit",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EditComment"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Vec_CommentDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Empty"
+                }
+              }
+            },
+            "description": "validation error"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Empty"
+                }
+              }
+            },
+            "description": "unauthenticated"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Empty"
+                }
+              }
+            },
+            "description": "not the comment's author"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Empty"
+                }
+              }
+            },
+            "description": "not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Empty"
+                }
+              }
+            },
+            "description": "version conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Empty"
+                }
+              }
+            },
+            "description": "refused with reasons"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "GRA-1054: the author edits a comment's text; anyone else, admins included, is refused (403). Answers the comments\non what it is on, as an add does. The same text again writes nothing."
       }
     },
     "/api/v1/config": {

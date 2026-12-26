@@ -84,6 +84,36 @@ async fn decision_add(
     ))
 }
 
+/// GRA-1054: the author edits a comment's text; anyone else, admins included, is refused (403). Answers the comments
+/// on what it is on, as an add does. The same text again writes nothing.
+#[utoipa::path(patch, path = "/comments/{id}", params(("id" = i64, Path)), request_body = EditComment, responses((status = 200, body = Response<Vec<CommentDto>>), (status = 403, body = Response<Empty>, description = "not the comment's author")))]
+async fn comment_edit(
+    State(s): State<AppState>,
+    c: Caller,
+    ApiPath(id): ApiPath<i64>,
+    ApiJson(b): ApiJson<EditComment>,
+) -> Result<Json<Response<Vec<CommentDto>>>, AppError> {
+    let on = s.handlers.edit_comment(&c.ctx(), id, &b.body).await?;
+    Ok(ok(
+        crate::actions::list_comments(&s, &c.acting(), &on).await?
+    ))
+}
+
+/// GRA-1054: the author removes a comment; anyone else, admins included, is refused (403). It stays in its thread as
+/// a marker without its text. Removing an open ask withdraws it. Answers the comments on what it was on; a repeat
+/// writes nothing.
+#[utoipa::path(delete, path = "/comments/{id}", params(("id" = i64, Path)), responses((status = 200, body = Response<Vec<CommentDto>>), (status = 403, body = Response<Empty>, description = "not the comment's author")))]
+async fn comment_remove(
+    State(s): State<AppState>,
+    c: Caller,
+    ApiPath(id): ApiPath<i64>,
+) -> Result<Json<Response<Vec<CommentDto>>>, AppError> {
+    let on = s.handlers.remove_comment(&c.ctx(), id).await?;
+    Ok(ok(
+        crate::actions::list_comments(&s, &c.acting(), &on).await?
+    ))
+}
+
 // `Response<Empty>`, never `Response<()>`: utoipa 5 builds no schema for `()`.
 #[utoipa::path(post, path = "/asks/{id}/withdraw", params(("id" = i64, Path)), responses((status = 200, body = Response<Empty>), (status = 403, body = Response<Empty>, description = "not the asker or an admin")))]
 async fn ask_withdraw(
@@ -120,6 +150,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(story_list, story_add))
         .routes(routes!(decision_list, decision_add))
         .routes(routes!(item_list, item_add))
+        .routes(routes!(comment_edit, comment_remove))
         .routes(routes!(ask_withdraw))
         .routes(routes!(waiting))
 }

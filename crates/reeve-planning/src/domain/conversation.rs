@@ -127,6 +127,65 @@ pub fn check_answer(ask: &AskFacts, by: &Answerer) -> Result<(), String> {
     Ok(())
 }
 
+/// A comment as it stands, read under its row lock, for an edit or a removal (GRA-1054). `author` must already be
+/// `reeve_protocol::normalise_email`d; `ask_open` is `None` when the comment is no ask.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommentFacts {
+    pub author: String,
+    pub body: String,
+    pub thread_id: i64,
+    pub removed: bool,
+    pub ask_open: Option<bool>,
+}
+
+/// What the author asks to do to a comment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommentChange<'a> {
+    /// New text, as sent (it is checked and trimmed like a new comment's).
+    Edit(&'a str),
+    Remove,
+}
+
+/// Why a change to a comment is refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChangeRefused {
+    /// Only the comment's author may change it; admins included (GRA-1054).
+    NotTheAuthor,
+    /// The reason, for the caller.
+    Invalid(String),
+}
+
+/// GRA-1054: only the author edits or removes a comment, admins included. A removed comment cannot be edited; an ask
+/// can be edited only while it is open, and only its text. Answers whether the change changes anything: the same
+/// text again, or removing a removed comment, is a repeat that writes nothing. `by` must already be normalised.
+pub fn check_change(
+    facts: &CommentFacts,
+    by: &str,
+    change: CommentChange<'_>,
+) -> Result<bool, ChangeRefused> {
+    if facts.author != by {
+        return Err(ChangeRefused::NotTheAuthor);
+    }
+    match change {
+        CommentChange::Remove => Ok(!facts.removed),
+        CommentChange::Edit(body) => {
+            if facts.removed {
+                return Err(ChangeRefused::Invalid(
+                    "this comment was removed: it can't be edited".into(),
+                ));
+            }
+            check_body(body).map_err(ChangeRefused::Invalid)?;
+            if facts.ask_open == Some(false) {
+                return Err(ChangeRefused::Invalid(
+                    "an ask can be edited only while it is open: this one is answered or withdrawn"
+                        .into(),
+                ));
+            }
+            Ok(body.trim() != facts.body)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,5 +409,86 @@ mod tests {
             .check()
             .is_ok()
         );
+    }
+
+    fn comment_facts() -> CommentFacts {
+        CommentFacts {
+            author: "dan@example.com".into(),
+            body: "hello".into(),
+            thread_id: 1,
+            removed: false,
+            ask_open: None,
+        }
+    }
+
+    /// Catches: a change by anyone but the author accepted, whatever it is (admins have no flag here at all).
+    #[test]
+    fn only_the_author_changes_a_comment() {
+        for change in [CommentChange::Edit("hi"), CommentChange::Remove] {
+            assert_eq!(
+                check_change(&comment_facts(), "eva@example.com", change),
+                Err(ChangeRefused::NotTheAuthor)
+            );
+        }
+        let removed = CommentFacts {
+            removed: true,
+            ..comment_facts()
+        };
+        assert_eq!(
+            check_change(&removed, "eva@example.com", CommentChange::Remove),
+            Err(ChangeRefused::NotTheAuthor),
+            "a removed comment is still not someone else's to remove"
+        );
+    }
+
+    /// Catches: a repeat (same text, second removal) treated as a change, so a retry would log twice.
+    #[test]
+    fn a_repeat_changes_nothing() {
+        let me = "dan@example.com";
+        assert_eq!(
+            check_change(&comment_facts(), me, CommentChange::Edit(" hello ")),
+            Ok(false)
+        );
+        assert_eq!(
+            check_change(&comment_facts(), me, CommentChange::Edit("bye")),
+            Ok(true)
+        );
+        assert_eq!(
+            check_change(&comment_facts(), me, CommentChange::Remove),
+            Ok(true)
+        );
+        let removed = CommentFacts {
+            removed: true,
+            ..comment_facts()
+        };
+        assert_eq!(check_change(&removed, me, CommentChange::Remove), Ok(false));
+        assert!(matches!(
+            check_change(&removed, me, CommentChange::Edit("again")),
+            Err(ChangeRefused::Invalid(m)) if m.contains("removed")
+        ));
+    }
+
+    /// Catches: an answered or withdrawn ask edited, or an edit that skips the body checks.
+    #[test]
+    fn an_ask_is_edited_only_while_open_and_text_is_checked() {
+        let me = "dan@example.com";
+        let open = CommentFacts {
+            ask_open: Some(true),
+            ..comment_facts()
+        };
+        let closed = CommentFacts {
+            ask_open: Some(false),
+            ..comment_facts()
+        };
+        assert_eq!(check_change(&open, me, CommentChange::Edit("q?")), Ok(true));
+        assert!(matches!(
+            check_change(&closed, me, CommentChange::Edit("q?")),
+            Err(ChangeRefused::Invalid(m)) if m.contains("only while it is open")
+        ));
+        assert_eq!(check_change(&closed, me, CommentChange::Remove), Ok(true));
+        assert!(matches!(
+            check_change(&comment_facts(), me, CommentChange::Edit("  ")),
+            Err(ChangeRefused::Invalid(_))
+        ));
     }
 }
