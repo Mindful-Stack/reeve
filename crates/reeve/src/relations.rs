@@ -97,7 +97,8 @@ pub fn listing(v: &LinkListingDto) -> String {
     }
 }
 
-/// The `web links:` block: one line per web link, title then URL, oldest first as the server sent them, each with
+/// The `web links:` block: one list item per web link (`- `, a container, so a title cannot start a heading, a fence or
+/// an HTML block of the context document, GRA-994), title then URL, oldest first as the server sent them, each with
 /// its control characters escaped (`terminal::line`). None when there are none. Every text form of a web link is
 /// this block: `link ls`, `show`, `story context` and the answers of `link add --url` and `link rm --url`.
 pub fn web_links(links: &[WebLinkDto]) -> Option<String> {
@@ -106,9 +107,57 @@ pub fn web_links(links: &[WebLinkDto]) -> Option<String> {
     }
     let mut out = String::from("web links:");
     for l in links {
-        let _ = write!(out, "\n  {}  {}", line(&l.title), line(&l.url));
+        let title = literal(&line(&l.title));
+        let _ = write!(out, "\n  - {title}  {}", line(&l.url));
     }
     Some(out)
+}
+
+/// A one-line value as literal inline text at the start of a list item: a leading marker that would open a block
+/// inside the item gets a backslash, which CommonMark reads as that character. Only a marker's shape counts (GRA-994):
+/// a list or task marker followed by a space or the title's end (the URL follows after two spaces), an ordered-list
+/// number's `.` or `)` likewise, a heading's `#`s likewise, a quote's `>`, three backticks or tildes, an HTML tag's
+/// `<`, a thematic break, and a `[` that starts `[ ]`-style task text or a link reference definition. So `- [ ] forged`
+/// and `1. [ ] forged` draw no nested task item, while `1.2.3 release` and `#123` print as typed.
+fn literal(title: &str) -> String {
+    let body = title.trim_start_matches(' ');
+    let (indent, body) = title.split_at(title.len() - body.len());
+    let ends = |rest: &str| rest.is_empty() || rest.starts_with(' ');
+    let digits = body.len() - body.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let hashes = body.len() - body.trim_start_matches('#').len();
+    let run = |c: char| body.len() - body.trim_start_matches(c).len();
+    let thematic = ['-', '*', '_'].into_iter().any(|m| {
+        body.chars().all(|c| c == m || c == ' ') && body.chars().filter(|&c| c == m).count() >= 3
+    });
+    let task = {
+        let mut cs = body.chars();
+        cs.next() == Some('[')
+            && matches!(cs.next(), Some(' ' | 'x' | 'X'))
+            && cs.next() == Some(']')
+            && ends(cs.as_str())
+    };
+    let at = if (1..=9).contains(&digits)
+        && body[digits..].starts_with(['.', ')'])
+        && ends(&body[digits + 1..])
+    {
+        digits
+    } else if thematic
+        || (body.starts_with(['-', '+', '*']) && ends(&body[1..]))
+        || ((1..=6).contains(&hashes) && ends(&body[hashes..]))
+        || body.starts_with('>')
+        || run('`') >= 3
+        || run('~') >= 3
+        || (body.starts_with('<')
+            && body[1..]
+                .starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?')))
+        || task
+        || (body.starts_with('[') && body.contains("]:"))
+    {
+        0
+    } else {
+        return title.to_string();
+    };
+    format!("{indent}{}\\{}", &body[..at], &body[at..])
 }
 
 /// Whether a URL as a person typed it names a stored web link. The stored form is the server's URL parser's
@@ -140,7 +189,7 @@ mod tests {
             ])
             .as_deref(),
             Some(
-                "web links:\n  Scenario page  https://example.com/wiki/scenario\n  Board  http://example.com/board"
+                "web links:\n  - Scenario page  https://example.com/wiki/scenario\n  - Board  http://example.com/board"
             )
         );
     }
@@ -157,7 +206,7 @@ mod tests {
             )])
             .as_deref(),
             Some(
-                "web links:\n  Report\\u{1b}[2J\\u{1b}[Hfake\\noutput\\ttab\\u{0}\\u{9b}K\\u{7f}  http://example.com/a\\u{1b}]0;x\\u{7}\\r"
+                "web links:\n  - Report\\u{1b}[2J\\u{1b}[Hfake\\noutput\\ttab\\u{0}\\u{9b}K\\u{7f}  http://example.com/a\\u{1b}]0;x\\u{7}\\r"
             )
         );
     }
@@ -168,8 +217,42 @@ mod tests {
     fn a_line_separator_or_a_bidirectional_control_is_printed_escaped() {
         assert_eq!(
             web_links(&[web(1, "Report\u{202e}gnp.exe", "https://example.com/a")]).as_deref(),
-            Some("web links:\n  Report\\u{202e}gnp.exe  https://example.com/a")
+            Some("web links:\n  - Report\\u{202e}gnp.exe  https://example.com/a")
         );
+    }
+
+    /// A title that only starts with a marker's character, not a marker's shape (a version number, an issue number,
+    /// a negative number, emphasis, a comparison), prints with no backslash: `link ls` and `show` read as typed.
+    #[test]
+    fn an_ordinary_title_prints_without_backslashes() {
+        for title in [
+            "1.2.3 release",
+            "#123",
+            "#hashtag",
+            "-1 degrees",
+            "*bold* move",
+            "+1 from QA",
+            "[draft] Board",
+            "[A] Board",
+            "[1] Release",
+            "<3 thanks",
+            "> 2 weeks",
+            "`code` notes",
+            "=sum",
+            "|pipe",
+            "__init__",
+            "~home",
+        ] {
+            let printed = web_links(&[web(1, title, "https://example.com/a")]).unwrap();
+            let shown = printed.strip_prefix("web links:\n  - ").unwrap();
+            let expected = format!("{title}  https://example.com/a");
+            if title.starts_with('>') {
+                // A quote marker opens a block with no space after it: always escaped.
+                assert_eq!(shown, format!("\\{expected}"));
+            } else {
+                assert_eq!(shown, expected, "{title}");
+            }
+        }
     }
 
     #[test]
@@ -211,7 +294,7 @@ mod tests {
         };
         assert_eq!(
             listing(&both),
-            "relations:\n  follows  ■ ABC-5 Billing\nweb links:\n  Board  http://example.com/board"
+            "relations:\n  follows  ■ ABC-5 Billing\nweb links:\n  - Board  http://example.com/board"
         );
         let only_web = LinkListingDto {
             links: vec![],
@@ -219,7 +302,7 @@ mod tests {
         };
         assert_eq!(
             listing(&only_web),
-            "web links:\n  Board  http://example.com/board"
+            "web links:\n  - Board  http://example.com/board"
         );
         let none = LinkListingDto {
             links: vec![],

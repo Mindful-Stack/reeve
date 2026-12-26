@@ -1892,7 +1892,7 @@ async fn flow() {
     assert_eq!(web["value"][0]["url"], "https://example.com/wiki/scenario");
     let shown = text(&["story", "show", &mine]);
     assert!(
-        shown.ends_with("web links:\n  Scenario page  https://example.com/wiki/scenario\n"),
+        shown.ends_with("web links:\n  - Scenario page  https://example.com/wiki/scenario\n"),
         "{shown}"
     );
     let listed = ok(reeve(&member).args(["link", "ls", &mine]).output().unwrap());

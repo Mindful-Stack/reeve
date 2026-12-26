@@ -19,18 +19,29 @@ use std::io::{self, Write};
 
 /// One-line text (a title, a name, a label, an owner, a URL, a criterion) as text output prints it: every control
 /// character (Unicode category Cc: ESC, NUL, a line break, a tab and the rest), the line and paragraph separators
-/// (U+2028, U+2029) and the bidirectional controls (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069)
-/// written as their Rust escape (`\u{1b}`, `\n`, `\u{202e}`), so stored text cannot drive the reader's terminal, pass
+/// (U+2028, U+2029), the bidirectional controls (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) and the
+/// invisible characters that can hide text (the tag characters U+E0000 to U+E007F, the variation selectors
+/// supplement U+E0100 to U+E01EF, U+00AD, U+200B, U+2060 to U+2064, U+206A to U+206F, U+FEFF, U+180E, U+FFF9 to
+/// U+FFFB; the variation selectors U+FE00 to U+FE0F stay, emoji need them, and so do the three subdivision flags,
+/// England, Scotland and Wales) written as their Rust escape (`\u{1b}`, `\n`, `\u{202e}`), so stored text cannot drive the reader's terminal, pass
 /// for another line of output or reorder what is printed after it. The zero-width joiner and non-joiner (U+200D,
 /// U+200C) print as they are, so a joined emoji does. A backslash is not escaped: a title that says `\n` reads like
 /// an escaped line break, and `--json` is the exact form.
 pub fn line(s: &str) -> Cow<'_, str> {
-    if !s.chars().any(escaped_in_line) {
+    if !hides(s, escaped_in_line) {
         return Cow::Borrowed(s);
     }
     let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        if escaped_in_line(c) {
+    let mut at = 0;
+    for (i, c) in s.char_indices() {
+        if i < at {
+            continue;
+        }
+        let flag = kept_flag(&s[i..]);
+        if flag > 0 {
+            out.push_str(&s[i..i + flag]);
+            at = i + flag;
+        } else if escaped_in_line(c) {
             out.extend(c.escape_default());
         } else {
             out.push(c);
@@ -39,26 +50,72 @@ pub fn line(s: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// The byte length of a flag sequence at the start of `s` that is printed as it is: the black flag (U+1F3F4), the
+/// tag letters of England (`gbeng`), Scotland (`gbsct`) or Wales (`gbwls`) and the cancel tag (U+E007F). These three
+/// are the subdivision flags in the Unicode emoji set; any other tag sequence is text hidden in tag characters.
+fn kept_flag(s: &str) -> usize {
+    const FLAGS: [&str; 3] = ["gbeng", "gbsct", "gbwls"];
+    let Some(rest) = s.strip_prefix('\u{1f3f4}') else {
+        return 0;
+    };
+    for f in FLAGS {
+        let tags: String = f
+            .chars()
+            .map(|c| char::from_u32(0xE0000 + c as u32).unwrap_or(c))
+            .chain(['\u{e007f}'])
+            .collect();
+        if rest.starts_with(&tags) {
+            return '\u{1f3f4}'.len_utf8() + tags.len();
+        }
+    }
+    0
+}
+
+/// Whether `s` holds a character `escaped` matches that is not part of a kept flag sequence.
+fn hides(s: &str, escaped: fn(char) -> bool) -> bool {
+    let mut at = 0;
+    for (i, c) in s.char_indices() {
+        if i < at {
+            continue;
+        }
+        let flag = kept_flag(&s[i..]);
+        if flag > 0 {
+            at = i + flag;
+        } else if escaped(c) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Long text (a brief, a description, a comment, a template body, an error message) as text output prints it: as
 /// `line`, except that line breaks and tabs are kept (a run of `\r` ending in `\n`, `\r\n` included, becomes one
 /// `\n`, and every other `\r` becomes `\n`) and so are the three
 /// direction marks editors put in mixed right-to-left text (U+200E, U+200F, U+061C). The embeddings, overrides and
 /// isolates, which reorder what follows, are escaped. Applying it twice changes nothing.
 pub fn block(s: &str) -> Cow<'_, str> {
-    if !s.chars().any(|c| c == '\r' || escaped_in_block(c)) {
+    if !hides(s, |c| c == '\r' || escaped_in_block(c)) {
         return Cow::Borrowed(s);
     }
     let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
+    let mut chars = s.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        let flag = kept_flag(&s[i..]);
+        if flag > 0 {
+            out.push_str(&s[i..i + flag]);
+            while chars.peek().is_some_and(|(j, _)| *j < i + flag) {
+                chars.next();
+            }
+            continue;
+        }
         match c {
             '\r' => {
                 let mut run = 1;
-                while chars.peek() == Some(&'\r') {
+                while chars.peek().map(|p| p.1) == Some('\r') {
                     chars.next();
                     run += 1;
                 }
-                if chars.peek() == Some(&'\n') {
+                if chars.peek().map(|p| p.1) == Some('\n') {
                     // `\r\r\n` (a CRLF file saved through a tool that added its own `\r`) is one line break.
                     chars.next();
                     run = 1;
@@ -72,8 +129,16 @@ pub fn block(s: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// What `line` escapes.
-fn escaped_in_line(c: char) -> bool {
+/// Whether `s` stays on one line wherever it is printed raw: it holds no control character, line or paragraph
+/// separator or bidirectional control. This is the rule for text the CLI hands to another program (a git argument,
+/// which git may echo in an error); it is narrower than what `line` escapes for display, so a file name with an
+/// invisible character (a soft hyphen) is still a name git can read, and only its display is escaped.
+pub fn stays_on_line(s: &str) -> bool {
+    !s.chars().any(breaks_line)
+}
+
+/// The characters that break a line or reorder it: what `line` escapes, less the invisible ones.
+fn breaks_line(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
@@ -84,6 +149,24 @@ fn escaped_in_line(c: char) -> bool {
                 | '\u{200f}'
                 | '\u{202a}'..='\u{202e}'
                 | '\u{2066}'..='\u{2069}'
+        )
+}
+
+/// What `line` escapes.
+fn escaped_in_line(c: char) -> bool {
+    breaks_line(c)
+        || matches!(
+            c,
+            // Invisible characters that hide text from a person while a program still reads it (GRA-993).
+            '\u{200b}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{feff}'
+                | '\u{180e}'
+                | '\u{e0000}'..='\u{e007f}'
+                | '\u{e0100}'..='\u{e01ef}'
+                | '\u{00ad}'
+                | '\u{206a}'..='\u{206f}'
+                | '\u{fff9}'..='\u{fffb}'
         )
 }
 
@@ -218,17 +301,126 @@ mod tests {
         }
     }
 
-    /// How many characters `line` escapes: all 65 of Unicode `Cc`, the two separators and the twelve bidirectional
-    /// controls. `crates/reeve/tests/tui_scripted.rs` holds a copy of `escaped_in_line` (this module is private) and
-    /// pins the same count and the same sum of code points on it: a change to the rule fails here, and the copy must
-    /// change with it. The sum is what tells one character swapped for another, which the count alone would not.
+    /// The characters added for GRA-993: the ones only the CLI escapes.
+    fn is_invisible(c: char) -> bool {
+        matches!(c, '\u{200b}' | '\u{feff}' | '\u{180e}' | '\u{00ad}' | '\u{e0000}'..='\u{e007f}' | '\u{e0100}'..='\u{e01ef}'
+            | '\u{2060}'..='\u{2064}' | '\u{206a}'..='\u{206f}' | '\u{fff9}'..='\u{fffb}')
+    }
+
+    /// The three subdivision flags (England, Scotland, Wales) print as they are, in a line and in long text, and
+    /// nothing else made of tag characters does: not a flag with a letter changed, not a flag with more tags after
+    /// it, not the variation selectors supplement; the emoji variation selector U+FE0F stays.
     #[test]
-    fn line_escapes_79_characters_as_the_tui_pins_copy_says() {
+    fn the_three_subdivision_flags_print_as_they_are_and_other_tag_text_does_not() {
+        let tags = |w: &str| -> String {
+            w.chars()
+                .map(|c| char::from_u32(0xE0000 + c as u32).unwrap())
+                .collect()
+        };
+        for w in ["gbeng", "gbsct", "gbwls"] {
+            let flag = format!("\u{1f3f4}{}\u{e007f}", tags(w));
+            let text = format!("Team {flag} wins, {flag}");
+            assert!(matches!(line(&text), Cow::Borrowed(s) if s == text), "{w}");
+            assert!(matches!(block(&text), Cow::Borrowed(s) if s == text), "{w}");
+            assert_eq!(
+                block(&format!("{flag}\r\n{flag}")),
+                format!("{flag}\n{flag}")
+            );
+        }
+        let other = format!("\u{1f3f4}{}\u{e007f}", tags("gbxyz"));
+        assert_eq!(
+            line(&other),
+            other
+                .chars()
+                .map(|c| if c == '\u{1f3f4}' {
+                    c.to_string()
+                } else {
+                    c.escape_default().to_string()
+                })
+                .collect::<String>()
+        );
+        let more = format!("\u{1f3f4}{}\u{e007f}{}", tags("gbeng"), tags("hi"));
+        assert!(
+            line(&more).ends_with("\\u{e0068}\\u{e0069}"),
+            "{}",
+            line(&more)
+        );
+        assert!(matches!(
+            line("\u{2764}\u{fe0f} \u{1f3f4}"),
+            Cow::Borrowed(_)
+        ));
+        assert_eq!(
+            line("a\u{e0100}b\u{e01ef}c\u{ad}d\u{206a}e\u{fff9}"),
+            "a\\u{e0100}b\\u{e01ef}c\\u{ad}d\\u{206a}e\\u{fff9}"
+        );
+    }
+
+    /// Text written in tag characters is invisible to a person and readable to an agent, so it shows as escapes, in a
+    /// one-line value and in long text. The other invisible characters (zero-width space, word joiner and the
+    /// invisible operators, the byte order mark, the Mongolian vowel separator) show the same way.
+    #[test]
+    fn invisible_characters_that_hide_text_are_escaped_in_both_rules() {
+        let hidden: String = "ignore"
+            .chars()
+            .map(|c| char::from_u32(0xE0000 + c as u32).unwrap())
+            .collect();
+        let shown = line(&format!("Title{hidden}")).into_owned();
+        assert_eq!(
+            shown,
+            "Title\\u{e0069}\\u{e0067}\\u{e006e}\\u{e006f}\\u{e0072}\\u{e0065}"
+        );
+        assert_eq!(
+            block(&format!("Title{hidden}\nmore")),
+            format!("{shown}\nmore")
+        );
+        for c in [
+            '\u{e0000}',
+            '\u{e007f}',
+            '\u{200b}',
+            '\u{2060}',
+            '\u{2061}',
+            '\u{2062}',
+            '\u{2063}',
+            '\u{2064}',
+            '\u{feff}',
+            '\u{180e}',
+        ] {
+            let want = format!("a{}b", c.escape_default());
+            assert_eq!(line(&format!("a{c}b")), want, "line {c:?}");
+            assert_eq!(block(&format!("a{c}b")), want, "block {c:?}");
+        }
+        // The neighbours that stay: the character before and after each range, and the joiners.
+        for c in [
+            '\u{dffff}',
+            '\u{e0080}',
+            '\u{200a}',
+            '\u{2065}',
+            '\u{200c}',
+            '\u{200d}',
+        ] {
+            let s = format!("a{c}b");
+            assert!(matches!(line(&s), Cow::Borrowed(_)), "{c:?}");
+        }
+    }
+
+    /// How many characters `line` escapes: all 65 of Unicode `Cc`, the two separators, the twelve bidirectional
+    /// controls (79 in all, the set `crates/reeve/tests/tui_scripted.rs` holds a copy of, and pins by count and sum
+    /// of code points, because this module is private) and the 386 invisible ones, which only the CLI escapes. The
+    /// sum tells one character swapped for another, which the count alone would not.
+    #[test]
+    fn line_escapes_465_characters_as_the_tui_pins_copy_says() {
         let escaped: Vec<u32> = (0..=0x10FFFF)
             .filter(|&c| char::from_u32(c).is_some_and(escaped_in_line))
             .collect();
-        assert_eq!(escaped.len(), 79);
-        assert_eq!(escaped.iter().sum::<u32>(), 114_019);
+        assert_eq!(escaped.len(), 465);
+        assert_eq!(escaped.iter().sum::<u32>(), 338_221_395);
+        // The 79 the TUI's copy pins are the same as before; the 386 invisible ones are the CLI's alone.
+        let before: Vec<_> = escaped
+            .iter()
+            .filter(|&&c| !char::from_u32(c).is_some_and(is_invisible))
+            .collect();
+        assert_eq!(before.len(), 79);
+        assert_eq!(before.iter().map(|&&c| c).sum::<u32>(), 114_019);
     }
 
     /// Long text keeps its shape: its lines, its tabs and the marks a right-to-left sentence needs.

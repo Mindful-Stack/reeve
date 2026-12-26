@@ -549,6 +549,45 @@ fn decision_check_posts_the_records_reversibility() {
     assert_eq!(posted["check"]["reversibility"], "one_way", "{posted}");
 }
 
+/// kb/ADR-0004 R4: a record whose file name holds a character that only display escapes (a soft hyphen, U+00AD) is
+/// still read from git and its result posted. Catches a checker that validates git arguments with the display rule
+/// (`terminal::line`), which reported such a record `unreadable` and left its last result standing.
+#[test]
+fn decision_check_reads_a_record_whose_path_holds_a_soft_hyphen() {
+    let hh = household();
+    let kb = hh.path().join("kb");
+    let path = "adrs/soft\u{ad}hyphen.md";
+    git(&kb, &["mv", "adrs/0001.md", path]);
+    git(&kb, &["commit", "-q", "-m", "rename"]);
+    git(&kb, &["push", "-q", "origin", "main"]);
+    let (url, server) = serve(vec![
+        (
+            "GET /api/v1/decisions?open_with_record=true",
+            200,
+            ok(serde_json::json!([decision(
+                path,
+                serde_json::json!({"kind":"unchecked"})
+            )])),
+        ),
+        ("POST /api/v1/decisions/7/check", 403, forbidden()),
+    ]);
+    let out = reeve_at(
+        &url,
+        &[
+            "--json",
+            "decision",
+            "check",
+            "--household",
+            hh.path().to_str().unwrap(),
+        ],
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["value"]["unreadable"], 0, "{v}");
+    let bodies = server.join().unwrap();
+    let posted: serde_json::Value = serde_json::from_str(&bodies[1]).unwrap();
+    assert_eq!(posted["check"]["kind"], "accepted", "{posted}");
+}
+
 /// The text-mode summary counts the held result apart.
 #[test]
 fn decision_check_text_summary_counts_held() {
@@ -6543,7 +6582,7 @@ fn link_ls_escapes_control_characters_in_text_and_keeps_them_in_json() {
     server.join().unwrap();
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        "web links:\n  Report\\u{1b}[2J\\u{1b}[Hfake output  http://example.com/\n"
+        "web links:\n  - Report\\u{1b}[2J\\u{1b}[Hfake output  http://example.com/\n"
     );
     let (url, server) = serve(vec![(
         "GET /api/v1/items/TST-12/links",
@@ -6590,7 +6629,7 @@ fn link_add_and_rm_with_a_url_work_on_web_links() {
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        "web links:\n  Scenario page  http://example.com/\n"
+        "web links:\n  - Scenario page  http://example.com/\n"
     );
 
     // rm --url: a GET, then a DELETE by the id the listing gave. The typed URL is another spelling of the stored one.
@@ -6641,7 +6680,7 @@ fn link_add_and_rm_with_a_url_work_on_web_links() {
     // The item's web links follow, as after a removal, so the person sees the stored spelling.
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        "no web link with that URL: nothing removed\nweb links:\n  Scenario page  http://example.com/\n"
+        "no web link with that URL: nothing removed\nweb links:\n  - Scenario page  http://example.com/\n"
     );
     // On an item with none, the same line says so.
     let (url, server) = serve(vec![(
