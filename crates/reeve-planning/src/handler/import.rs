@@ -193,6 +193,10 @@ impl Handlers {
             tx.rollback().await?;
             return Ok(existing(k));
         }
+        // Again under a lock, as a create does: a close in flight is waited for (GRA-570).
+        if let Some(ek) = probe.epic() {
+            self.open_epic_in(&mut tx, ek).await?;
+        }
         let key = self
             .ports
             .keys

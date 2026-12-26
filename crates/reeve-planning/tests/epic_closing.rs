@@ -676,3 +676,69 @@ async fn the_jira_import_does_not_place_a_story_in_a_closed_epic() {
         other => panic!("{other:?}"),
     }
 }
+
+/// The import's race, as the create's: a story imported while a close is in flight passed the early check. Catches an
+/// import that does not look again under a lock inside its transaction.
+#[tokio::test]
+async fn a_story_imported_during_a_close_waits_for_it_and_is_refused() {
+    let (_db, pool) = common::pg().await;
+    let (h, sink) = mk(pool);
+    let e = epic(&h, "Import racing").await;
+    let body: reeve_protocol::ImportStory = serde_json::from_value(serde_json::json!({
+        "external_ref": "SCRUM-12", "title": "Legacy", "kind": "story", "epic": e.to_string(), "description": "",
+        "criteria": [], "owner": null, "labels": [], "delivery": "todo", "resolution": null
+    }))
+    .unwrap();
+    let (closed, imported) = during_close(
+        &sink,
+        "closed",
+        h.close_epic(&ctx(), &e, EpicResolution::Completed, None, false),
+        h.import_story(&ctx(), body),
+    )
+    .await;
+    closed.unwrap();
+    match imported {
+        Err(HandlerError::Refused(r)) => assert_eq!(r, vec![Reason::EpicClosed { epic: e }]),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A merge lists the open stories before it locks each one. A story that entered done in between stays where it
+/// is and is not named as moved. Catches a merge that moves a story that finished under the old epic.
+#[tokio::test]
+async fn a_merge_leaves_a_story_that_entered_done_after_it_was_listed() {
+    let (_db, pool) = common::pg().await;
+    let (h, sink) = mk(pool);
+    let from = epic(&h, "From done").await;
+    let into = epic(&h, "Into done").await;
+    let a = story(&h, "a", &from).await;
+    let b = story(&h, "b", &from).await;
+    // The close pauses at the entry for `a`, holding only `a`'s row; `b` is dropped meanwhile.
+    let (closed, dropped) = during_close(
+        &sink,
+        "edited",
+        h.close_epic(
+            &ctx(),
+            &from,
+            EpicResolution::Merged,
+            Some(into.clone()),
+            true,
+        ),
+        h.move_story(
+            &ctx(),
+            &b,
+            1,
+            DeliveryState::Done,
+            Some(Resolution::Dropped),
+            None,
+        ),
+    )
+    .await;
+    dropped.unwrap();
+    let (_, moved) = closed.unwrap();
+    assert_eq!(moved, vec![a.clone()]);
+    assert_eq!(h.get_story(&a).await.unwrap().epic(), Some(&into));
+    let sb = h.get_story(&b).await.unwrap();
+    assert_eq!(sb.epic(), Some(&from));
+    assert_eq!(sb.delivery(), DeliveryState::Done);
+}
