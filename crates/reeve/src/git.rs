@@ -286,14 +286,23 @@ fn strip_zeros(digits: &str) -> String {
 /// legacy record, read as Lorekeeper reads one: the last line of its `## Status` section that opens with a status word.
 pub fn parse_record(content: &str, path: &str) -> Result<FrontMatter, RecordReadError> {
     let body = content.strip_prefix('\u{feff}').unwrap_or(content);
-    let first = body.lines().map(str::trim).find(|l| !l.is_empty());
-    if matches!(first, Some("---" | "+++")) {
+    if matches!(first_content_line(body), Some("---" | "+++")) {
         return parse_front_matter(body.trim_start(), path);
     }
     let legacy = read_legacy(body);
     if !legacy.found {
         return Err(RecordReadError::NoStatus(path.into()));
     }
+    // Accepted needs both readings: the careful one above, and Lorekeeper's plain one, which skips nothing. A
+    // construct that hides a later status line from the careful reading cannot leave an earlier "Accepted" standing.
+    let (status, superseded_by) = match legacy.status.as_deref() {
+        Some("accepted") => match plain_status(body) {
+            Some(plain) => plain,
+            None => ("unknown".into(), None),
+        },
+        Some(other) => (other.into(), legacy.superseded_by),
+        None => ("unknown".into(), None),
+    };
     let name = path.rsplit('/').next().unwrap_or(path);
     let name_digits: String = name.chars().take_while(char::is_ascii_digit).collect();
     let file_numbers = (!name_digits.is_empty())
@@ -303,12 +312,70 @@ pub fn parse_record(content: &str, path: &str) -> Result<FrontMatter, RecordRead
         .collect();
     Ok(FrontMatter {
         id: None,
-        status: legacy.status.unwrap_or_else(|| "unknown".into()),
-        superseded_by: legacy.superseded_by,
+        status,
+        superseded_by,
         reversibility: None,
         has_front_matter: false,
         file_numbers,
     })
+}
+
+/// The first line with text once HTML comments are taken out (a comment-only line is not content).
+fn first_content_line(body: &str) -> Option<&str> {
+    let mut in_comment = false;
+    body.lines().find_map(|l| {
+        let t = strip_comments(l, &mut in_comment);
+        let t = t.trim();
+        (!t.is_empty()).then_some(l.trim())
+    })
+}
+
+/// Lorekeeper's reading of a legacy record (`baseStatus`), nothing skipped: the last line of the first `## Status`
+/// section (a heading at the start of the line, outside ``` or ~~~ lines) whose trimmed text opens with a status word,
+/// in any case. With the record it names for a superseded line.
+fn plain_status(content: &str) -> Option<(String, Option<String>)> {
+    let mut fenced = false;
+    let mut in_section = false;
+    let mut last = None;
+    for line in content.lines() {
+        if line.starts_with("```") || line.starts_with("~~~") {
+            fenced = !fenced;
+        }
+        if !fenced
+            && let Some(h) = line
+                .strip_prefix("## ")
+                .map(str::trim_end)
+                .filter(|h| !h.is_empty())
+        {
+            if in_section {
+                break;
+            }
+            in_section = h == "Status";
+            continue;
+        }
+        if in_section {
+            let t = line.trim();
+            let end = t
+                .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .unwrap_or(t.len());
+            let word = t[..end].to_ascii_lowercase();
+            if [
+                "proposed",
+                "accepted",
+                "rejected",
+                "superseded",
+                "deprecated",
+            ]
+            .contains(&word.as_str())
+            {
+                let by = (word == "superseded")
+                    .then(|| superseded_target(&t[end..]))
+                    .flatten();
+                last = Some((word, by));
+            }
+        }
+    }
+    last
 }
 
 #[derive(Default)]
@@ -493,6 +560,10 @@ fn title_number(title: &str) -> Option<String> {
 /// or closing emphasis. Returns the lower-case status and, for a superseded line, the record it names.
 fn status_line(text: &str) -> Option<(String, Option<String>)> {
     let t = text.trim().trim_start_matches(['*', '_']);
+    // A capital first letter: a hard-wrapped line of prose ("... has not yet\naccepted ...") is not a status line.
+    if !t.starts_with(|c: char| c.is_ascii_uppercase()) {
+        return None;
+    }
     let end = t
         .find(|c: char| !c.is_ascii_alphabetic())
         .unwrap_or(t.len());
@@ -975,7 +1046,6 @@ mod tests {
                 "proposed",
             ),
             ("Accepted.", "accepted"),
-            ("accepted", "accepted"),
             ("ACCEPTED!", "accepted"),
             ("Accepted, on 2026-12-01", "accepted"),
             ("Superseded by ADR 7", "superseded"),
@@ -1045,6 +1115,81 @@ mod tests {
         // Prose lines between are not status lines; a sub-heading stays in the section, as in Lorekeeper.
         let h = "## Status\n\nAccepted.\n\n### History\n\nSuperseded.\n\n## Context\n\nRejected.\n";
         assert_eq!(nygard(h).as_deref(), Some("superseded"));
+    }
+
+    /// F1: the record reads accepted only when the plain reading (Lorekeeper's: the last line of the section that opens
+    /// with a status word, nothing skipped) agrees. Each row hides a later status line from the careful reading by a
+    /// markdown construct; the plain reading still sees it, so the record is never accepted on an earlier line.
+    #[test]
+    fn a_hidden_later_status_line_never_leaves_an_earlier_accepted() {
+        let mut bad = Vec::new();
+        for (d, want) in [
+            (
+                "## Status\n\nAccepted\nSuperseded 2026-12-01 by ADR-0009\n---\n",
+                "superseded",
+            ),
+            (
+                "## Status\n\nAccepted\n\nSuperseded 2026-12-01 by ADR-0009\n---\n",
+                "superseded",
+            ),
+            (
+                "## Status\n\nAccepted\n\nSee <table>x\nSuperseded 2026-12-01 by ADR-0009\n",
+                "superseded",
+            ),
+            (
+                "## Status\n\nAccepted\n\nUses `<!--` here\nSuperseded 2026-12-01 by ADR-0009\n",
+                "superseded",
+            ),
+            (
+                "## Status\n\nAccepted\n\ntext\n    Superseded 2026-12-01 by ADR-0009\n",
+                "superseded",
+            ),
+            (
+                "## Status\n\nAccepted\n\n<details>\n\nSuperseded 2026-12-01 by ADR-0009\n\n</details>\n",
+                "superseded",
+            ),
+            ("## Status\n\nProposed\n**Accepted**\n", "proposed"),
+        ] {
+            let got = parse_record(d, "p").unwrap().status;
+            if got != want {
+                bad.push(format!("{d:?}: {got}, want {want}"));
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+        let f = parse_record("## Status\n\nAccepted\nSuperseded by ADR-0009\n---\n", "p").unwrap();
+        assert_eq!(f.superseded_by.as_deref(), Some("ADR-0009"));
+        // Both readings agree on a plain accepted record.
+        assert_eq!(
+            nygard("## Status\n\nAccepted.\n").as_deref(),
+            Some("accepted")
+        );
+    }
+
+    /// F2: a status line starts with a capital, so hard-wrapped prose ("... who has not yet\naccepted the design.")
+    /// does not count. Reeve is stricter than Lorekeeper here.
+    #[test]
+    fn a_lower_case_line_is_not_a_status_line() {
+        let d =
+            "## Status\n\nProposed. Waiting for the owner, who has not yet\naccepted the design.\n";
+        assert_eq!(nygard(d).as_deref(), Some("proposed"));
+        assert_eq!(
+            nygard("## Status\n\naccepted\n").as_deref(),
+            Some("unknown")
+        );
+        assert_eq!(
+            nygard("## Status\n\nACCEPTED\n").as_deref(),
+            Some("accepted")
+        );
+    }
+
+    /// N1: a comment before the front matter does not make the file a legacy record.
+    #[test]
+    fn a_comment_before_front_matter_does_not_hide_it() {
+        let d = "<!-- generated -->\n---\nstatus: proposed\n---\n## Status\n\nAccepted.\n";
+        assert!(matches!(
+            parse_record(d, "p"),
+            Err(RecordReadError::FrontMatter(_))
+        ));
     }
 
     /// N4: "Superseded ... by <id>" names the successor.
@@ -1199,8 +1344,13 @@ mod tests {
             Some("superseded")
         );
         assert_eq!(
+            nygard("``` `x`\n## Status\n\nProposed.\n").as_deref(),
+            Some("proposed")
+        );
+        // Lorekeeper's plain reading takes that line for a fence, so the record is not accepted.
+        assert_eq!(
             nygard("``` `x`\n## Status\n\nAccepted.\n").as_deref(),
-            Some("accepted")
+            Some("unknown")
         );
         assert_eq!(nygard("~~~ `x`\n## Status\n\nAccepted.\n"), None);
     }
@@ -1235,37 +1385,51 @@ mod tests {
         assert_eq!(nygard("````\n```\n## Status\n\nAccepted.\n````\n"), None);
     }
 
-    /// Heading forms: lower case, up to three leading spaces, trailing spaces and closing hashes, CRLF line endings
-    /// and a byte-order mark all still read.
+    /// Heading forms the careful reading accepts (lower case, up to three leading spaces, closing hashes) read a
+    /// non-accepted status as written, but never `accepted`: Lorekeeper's plain reading wants `## Status` exactly, so
+    /// the two disagree and the record reads unknown. CRLF, a byte-order mark and a three-space status line agree.
     #[test]
     fn heading_and_line_ending_variants_are_read() {
         for d in [
-            "## status\n\nAccepted.\n",
-            "   ## Status  \n\nAccepted.\n",
-            "## Status ##\n\nAccepted.\n",
             "## Status\r\n\r\nAccepted.\r\n\r\n## Context\r\n",
             "\u{feff}# T\n\n## Status\n\nAccepted.\n",
             "## Status\n\n   Accepted.\n",
         ] {
             assert_eq!(nygard(d).as_deref(), Some("accepted"), "{d:?}");
         }
+        for h in ["## status", "   ## Status  ", "## Status ##"] {
+            assert_eq!(
+                nygard(&format!("{h}\n\nProposed.\n")).as_deref(),
+                Some("proposed"),
+                "{h:?}"
+            );
+            assert_eq!(
+                nygard(&format!("{h}\n\nAccepted.\n")).as_deref(),
+                Some("unknown"),
+                "{h:?}"
+            );
+        }
     }
 
-    /// Emphasis around the word is formatting, not a different word: `**Accepted**` reads as accepted, but a bold
-    /// `**Not accepted**` still does not.
+    /// Emphasis around the word is formatting for a non-accepted status, and `**Not accepted**` is not a status line.
+    /// An emphasised `Accepted` is not seen by Lorekeeper's plain reading, so it never reads accepted.
     #[test]
     fn emphasis_around_the_status_word_is_ignored() {
         assert_eq!(
+            nygard("## Status\n\n**Proposed**\n").as_deref(),
+            Some("proposed")
+        );
+        assert_eq!(
+            nygard("## Status\n\n_Rejected_.\n").as_deref(),
+            Some("rejected")
+        );
+        assert_eq!(
             nygard("## Status\n\n**Accepted**\n").as_deref(),
-            Some("accepted")
+            Some("unknown")
         );
         assert_eq!(
             nygard("## Status\n\n_Accepted_.\n").as_deref(),
-            Some("accepted")
-        );
-        assert_eq!(
-            nygard("## Status\n\n**Accepted.** On Monday.\n").as_deref(),
-            Some("accepted")
+            Some("unknown")
         );
         assert_eq!(
             nygard("## Status\n\n**Not accepted**\n").as_deref(),
