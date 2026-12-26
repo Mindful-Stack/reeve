@@ -91,6 +91,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** @description Account entries (entity type `user`) are listed only to admins and to the account the entry is about. */
         get: operations["activity_list"];
         put?: never;
         post?: never;
@@ -8501,7 +8502,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description text/event-stream: first an `event: cursor` frame carrying the start id, then `event: activity` frames whose `id` is the entry id and whose data is ActivityEntryDto JSON */
+            /** @description text/event-stream: first an `event: cursor` frame carrying the start id, then `event: activity` frames whose `id` is the entry id and whose data is ActivityEntryDto JSON. Account entries (entity type `user`) reach only admins and the account the entry is about. */
             200: {
                 headers: {
                     [name: string]: unknown;

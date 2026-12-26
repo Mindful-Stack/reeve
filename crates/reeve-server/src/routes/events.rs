@@ -11,9 +11,8 @@ use axum::{
         sse::{Event, KeepAlive, Sse},
     },
 };
-use chrono::Utc;
 use futures_util::StreamExt;
-use reeve_activity::ActivityFilter;
+use reeve_activity::{AccountEntries, ActivityFilter};
 use serde::Deserialize;
 use std::{convert::Infallible, time::Duration};
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -29,7 +28,7 @@ pub struct EventsQuery {
 }
 
 #[utoipa::path(get, path = "/events", params(EventsQuery),
-    responses((status = 200, description = "text/event-stream: first an `event: cursor` frame carrying the start id, then `event: activity` frames whose `id` is the entry id and whose data is ActivityEntryDto JSON", content_type = "text/event-stream")))]
+    responses((status = 200, description = "text/event-stream: first an `event: cursor` frame carrying the start id, then `event: activity` frames whose `id` is the entry id and whose data is ActivityEntryDto JSON. Account entries (entity type `user`) reach only admins and the account the entry is about.", content_type = "text/event-stream")))]
 async fn events(
     State(s): State<AppState>,
     c: Caller,
@@ -54,49 +53,51 @@ async fn events(
     let secret = c.secret().to_string();
     let poll = Duration::from_millis(s.config.events.poll_ms);
     let polls = futures_util::stream::unfold(
-        (start, s, secret, true),
-        move |(mut last, s, secret, catch_up)| async move {
+        (Position::new(start), s, secret, true),
+        move |(mut pos, s, secret, catch_up)| async move {
             // Sleep between polls, except for the first and after a full batch: more rows are probably waiting.
             if !catch_up {
                 tokio::time::sleep(poll).await;
             }
             // The browser's EventSource reconnects, gets 401 and goes to sign-in.
-            // Every batch re-reads the policy (kb/ADR-0015 R5): a removal or a load failure ends the stream.
-            let policy = match s.access.load(&s.identity).await {
-                Ok(policy) => policy,
+            // Every batch re-reads the policy (kb/ADR-0015 R5) and is bounded by the newest id read before it, so an
+            // entry written after a demotion never reaches the demoted reader. A removal or a load failure ends it.
+            let viewer = match super::activity::Viewer::now(&s, &secret).await {
+                Ok(Some(viewer)) => viewer,
+                Ok(None) => return None,
                 Err(e) => {
-                    tracing::warn!(error = %e, "event stream ended: the access policy could not be read");
+                    tracing::warn!(error = ?e, "event stream ended: the reader could not be checked");
                     return None;
                 }
             };
-            if reeve_identity::authenticate_api(&*s.tokens, &policy, &secret, Utc::now())
-                .await
-                .is_err()
-            {
-                return None;
-            }
+            let after = pos.scan_from(&viewer.accounts);
             // Any read error ends the stream too; the client reconnects with Last-Event-ID and misses nothing.
             let rows = s
                 .activity
                 .list(ActivityFilter {
-                    after_id: Some(last),
+                    after_id: Some(after),
+                    up_to_id: Some(viewer.ceiling),
                     limit: Some(BATCH),
+                    accounts: viewer.accounts,
                     ..Default::default()
                 })
                 .await
                 .ok()?;
             let full = rows.len() as i64 >= BATCH;
-            let mut events: Vec<Result<Event, Infallible>> = Vec::with_capacity(rows.len());
-            for r in rows {
-                let dto = super::activity::to_dto(r);
-                last = last.max(dto.id);
-                events.push(Ok(Event::default()
-                    .event("activity")
-                    .id(dto.id.to_string())
-                    .json_data(&dto)
-                    .expect("ActivityEntryDto serialises")));
-            }
-            Some((futures_util::stream::iter(events), (last, s, secret, full)))
+            let ids: Vec<i64> = rows.iter().filter_map(|r| r.id).collect();
+            pos.scanned(&ids, full, viewer.ceiling);
+            let events: Vec<Result<Event, Infallible>> = rows
+                .into_iter()
+                .map(|r| {
+                    let dto = super::activity::to_dto(r);
+                    Ok(Event::default()
+                        .event("activity")
+                        .id(dto.id.to_string())
+                        .json_data(&dto)
+                        .expect("ActivityEntryDto serialises"))
+                })
+                .collect();
+            Some((futures_util::stream::iter(events), (pos, s, secret, full)))
         },
     )
     .flatten();
@@ -112,6 +113,48 @@ async fn events(
         .keep_alive(KeepAlive::new().interval(KEEP_ALIVE).text("keep-alive"));
     // Tell reverse proxies (nginx and friends) not to buffer the stream.
     Ok(([("x-accel-buffering", "no")], sse))
+}
+
+/// Where a stream stands. `sent` is the last entry id delivered, the only id the client sees; `scan` is how far the
+/// log has been read for this reader, hidden rows included, so an idle member does not read the same hidden tail on
+/// every poll. Moving `sent` over hidden rows would show when account entries were written; `scan` never leaves here.
+struct Position {
+    sent: i64,
+    scan: i64,
+    accounts: Option<AccountEntries>,
+}
+
+impl Position {
+    fn new(start: i64) -> Self {
+        Self {
+            sent: start,
+            scan: start,
+            accounts: None,
+        }
+    }
+
+    /// The lower bound of the next batch. A reader whose access changed starts again after the last entry it was
+    /// sent: rows it skipped as hidden may be its to see now.
+    fn scan_from(&mut self, accounts: &AccountEntries) -> i64 {
+        if self.accounts.as_ref() != Some(accounts) {
+            self.scan = self.sent;
+            self.accounts = Some(accounts.clone());
+        }
+        self.scan
+    }
+
+    /// Records a batch: `ids` were sent, and the log was read up to the last of them when the batch was full (more
+    /// may follow), else up to `ceiling`.
+    fn scanned(&mut self, ids: &[i64], full: bool, ceiling: i64) {
+        if let Some(&last) = ids.last() {
+            self.sent = self.sent.max(last);
+        }
+        self.scan = if full {
+            self.sent
+        } else {
+            self.scan.max(ceiling)
+        };
+    }
 }
 
 pub fn router() -> OpenApiRouter<AppState> {

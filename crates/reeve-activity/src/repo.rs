@@ -100,7 +100,7 @@ impl reeve_identity::IdentityActivity for PgActivityStore {
             at: e.at,
             actor: e.actor,
             via: e.via,
-            entity_type: "user".into(),
+            entity_type: ACCOUNT_ENTITY_TYPE.into(),
             entity_key: e.subject,
             action: e.action.into(),
             payload: e.payload,
@@ -174,11 +174,18 @@ impl ActivityReader for PgActivityStore {
     async fn list(&self, f: ActivityFilter) -> Result<Vec<ActivityEntry>, ActivityError> {
         // A resume replays oldest first; a plain listing shows the newest first so a capped feed keeps the latest.
         let order = if f.after_id.is_some() { "ASC" } else { "DESC" };
+        // Account entries are filtered here, before the LIMIT (kb/ADR-0019 R6); `$9` NULL matches no subject.
+        let (all_accounts, own_account) = match f.accounts {
+            AccountEntries::Hidden => (false, None),
+            AccountEntries::About(email) => (false, Some(email)),
+            AccountEntries::All => (true, None),
+        };
         let sql = format!(
             "SELECT id, at, actor, via, entity_type, entity_key, action, payload FROM activity
              WHERE ($1::text IS NULL OR entity_type = $1) AND ($2::text IS NULL OR entity_key = $2)
                AND ($3::text IS NULL OR action = $3) AND ($4::timestamptz IS NULL OR at >= $4)
-               AND ($6::bigint IS NULL OR id > $6)
+               AND ($6::bigint IS NULL OR id > $6) AND ($10::bigint IS NULL OR id <= $10)
+               AND (entity_type <> $7 OR $8::bool OR entity_key = $9)
              ORDER BY id {order} LIMIT $5"
         );
         let rows: Vec<Row> = sqlx::query_as(&sql)
@@ -188,6 +195,10 @@ impl ActivityReader for PgActivityStore {
             .bind(f.since)
             .bind(f.limit.unwrap_or(500))
             .bind(f.after_id)
+            .bind(ACCOUNT_ENTITY_TYPE)
+            .bind(all_accounts)
+            .bind(own_account)
+            .bind(f.up_to_id)
             .fetch_all(&self.pool)
             .await?;
         entries(rows)
