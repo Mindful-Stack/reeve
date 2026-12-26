@@ -129,8 +129,16 @@ pub fn block(s: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// What `line` escapes.
-fn escaped_in_line(c: char) -> bool {
+/// Whether `s` stays on one line wherever it is printed raw: it holds no control character, line or paragraph
+/// separator or bidirectional control. This is the rule for text the CLI hands to another program (a git argument,
+/// which git may echo in an error); it is narrower than what `line` escapes for display, so a file name with an
+/// invisible character (a soft hyphen) is still a name git can read, and only its display is escaped.
+pub fn stays_on_line(s: &str) -> bool {
+    !s.chars().any(breaks_line)
+}
+
+/// The characters that break a line or reorder it: what `line` escapes, less the invisible ones.
+fn breaks_line(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
@@ -141,8 +149,16 @@ fn escaped_in_line(c: char) -> bool {
                 | '\u{200f}'
                 | '\u{202a}'..='\u{202e}'
                 | '\u{2066}'..='\u{2069}'
-                // Invisible characters that hide text from a person while a program still reads it (GRA-993).
-                | '\u{200b}'
+        )
+}
+
+/// What `line` escapes.
+fn escaped_in_line(c: char) -> bool {
+    breaks_line(c)
+        || matches!(
+            c,
+            // Invisible characters that hide text from a person while a program still reads it (GRA-993).
+            '\u{200b}'
                 | '\u{2060}'..='\u{2064}'
                 | '\u{feff}'
                 | '\u{180e}'

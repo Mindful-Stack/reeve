@@ -529,16 +529,18 @@ struct CheckEntry {
 
 /// A repository name from the server is used as one directory under the household: it must be a single normal path
 /// component that git cannot read as an option, or the checker would run git somewhere the household does not own. It
-/// is also one clean word, at least as strict as the server's own rule (no leading `.`, no whitespace): no whitespace,
-/// no control character and nothing `terminal::line` escapes, so every message that names it, or a path built from it,
-/// stays on its line. The refusal itself prints the name through `line`.
+/// is also one clean word, at least as strict as the server's own rule (no leading `.`, no whitespace): no whitespace
+/// and nothing that breaks a line (`terminal::stays_on_line`), so every message that names it, or a path built from
+/// it, stays on its line. An invisible character only display escapes (a soft hyphen) is allowed: refusing it here
+/// would leave the decision's last result standing (kb/ADR-0004 R4). The refusal and every message print the name
+/// through `line`.
 fn valid_repo_name(repo: &str) -> Result<(), String> {
     if repo.is_empty()
         || repo.contains('/')
         || repo.contains('\\')
         || repo.starts_with(['-', '.'])
         || repo.chars().any(char::is_whitespace)
-        || crate::terminal::line(repo) != repo
+        || !crate::terminal::stays_on_line(repo)
     {
         return Err(format!(
             "repository name `{}` is not a single directory name",
@@ -549,11 +551,13 @@ fn valid_repo_name(repo: &str) -> Result<(), String> {
 }
 
 /// A record path from the server is handed to git, and git may name it in an error: it must not be empty, and it must
-/// hold nothing `terminal::line` escapes (no control character, line or paragraph separator or bidirectional control),
-/// so every message that names it, git's own included, stays on its line. The refusal itself prints the path through
-/// `line`. Git takes it literally (`git::command` sets literal pathspecs).
+/// stay on one line (`terminal::stays_on_line`: no control character, line or paragraph separator or bidirectional
+/// control), so every message that names it, git's own included, stays on its line. That is git argument validation,
+/// not display: a path with an invisible character (a soft hyphen) is still read, so a record's real state is posted
+/// (kb/ADR-0004 R4), and only its display escapes the character. The refusal itself prints the path through `line`.
+/// Git takes it literally (`git::command` sets literal pathspecs).
 fn valid_record_path(path: &str) -> Result<(), String> {
-    if path.is_empty() || crate::terminal::line(path) != path {
+    if path.is_empty() || !crate::terminal::stays_on_line(path) {
         return Err(format!(
             "record path `{}` is empty or not one clean line",
             crate::terminal::line(path)

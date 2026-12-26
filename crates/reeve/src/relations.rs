@@ -107,12 +107,28 @@ pub fn web_links(links: &[WebLinkDto]) -> Option<String> {
     }
     let mut out = String::from("web links:");
     for l in links {
-        let title = line(&l.title);
-        // A title that starts with `[` would draw a checkbox in the list item; the backslash keeps it text.
-        let escape = if title.starts_with('[') { "\\" } else { "" };
-        let _ = write!(out, "\n  - {escape}{title}  {}", line(&l.url));
+        let title = literal(&line(&l.title));
+        let _ = write!(out, "\n  - {title}  {}", line(&l.url));
     }
     Some(out)
+}
+
+/// A one-line value as literal inline text at the start of a list item: a leading character that would open a
+/// block inside the item (a list or task marker, `[`, a heading, a quote, a fence, an HTML tag, a setext underline, a
+/// table pipe) or an ordered-list number's `.` or `)` gets a backslash, which CommonMark reads as that character. So a
+/// title such as `- [ ] forged` or `1. [ ] forged` draws no nested task item (GRA-994).
+fn literal(title: &str) -> String {
+    let body = title.trim_start_matches(' ');
+    let (indent, body) = title.split_at(title.len() - body.len());
+    let digits = body.len() - body.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let at = if (1..=9).contains(&digits) && body[digits..].starts_with(['.', ')']) {
+        digits
+    } else if body.starts_with(['-', '+', '*', '[', '#', '>', '`', '~', '<', '=', '_', '|']) {
+        0
+    } else {
+        return title.to_string();
+    };
+    format!("{indent}{}\\{}", &body[..at], &body[at..])
 }
 
 /// Whether a URL as a person typed it names a stored web link. The stored form is the server's URL parser's

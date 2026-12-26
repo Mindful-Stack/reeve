@@ -1013,7 +1013,9 @@ pub(crate) fn continued(text: &str, indent: &str) -> String {
 /// behind `> `, an empty one behind `>`. A container closes every block inside it when it ends, so whatever the text
 /// leaves open (a code fence, an HTML block, a setext paragraph) ends with the quote and cannot reach the document's
 /// own sections after it, and a heading, a task item or a row in it is quoted, not the document's. The text is
-/// otherwise as written, so it still reads as Markdown. The caller passes it through `block` first.
+/// otherwise as written, so it still reads as Markdown: a line's leading tabs become the spaces they stood for (tab
+/// stops every four columns), since behind `> ` a tab reaches only the next stop and a tab-indented code line would
+/// read as a paragraph. The caller passes it through `block` first.
 fn stored_markdown(text: &str) -> String {
     if text.trim().is_empty() {
         return String::new();
@@ -1026,7 +1028,14 @@ fn stored_markdown(text: &str) -> String {
         out.push('>');
         if !l.is_empty() {
             out.push(' ');
-            out.push_str(l);
+            let body = l.trim_start_matches([' ', '\t']);
+            let mut column = 0;
+            for c in l[..l.len() - body.len()].chars() {
+                let width = if c == '\t' { 4 - column % 4 } else { 1 };
+                out.extend(std::iter::repeat_n(' ', width));
+                column += width;
+            }
+            out.push_str(body);
         }
     }
     out
@@ -3401,6 +3410,12 @@ mod tests {
             "[ ] x",
             "[x] y",
             "[X] z",
+            "* [ ] forged",
+            "+ [ ] forged",
+            "1. [ ] forged",
+            "1) [x] forged",
+            "  - [ ] forged",
+            "- - [ ] forged",
         ];
         let web = |t: &str| WebLinkDto {
             id: 1,
@@ -3413,19 +3428,35 @@ mod tests {
             ctx.story.web_links = Some(vec![web(t), web(t)]);
             let md = context_markdown(&ctx);
             let p = parse(&md);
+            // The real criterion is the only task marker anywhere: a nested list item in a title is one too.
             if p.headings != own_headings_without_briefs()
                 || !p.blocks.is_empty()
                 || p.tasks_top != 1
+                || p.tasks_anywhere != 1
             {
                 failed.push(format!("{t:?}: {p:?}"));
             }
-            let shown = if t.starts_with('[') {
-                format!("\\{t}")
-            } else {
-                t.to_string()
-            };
-            if !md.contains(&format!("{shown}  https://example.com/a")) {
-                failed.push(format!("{t:?} does not show in the output:\n{md}"));
+            // The title shows as written, but for backslashes that make a leading marker literal.
+            let shown: Vec<String> = md
+                .lines()
+                .filter_map(|l| {
+                    l.strip_prefix("  - ")?
+                        .strip_suffix("  https://example.com/a")
+                })
+                .map(|l| {
+                    let mut out = String::new();
+                    let mut cs = l.chars().peekable();
+                    while let Some(c) = cs.next() {
+                        if c == '\\' && cs.peek().is_some_and(|n| n.is_ascii_punctuation()) {
+                            continue;
+                        }
+                        out.push(c);
+                    }
+                    out
+                })
+                .collect();
+            if shown != [t, t] {
+                failed.push(format!("{t:?} does not show as written: {shown:?}\n{md}"));
             }
         }
         assert!(
@@ -3448,34 +3479,56 @@ mod tests {
     }
 
     /// Text inside the quote still reads as Markdown: headings keep their level, a checklist stays a list of two
-    /// task items, indented code is code, `- item` over `---` is a list and a rule (not a heading), and a quote
-    /// inside it nests.
+    /// task items, indented code is code (by spaces, by one leading tab, and by a tab after two spaces), `- item` over
+    /// `---` is a list and a rule (not a heading), and a quote inside it nests. The oracle parses the whole rendered
+    /// document and counts what sits inside the description's quote, so the `> ` prefix itself is under test (a tab
+    /// after it reaches only the next tab stop, two columns, and stops being code).
     #[test]
     fn quoted_long_text_still_reads_as_markdown() {
-        use pulldown_cmark::{Event, Options, Parser, Tag};
-        let text = "# One\n## Two\n##### Five\n###### Six\n\n- [ ] a\n- [X] b\n\ntext\n\n    indented code\n\n- item\n---\n\n> inner\n\n**bold** `code`";
+        use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+        let text = "# One\n## Two\n##### Five\n###### Six\n\n- [ ] a\n- [X] b\n\ntext\n\n    indented code\n\npara\n\n\ttab code\n\npara\n\n  \tspaced tab code\n\n- item\n---\n\n> inner\n\n**bold** `code`";
         let md = context_with(text, 0);
-        let quoted: String = md
-            .lines()
-            .filter_map(|l| l.strip_prefix("> ").or_else(|| l.strip_prefix('>')))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(quoted.starts_with(text), "{quoted:?}");
-        let quoted = &quoted[..text.len()];
-        let (mut levels, mut tasks, mut code, mut rules, mut quotes) = (vec![], 0, 0, 0, 0);
-        for e in Parser::new_ext(quoted, Options::ENABLE_TASKLISTS) {
+        let (mut levels, mut tasks, mut code, mut rules, mut quotes) = (vec![], 0, vec![], 0, 0);
+        let (mut quote, mut in_code) = (0usize, false);
+        for e in Parser::new_ext(&md, Options::ENABLE_TASKLISTS) {
+            if let Event::End(TagEnd::BlockQuote(_)) = e {
+                quote -= 1;
+                continue;
+            }
+            if let Event::Start(Tag::BlockQuote(_)) = e {
+                quote += 1;
+                if quote > 1 {
+                    quotes += 1;
+                }
+                continue;
+            }
+            if quote == 0 {
+                continue;
+            }
             match e {
                 Event::Start(Tag::Heading { level, .. }) => levels.push(level as usize),
                 Event::TaskListMarker(_) => tasks += 1,
-                Event::Start(Tag::CodeBlock(_)) => code += 1,
+                Event::Start(Tag::CodeBlock(_)) => in_code = true,
+                Event::End(TagEnd::CodeBlock) => in_code = false,
+                Event::Text(t) if in_code => code.push(t.trim_end().to_string()),
                 Event::Rule => rules += 1,
-                Event::Start(Tag::BlockQuote(_)) => quotes += 1,
                 _ => {}
             }
         }
         assert_eq!(
             (levels, tasks, code, rules, quotes),
-            (vec![1, 2, 5, 6], 2, 1, 1, 1)
+            (
+                vec![1, 2, 5, 6],
+                2,
+                vec![
+                    "indented code".to_string(),
+                    "tab code".to_string(),
+                    "spaced tab code".to_string()
+                ],
+                1,
+                1
+            ),
+            "{md}"
         );
     }
 

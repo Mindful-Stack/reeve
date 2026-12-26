@@ -549,6 +549,45 @@ fn decision_check_posts_the_records_reversibility() {
     assert_eq!(posted["check"]["reversibility"], "one_way", "{posted}");
 }
 
+/// kb/ADR-0004 R4: a record whose file name holds a character that only display escapes (a soft hyphen, U+00AD) is
+/// still read from git and its result posted. Catches a checker that validates git arguments with the display rule
+/// (`terminal::line`), which reported such a record `unreadable` and left its last result standing.
+#[test]
+fn decision_check_reads_a_record_whose_path_holds_a_soft_hyphen() {
+    let hh = household();
+    let kb = hh.path().join("kb");
+    let path = "adrs/soft\u{ad}hyphen.md";
+    git(&kb, &["mv", "adrs/0001.md", path]);
+    git(&kb, &["commit", "-q", "-m", "rename"]);
+    git(&kb, &["push", "-q", "origin", "main"]);
+    let (url, server) = serve(vec![
+        (
+            "GET /api/v1/decisions?open_with_record=true",
+            200,
+            ok(serde_json::json!([decision(
+                path,
+                serde_json::json!({"kind":"unchecked"})
+            )])),
+        ),
+        ("POST /api/v1/decisions/7/check", 403, forbidden()),
+    ]);
+    let out = reeve_at(
+        &url,
+        &[
+            "--json",
+            "decision",
+            "check",
+            "--household",
+            hh.path().to_str().unwrap(),
+        ],
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["value"]["unreadable"], 0, "{v}");
+    let bodies = server.join().unwrap();
+    let posted: serde_json::Value = serde_json::from_str(&bodies[1]).unwrap();
+    assert_eq!(posted["check"]["kind"], "accepted", "{posted}");
+}
+
 /// The text-mode summary counts the held result apart.
 #[test]
 fn decision_check_text_summary_counts_held() {
