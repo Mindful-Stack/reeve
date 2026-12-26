@@ -2200,9 +2200,15 @@ test('a link in a later column is scrolled out from behind the sticky column whe
 		w.scrollLeft += link.getBoundingClientRect().left - (stickyRight - 10);
 	});
 	const width = (await later.boundingBox())!.width;
-	const popup = page.waitForEvent('popup');
+	// Record what the click lands on (and keep it from opening a tab).
+	await wrap.evaluate((w) =>
+		w.addEventListener('click', (e) => {
+			(window as unknown as { hit: string }).hit = (e.target as Element).closest('a') ? 'link' : 'other';
+			e.preventDefault();
+		}, { once: true })
+	);
 	await later.click({ position: { x: width - 3, y: 5 }, force: true });
-	await (await popup).close();
+	expect(await page.evaluate(() => (window as unknown as { hit: string }).hit), 'the click activated the link').toBe('link');
 	// Merged cells: the first cell in the second row is the second column, so nothing sticks.
 	const merged = page.locator('.brief [data-table-merged]');
 	await expect(merged).toHaveCount(1);
