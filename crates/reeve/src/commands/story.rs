@@ -161,6 +161,28 @@ pub enum Story {
         #[arg(long)]
         external_ref: Option<String>,
     },
+    /// Tick acceptance criteria by position (1-based, as `story show` numbers them).
+    Check {
+        /// Story key.
+        key: KeyRef,
+        /// Positions of the criteria to tick, each at least 1 and named once.
+        #[arg(required = true, num_args = 1.., value_parser = clap::value_parser!(u32).range(1..))]
+        positions: Vec<u32>,
+        /// The story version you last read. Omitting it fetches the current version and uses it, which skips optimistic concurrency.
+        #[arg(long)]
+        version: Option<i64>,
+    },
+    /// Untick acceptance criteria by position (1-based, as `story show` numbers them).
+    Uncheck {
+        /// Story key.
+        key: KeyRef,
+        /// Positions of the criteria to untick, each at least 1 and named once.
+        #[arg(required = true, num_args = 1.., value_parser = clap::value_parser!(u32).range(1..))]
+        positions: Vec<u32>,
+        /// The story version you last read. Omitting it fetches the current version and uses it, which skips optimistic concurrency.
+        #[arg(long)]
+        version: Option<i64>,
+    },
     /// Move between todo, in-progress, in-review, testing, done. Entering active work from todo or done needs readiness or `--override`.
     Mv {
         /// Story key.
@@ -557,6 +579,16 @@ pub async fn run(c: &Client, s: Story, json: bool) -> anyhow::Result<i32> {
                 crate::render::story,
             )
         }
+        Story::Check {
+            key,
+            positions,
+            version,
+        } => tick(c, &key, &positions, version, true, json).await?,
+        Story::Uncheck {
+            key,
+            positions,
+            version,
+        } => tick(c, &key, &positions, version, false, json).await?,
         Story::Mv {
             key,
             to,
@@ -632,6 +664,70 @@ fn edit_labels(current: Vec<String>, add: &[String], remove: &[String]) -> Vec<S
         }
     }
     out
+}
+
+/// Sets the done flag of the criteria at `positions` (1-based). Reads the story first; a position out of range or named
+/// twice is a `validation` error before any write. The edit carries the version read, or `version` when given.
+async fn tick(
+    c: &Client,
+    key: &KeyRef,
+    positions: &[u32],
+    version: Option<i64>,
+    done: bool,
+    json: bool,
+) -> anyhow::Result<i32> {
+    let current = match c.get::<StoryDto>(&format!("/stories/{key}")).await? {
+        crate::client::Outcome::Ok(s) => s,
+        other => return Ok(finish(other, json, crate::render::story)),
+    };
+    let criteria = match set_done(&key.to_string(), &current.criteria, positions, done) {
+        Ok(v) => v,
+        Err(message) => {
+            let out = crate::client::Outcome::<StoryDto>::Error {
+                code: ErrorCode::Validation,
+                message,
+                envelope: true,
+                retry_after: None,
+                current: None,
+            };
+            return Ok(finish(out, json, crate::render::story));
+        }
+    };
+    let body =
+        serde_json::json!({"version": version.unwrap_or(current.version), "criteria": criteria});
+    Ok(finish(
+        c.patch::<StoryDto>(&format!("/stories/{key}"), body)
+            .await?,
+        json,
+        crate::render::story,
+    ))
+}
+
+/// The criteria with the done flag at each 1-based position set; texts and the other flags unchanged.
+fn set_done(
+    key: &str,
+    current: &[CriterionDto],
+    positions: &[u32],
+    done: bool,
+) -> Result<Vec<CriterionDto>, String> {
+    if current.is_empty() {
+        return Err(format!("{key} has no criteria"));
+    }
+    let mut out = current.to_vec();
+    let mut seen = std::collections::BTreeSet::new();
+    for &p in positions {
+        if p == 0 || p as usize > current.len() {
+            return Err(format!(
+                "criterion {p} does not exist; {key} has criteria 1 to {}",
+                current.len()
+            ));
+        }
+        if !seen.insert(p) {
+            return Err(format!("criterion {p} is named twice"));
+        }
+        out[p as usize - 1].done = done;
+    }
+    Ok(out)
 }
 
 /// Criteria are replaced as a list, but a criterion whose text is unchanged at the same position keeps its done flag.
