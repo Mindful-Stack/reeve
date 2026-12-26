@@ -1021,36 +1021,22 @@ async fn a_merge_and_an_added_blocker_between_its_stories_never_deadlock() {
         .await
         .unwrap();
     let c = ctx();
-    let close = h.close_epic(&c, &from, EpicResolution::Merged, Some(into.clone()), true);
-    let block = async {
-        // Wait for the merge to reach ABC-3 (or, when it never waits there, to finish), then add the edge.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while std::time::Instant::now() < deadline {
-            let waiting: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
-            )
-            .fetch_one(&h.pool)
-            .await
-            .unwrap();
-            if waiting > 0 {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        let added = sqlx::query(
-            "INSERT INTO story_blocks (story_key, blocker_key) VALUES ('ABC-3', 'ABC-12')",
-        )
-        .execute(&mut *blocker)
-        .await;
-        match added {
-            Ok(_) => blocker.commit().await.map(|_| ()),
-            Err(e) => Err(e),
-        }
-    };
-    let (closed, added) = tokio::join!(close, block);
-    added.expect("the blocker is added");
-    let (_, moved) = closed.expect("the merge succeeds");
+    // The merge runs to its end while the blocker holds its key-share lock on ABC-3: the signal is the merge
+    // finishing, so a merge whose lock conflicts with a key share (and so waits on the blocker) times out here.
+    let (_, moved) = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        h.close_epic(&c, &from, EpicResolution::Merged, Some(into.clone()), true),
+    )
+    .await
+    .expect("the merge finishes while the blocker holds ABC-3's key share")
+    .expect("the merge succeeds");
     assert_eq!(moved, vec![three, twelve]);
+    // The blocker's second step, the one that deadlocked with a merge holding ABC-3 against it, then goes through.
+    sqlx::query("INSERT INTO story_blocks (story_key, blocker_key) VALUES ('ABC-3', 'ABC-12')")
+        .execute(&mut *blocker)
+        .await
+        .expect("the blocker is added");
+    blocker.commit().await.unwrap();
 }
 
 /// A close answers the closing time it stored (Postgres keeps microseconds), so the first answer and a replay agree.
