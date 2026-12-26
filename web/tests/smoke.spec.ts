@@ -2135,7 +2135,7 @@ test('a long first column in the story drawer on a wide screen does not hide the
 		criteria: [],
 		labels: [],
 		epic: EPIC,
-		description: `| Finding | A | B | C |\n|---|---|---|---|\n${`| ${sentence} | one | two | three |\n`.repeat(2)}`
+		description: `| Finding | A | B | C | D | E |\n|---|---|---|---|---|---|\n${`| ${sentence} | Opens the group | Shows the map | Buzz | Computes the point | Unbrokenwordthatcannotwrapanywhere |\n`.repeat(2)}`
 	});
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await page.goto(`/board?story=${s.key}`);
