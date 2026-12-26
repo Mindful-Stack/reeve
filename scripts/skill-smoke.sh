@@ -303,7 +303,10 @@ main() {
 
 	log "building reeve-server (static-oidc) and reeve"
 	cargo build -p reeve-server -p reeve --features reeve-server/static-oidc
-	local server="$root/target/debug/reeve-server" reeve="$root/target/debug/reeve"
+	# Where cargo put them: CARGO_TARGET_DIR or a config target-dir moves them off $root/target.
+	local bin
+	bin="$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')/debug"
+	local server="$bin/reeve-server" reeve="$bin/reeve"
 
 	if [[ -z "$use_url" ]]; then
 		log "starting the compose Postgres"
