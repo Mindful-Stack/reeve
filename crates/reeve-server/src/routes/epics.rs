@@ -74,12 +74,13 @@ async fn close(
     let into =
         crate::actions::resolve_opt(&s.handlers, b.merged_into.as_ref(), ItemType::Epic).await?;
     let ctx = c.ctx();
-    let (_, moved) = s
+    let (written, moved) = s
         .handlers
         .close_epic(&ctx, &key, b.resolution, into, b.move_stories)
         .await?;
+    // The epic as this close left it, never a later read another caller's reopen could fall before.
     Ok(ok(EpicClosed {
-        epic: s.handlers.epic_dto(&key, ctx.now).await?,
+        epic: s.handlers.epic_dto_as_written(&written, ctx.now).await?,
         moved,
     }))
 }
@@ -92,8 +93,11 @@ async fn reopen(
 ) -> Result<Json<Response<EpicDto>>, AppError> {
     let key = s.handlers.resolve_ref(&key, ItemType::Epic).await?;
     let ctx = c.ctx();
-    s.handlers.reopen_epic(&ctx, &key).await?;
-    Ok(ok(s.handlers.epic_dto(&key, ctx.now).await?))
+    let written = s.handlers.reopen_epic(&ctx, &key).await?;
+    Ok(ok(s
+        .handlers
+        .epic_dto_as_written(&written, ctx.now)
+        .await?))
 }
 
 /// Advisory findings: computed on read, never stored, never consulted by a move.

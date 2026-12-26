@@ -463,15 +463,28 @@ impl Handlers {
             .map(|s| s.key().clone())
             .collect();
         open.sort_by_key(Key::number);
+        // The story entries are kept and recorded last, after every row lock this close takes: the activity log's
+        // lock is taken by the first entry and held to commit, and a close that held it while it went on to lock
+        // the next story could deadlock with an edit holding that story and waiting for the log.
+        let mut entries: Vec<ActivityRecord> = vec![];
         let moved = match (&merged_into, move_stories, open.is_empty()) {
             (_, _, true) => vec![],
             (Some(target), true, false) => {
+                // Locked in byte key order, the order every other write that locks several stories takes them in
+                // (the todo column's re-rank, the bulk urgency writes), so two such writes queue instead of
+                // deadlocking; answered in key-number order.
+                let mut by_bytes = open;
+                by_bytes.sort_by_key(ToString::to_string);
                 let mut moved = vec![];
-                for k in open {
-                    if self.move_into_epic(&mut tx, c, &k, key, target).await? {
+                for k in by_bytes {
+                    if let Some(entry) = self.move_into_epic(&mut tx, c, &k, key, target).await? {
+                        entries.push(entry);
                         moved.push(k);
                     }
                 }
+                moved.sort_by_key(Key::number);
+                entries
+                    .sort_by_key(|e| e.entity_key.parse::<Key>().map(|k| k.number()).unwrap_or(0));
                 moved
             }
             _ => {
@@ -499,12 +512,10 @@ impl Handlers {
             payload["moved"] =
                 serde_json::json!(moved.iter().map(ToString::to_string).collect::<Vec<_>>());
         }
-        self.activity
-            .record(
-                &mut tx,
-                self.rec(c, "epic", &key.to_string(), "closed", payload),
-            )
-            .await?;
+        entries.push(self.rec(c, "epic", &key.to_string(), "closed", payload));
+        for entry in entries {
+            self.activity.record(&mut tx, entry).await?;
+        }
         tx.commit().await?;
         Ok((with_closure(&cur, Some(closure), version), moved))
     }
@@ -549,9 +560,9 @@ impl Handlers {
         Ok(with_closure(&cur, None, version))
     }
 
-    /// Moves one open story from `from` into `to` on the close's transaction, with the `edited` entry an epic change
-    /// of the story carries. The story was listed before its row was locked: one that has since left `from` or entered
-    /// done is left as it is, and answers false.
+    /// Moves one open story from `from` into `to` on the close's transaction, and answers the `edited` entry an epic
+    /// change of the story carries, for the close to record last. The story was listed before its row was locked: one
+    /// that has since left `from` or entered done is left as it is, and answers None.
     async fn move_into_epic(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -559,10 +570,10 @@ impl Handlers {
         story: &Key,
         from: &Key,
         to: &Key,
-    ) -> Result<bool, HandlerError> {
+    ) -> Result<Option<ActivityRecord>, HandlerError> {
         let s = self.ports.stories.get_story_for_update(tx, story).await?;
         if s.epic() != Some(from) || s.delivery() == DeliveryState::Done {
-            return Ok(false);
+            return Ok(None);
         }
         let next = Story::from_persisted(
             s.key().clone(),
@@ -583,23 +594,17 @@ impl Handlers {
             .stories
             .update_story(tx, &next, None, s.version(), c.now)
             .await?;
-        self.activity
-            .record(
-                tx,
-                self.rec(
-                    c,
-                    "story",
-                    &story.to_string(),
-                    "edited",
-                    serde_json::json!({
-                        "fields": ["epic"],
-                        "from": {"epic": from.to_string()},
-                        "to": {"epic": to.to_string()},
-                    }),
-                ),
-            )
-            .await?;
-        Ok(true)
+        Ok(Some(self.rec(
+            c,
+            "story",
+            &story.to_string(),
+            "edited",
+            serde_json::json!({
+                "fields": ["epic"],
+                "from": {"epic": from.to_string()},
+                "to": {"epic": to.to_string()},
+            }),
+        )))
     }
 
     /// Every epic (of one initiative when given) with its urgency, from one `REPEATABLE READ READ ONLY` snapshot in a

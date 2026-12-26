@@ -185,8 +185,10 @@ impl Handlers {
                 .filter(|e| !e.is_empty()),
             s.labels,
         )?;
+        // Only that the epic exists, here: a replay of a story already imported is answered as existing below, though
+        // its epic has closed since; a new one is refused under the lock (`open_epic_in`).
         if let Some(ek) = &s.epic {
-            self.open_epic(ek).await?;
+            self.ports.epics.get_epic(ek).await?;
         }
         let mut tx = self.pool.begin().await?;
         if let Some(k) = self.imported_as(&mut tx, ItemType::Story, &r).await? {

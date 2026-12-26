@@ -356,12 +356,13 @@ impl Handlers {
             ));
         }
         let mut tx = self.pool.begin().await?;
-        if let Some(ek) = epic.as_ref().filter(|ek| Some(*ek) != cur.epic()) {
-            self.open_epic_in(&mut tx, ek).await?;
-        }
+        // The external reference's lock first, then the epic's row, as a create and the import take them.
         let (r, set) = self
             .set_ref(&mut tx, key, cur.external_ref(), external_ref)
             .await?;
+        if let Some(ek) = epic.as_ref().filter(|ek| Some(*ek) != cur.epic()) {
+            self.open_epic_in(&mut tx, ek).await?;
+        }
         let next = Story::from_persisted(
             cur.key().clone(),
             title,

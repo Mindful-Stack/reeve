@@ -137,8 +137,10 @@ export const FULL = {
 } satisfies Labels;
 
 function render(labels: Labels, r: Reason): string {
-	// The map is keyed by the discriminant, so the entry for r.reason takes exactly r's variant.
-	return (labels[r.reason] as (r: Reason) => string)(r);
+	// The map is keyed by the discriminant, so the entry for r.reason takes exactly r's variant. A newer server's reason
+	// is not in the generated union and has no entry: it reads as `unknown`.
+	const own = Object.hasOwn(labels, r.reason) ? labels[r.reason] : labels.unknown;
+	return (own as (r: Reason) => string)(r);
 }
 
 export const shortLabel = (r: Reason): string => render(SHORT, r);

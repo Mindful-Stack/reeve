@@ -495,27 +495,62 @@ async fn a_story_cannot_be_placed_under_a_closed_epic() {
         .unwrap();
 }
 
-/// Runs `close` paused at its `closed` entry (its locks held, its closing written but not committed), runs `other`
-/// meanwhile, and opens the gate a moment after `other` started, so `other` either waits for the close or has
-/// already finished. Answers both results.
-async fn during_close<A, B>(
+/// Waits until a session of this database waits on a lock: the observable point at which a write has reached a row
+/// or an advisory lock another transaction holds. A barrier instead of a sleep, so a slow start cannot let the write
+/// pass before the lock is held.
+async fn a_write_waits_on_a_lock(pool: &sqlx::PgPool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if waiting > 0 {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no write ever waited on a lock"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+/// Runs `first` paused at its `pause_on` entry (its locks held, its write not committed), then `second`, and opens
+/// the gate once `second` waits on a lock `first` holds. Answers both results.
+async fn while_paused<A, B>(
     sink: &Sink,
+    pool: &sqlx::PgPool,
     pause_on: &'static str,
-    close: impl std::future::Future<Output = A>,
-    other: impl std::future::Future<Output = B>,
+    first: impl std::future::Future<Output = A>,
+    second: impl std::future::Future<Output = B>,
 ) -> (A, B) {
     *sink.pause.lock().unwrap() = Some(pause_on);
-    let second = async {
+    let then = async {
         tokio::time::timeout(std::time::Duration::from_secs(10), sink.entered.notified())
             .await
-            .expect("the close never reached its entry");
-        let (b, ()) = tokio::join!(other, async {
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            .expect("the first write never reached its entry");
+        let (b, ()) = tokio::join!(second, async {
+            a_write_waits_on_a_lock(pool).await;
             sink.release.notify_one();
         });
         b
     };
-    tokio::join!(close, second)
+    tokio::join!(first, then)
+}
+
+/// `while_paused` with the close first: it pauses at its `closed` entry, the last thing it writes, with every lock
+/// it takes held, and `other` must wait for it.
+async fn during_close<A, B>(
+    sink: &Sink,
+    pool: &sqlx::PgPool,
+    pause_on: &'static str,
+    close: impl std::future::Future<Output = A>,
+    other: impl std::future::Future<Output = B>,
+) -> (A, B) {
+    while_paused(sink, pool, pause_on, close, other).await
 }
 
 /// The race on create (GRA-570 review S1): a story created while a close is in flight passed the early open-epic
@@ -528,6 +563,7 @@ async fn a_story_created_during_a_close_waits_for_it_and_is_refused() {
     let e = epic(&h, "Racing").await;
     let (closed, created) = during_close(
         &sink,
+        &h.pool,
         "closed",
         h.close_epic(&ctx(), &e, EpicResolution::Completed, None, false),
         h.create_story(
@@ -562,6 +598,7 @@ async fn a_story_moved_in_during_a_close_waits_for_it_and_is_refused() {
     let s = story(&h, "mover", &other).await;
     let (closed, edited) = during_close(
         &sink,
+        &h.pool,
         "closed",
         h.close_epic(&ctx(), &e, EpicResolution::Dropped, None, false),
         h.edit_story(
@@ -599,17 +636,12 @@ async fn a_merge_leaves_a_story_that_left_the_epic_after_it_was_listed() {
     let away = epic(&h, "Away").await;
     let a = story(&h, "a", &from).await;
     let b = story(&h, "b", &from).await;
-    // The close pauses at the entry for `a`, the first story it moves, holding only `a`'s row; `b` is edited away.
-    let (closed, edited) = during_close(
+    // The edit of `b` pauses at its entry, holding `b`'s row; the close lists `b` as open (the edit is not
+    // committed), then waits for `b`'s row, and finds it moved away once the edit commits.
+    let (edited, closed) = while_paused(
         &sink,
+        &h.pool,
         "edited",
-        h.close_epic(
-            &ctx(),
-            &from,
-            EpicResolution::Merged,
-            Some(into.clone()),
-            true,
-        ),
         h.edit_story(
             &ctx(),
             &b,
@@ -623,6 +655,13 @@ async fn a_merge_leaves_a_story_that_left_the_epic_after_it_was_listed() {
             None,
             None,
             None,
+        ),
+        h.close_epic(
+            &ctx(),
+            &from,
+            EpicResolution::Merged,
+            Some(into.clone()),
+            true,
         ),
     )
     .await;
@@ -691,6 +730,7 @@ async fn a_story_imported_during_a_close_waits_for_it_and_is_refused() {
     .unwrap();
     let (closed, imported) = during_close(
         &sink,
+        &h.pool,
         "closed",
         h.close_epic(&ctx(), &e, EpicResolution::Completed, None, false),
         h.import_story(&ctx(), body),
@@ -713,17 +753,12 @@ async fn a_merge_leaves_a_story_that_entered_done_after_it_was_listed() {
     let into = epic(&h, "Into done").await;
     let a = story(&h, "a", &from).await;
     let b = story(&h, "b", &from).await;
-    // The close pauses at the entry for `a`, holding only `a`'s row; `b` is dropped meanwhile.
-    let (closed, dropped) = during_close(
+    // The drop of `b` pauses at its entry, holding `b`'s row; the close lists `b` as open, waits for its row, and
+    // finds it done once the drop commits.
+    let (dropped, closed) = while_paused(
         &sink,
-        "edited",
-        h.close_epic(
-            &ctx(),
-            &from,
-            EpicResolution::Merged,
-            Some(into.clone()),
-            true,
-        ),
+        &h.pool,
+        "moved",
         h.move_story(
             &ctx(),
             &b,
@@ -731,6 +766,13 @@ async fn a_merge_leaves_a_story_that_entered_done_after_it_was_listed() {
             DeliveryState::Done,
             Some(Resolution::Dropped),
             None,
+        ),
+        h.close_epic(
+            &ctx(),
+            &from,
+            EpicResolution::Merged,
+            Some(into.clone()),
+            true,
         ),
     )
     .await;
@@ -819,4 +861,138 @@ async fn a_replayed_plan_whose_story_sits_under_a_since_closed_epic_resumes() {
     assert_eq!(again.items[0].key, a);
     assert!(!again.items[0].created);
     assert!(again.items[1].created);
+}
+
+/// A Jira import run again after the epic of a story it imported has closed answers that story as existing (lorekeeper
+/// import replay), so the CLI goes on to its comments. Catches an import that refuses the replay at the epic check.
+#[tokio::test]
+async fn a_jira_import_replay_answers_a_story_under_a_since_closed_epic_as_existing() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool);
+    let e = epic(&h, "Imported once").await;
+    let body = || -> reeve_protocol::ImportStory {
+        serde_json::from_value(serde_json::json!({
+            "external_ref": "SCRUM-21", "title": "Legacy done", "kind": "story", "epic": e.to_string(),
+            "description": "", "criteria": [], "owner": null, "labels": [], "delivery": "done",
+            "resolution": "completed"
+        }))
+        .unwrap()
+    };
+    let first = h.import_story(&ctx(), body()).await.unwrap();
+    assert!(first.created);
+    h.close_epic(&ctx(), &e, EpicResolution::Completed, None, false)
+        .await
+        .unwrap();
+    let again = h.import_story(&ctx(), body()).await.unwrap();
+    assert!(!again.created);
+    assert_eq!(again.key, first.key);
+}
+
+/// A resumed plan whose epic an earlier apply created, and which has closed since, is refused before anything is
+/// written. Catches a preflight that checks only epics named by key and lets the plan write its initiative first.
+#[tokio::test]
+async fn a_resumed_plan_whose_own_epic_has_closed_writes_nothing() {
+    let (_db, pool) = common::pg().await;
+    let (h, sink) = mk(pool);
+    let first: reeve_protocol::ApplyPlan = serde_json::from_value(serde_json::json!({
+        "id": "own-epic", "epics": [{"name": "e", "title": "E"}]
+    }))
+    .unwrap();
+    let made = h.apply_plan(&ctx(), first).await.unwrap();
+    let e = made.items[0].key.clone();
+    h.close_epic(&ctx(), &e, EpicResolution::Dropped, None, false)
+        .await
+        .unwrap();
+    let before = item_counts(&h).await;
+    let entries = sink.seen.lock().unwrap().len();
+    let resumed: reeve_protocol::ApplyPlan = serde_json::from_value(serde_json::json!({
+        "id": "own-epic",
+        "initiatives": [{"name": "i", "title": "I", "horizon": "Now"}],
+        "epics": [{"name": "e", "title": "E"}],
+        "stories": [{"name": "s", "title": "S", "epic": "e"}]
+    }))
+    .unwrap();
+    match h.apply_plan(&ctx(), resumed).await {
+        Err(HandlerError::Refused(r)) => assert_eq!(r, vec![Reason::EpicClosed { epic: e }]),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(item_counts(&h).await, before, "nothing written");
+    assert_eq!(sink.seen.lock().unwrap().len(), entries, "no entry written");
+}
+
+/// Erasing a person (kb/ADR-0019 R5, the procedure in `deploy/README.md`) replaces their address in `epics.closed_by`
+/// with a placeholder; the column cannot be blanked on a closed epic, since a closing is kept whole. Catches a
+/// procedure that would set it to null and fail, or a constraint that lets a closing lose who closed it.
+#[tokio::test]
+async fn erasing_a_person_replaces_closed_by_with_a_placeholder() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool);
+    let e = epic(&h, "Erased closer").await;
+    h.close_epic(&ctx(), &e, EpicResolution::Completed, None, false)
+        .await
+        .unwrap();
+    let blank = sqlx::query("UPDATE epics SET closed_by = NULL WHERE closed_by = $1")
+        .bind("dan@example.com")
+        .execute(&h.pool)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        blank.as_database_error().unwrap().code().as_deref(),
+        Some("23514"),
+        "check violation"
+    );
+    let n = sqlx::query("UPDATE epics SET closed_by = $2 WHERE closed_by = $1")
+        .bind("dan@example.com")
+        .bind("erased-1@erased.invalid")
+        .execute(&h.pool)
+        .await
+        .unwrap()
+        .rows_affected();
+    assert_eq!(n, 1);
+    let c = h.epic_dto(&e, ctx().now).await.unwrap().closed.unwrap();
+    assert_eq!(c.by, "erased-1@erased.invalid");
+}
+
+/// A merge locks the stories it moves in byte key order (ABC-12 before ABC-3), the order the todo column's re-rank and
+/// the bulk urgency writes take them in, so two of these writes queue instead of deadlocking (Codex round 3). Seen
+/// from outside: with ABC-12 held elsewhere, the waiting merge holds no lock on ABC-3 yet. Catches a merge that
+/// locks in key-number order, which would hold ABC-3 while it waits for ABC-12.
+#[tokio::test]
+async fn a_merge_locks_its_stories_in_byte_key_order() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool);
+    let from = epic(&h, "Bytes from").await;
+    let into = epic(&h, "Bytes into").await;
+    let three = story(&h, "three", &from).await;
+    assert_eq!(three.to_string(), "ABC-3");
+    for i in 4..=11 {
+        story(&h, &format!("filler{i}"), &into).await;
+    }
+    let twelve = story(&h, "twelve", &from).await;
+    assert_eq!(twelve.to_string(), "ABC-12");
+    let mut holder = h.pool.begin().await.unwrap();
+    sqlx::query("SELECT key FROM stories WHERE key = 'ABC-12' FOR NO KEY UPDATE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let c = ctx();
+    let close = h.close_epic(&c, &from, EpicResolution::Merged, Some(into.clone()), true);
+    let probe = async {
+        a_write_waits_on_a_lock(&h.pool).await;
+        let mut p = h.pool.begin().await.unwrap();
+        let free =
+            sqlx::query("SELECT key FROM stories WHERE key = 'ABC-3' FOR NO KEY UPDATE NOWAIT")
+                .execute(&mut *p)
+                .await;
+        p.rollback().await.unwrap();
+        holder.rollback().await.unwrap();
+        free
+    };
+    let (closed, free) = tokio::join!(close, probe);
+    assert!(
+        free.is_ok(),
+        "the merge held ABC-3 while it waited for ABC-12: {free:?}"
+    );
+    let (_, moved) = closed.unwrap();
+    assert_eq!(moved, vec![three, twelve], "answered in key-number order");
 }

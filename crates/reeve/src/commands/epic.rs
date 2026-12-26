@@ -78,8 +78,8 @@ pub enum Epic {
         #[arg(long)]
         all: bool,
     },
-    /// Close an epic as completed, dropped or merged into another (--into). It leaves `epic ls` and the board and
-    /// keeps its history; `epic show` and search still find it. Refused (exit 2), naming them, while it has stories
+    /// Close an epic as completed, dropped or merged into another (--into). It leaves the default `epic ls` (`--all`
+    /// lists it) and the board's epic picker, and keeps its stories and history; `epic show` and search still find it. Refused (exit 2), naming them, while it has stories
     /// that are not done, unless a merge is given --move-stories. Closing it again the same way changes nothing.
     Close {
         /// Epic key.

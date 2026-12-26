@@ -74,6 +74,11 @@
 	let comments = $state<Comment[]>([]);
 	let activity = $state<ActivityEntry[]>([]);
 	let epics = $state<Epic[]>([]);
+	// The story's own epic when it is closed: it stays the story's until another is picked, but is never offered.
+	const closedParent = $derived.by(() => {
+		const e = epics.find((x) => x.key === story?.epic && x.closed);
+		return e ? { value: e.key, label: `${e.key} ${e.title} (closed)` } : undefined;
+	});
 	let initiatives = $state<Initiative[]>([]);
 	let panel = $state<HTMLElement>();
 	let sprints = $state<Sprints | null>(null);
@@ -839,7 +844,14 @@
 				{#if editing.has('epic')}
 					<span class="name" aria-hidden="true">Epic</span>
 					<form id="drawer-epic-form" onsubmit={saveEpic} onkeydown={cancelOnEscape('epic')}>
-						<Picker label="Epic" options={keyed(openEpics(epics))} bind:value={epic} empty="No epic" disabled={locked('epic')} />
+						<Picker
+							label="Epic"
+							options={keyed(openEpics(epics))}
+							kept={closedParent}
+							bind:value={epic}
+							empty="No epic"
+							disabled={locked('epic')}
+						/>
 						<button type="button" disabled={locked('epic')} onclick={() => cancel('epic')}>Cancel</button>
 						<button type="submit" disabled={busy}>Save</button>
 					</form>

@@ -120,3 +120,133 @@ async fn closing_with_open_stories_is_refused_naming_them() {
     assert_eq!(st, 400, "{b}");
     assert_eq!(b["code"], "validation");
 }
+
+/// The production activity writer, paused once after it records the first entry whose action is `pause_on`: the
+/// activity log's advisory lock and every row lock its transaction took are then held.
+struct GateOverStore {
+    inner: std::sync::Arc<dyn reeve_planning::ActivitySink>,
+    pause_on: std::sync::Mutex<Option<&'static str>>,
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+#[async_trait::async_trait]
+impl reeve_planning::ActivitySink for GateOverStore {
+    async fn record(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        rec: reeve_planning::ActivityRecord,
+    ) -> Result<(), reeve_planning::RepoError> {
+        let hit = {
+            let mut p = self.pause_on.lock().unwrap();
+            let hit = *p == Some(rec.action);
+            if hit {
+                *p = None;
+            }
+            hit
+        };
+        self.inner.record(tx, rec).await?;
+        if hit {
+            self.entered.notify_one();
+            self.release.notified().await;
+        }
+        Ok(())
+    }
+}
+
+/// Waits until a session of this database waits on a lock.
+async fn a_write_waits_on_a_lock(pool: &sqlx::PgPool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if waiting > 0 {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no write ever waited on a lock"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+/// A merge and an edit of one of the stories it moves, with the production activity writer (Codex round 3): the merge
+/// is paused at its first entry, the edit is started and waits on a lock the merge holds, then the merge goes on.
+/// Catches a merge that records a moved story's entry (taking the activity log's lock) before it locks the next
+/// story: the edit then holds that story and waits for the log, the merge waits for the story, and PostgreSQL
+/// aborts one with a deadlock (40P01), an HTTP 500.
+#[tokio::test]
+async fn a_merge_and_an_edit_of_a_story_it_moves_never_deadlock() {
+    let h = harness().await;
+    let from = epic(&h, "Deadlock from").await;
+    let into = epic(&h, "Deadlock into").await;
+    let a = story(&h, "Deadlock a", &from).await;
+    let b = story(&h, "Deadlock b", &from).await;
+    let gate = std::sync::Arc::new(GateOverStore {
+        inner: h.state.handlers.activity.clone(),
+        pause_on: std::sync::Mutex::new(Some("edited")),
+        entered: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+    });
+    let handlers = reeve_planning::Handlers {
+        activity: gate.clone(),
+        ..h.state.handlers.clone()
+    };
+    let ctx = reeve_planning::Ctx {
+        client: None,
+        actor: "dan@example.com".into(),
+        via: reeve_protocol::Via::Interactive,
+        now: chrono::Utc::now(),
+    };
+    let key = |k: &str| -> reeve_protocol::Key { k.parse().unwrap() };
+    let (from_k, into_k, b_k) = (key(&from), key(&into), key(&b));
+    let close = handlers.close_epic(
+        &ctx,
+        &from_k,
+        reeve_protocol::EpicResolution::Merged,
+        Some(into_k),
+        true,
+    );
+    let edit = async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), gate.entered.notified())
+            .await
+            .expect("the merge never reached its entry");
+        let (r, ()) = tokio::join!(
+            handlers.edit_story(
+                &ctx,
+                &b_k,
+                1,
+                Some("Retitled".into()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None
+            ),
+            async {
+                a_write_waits_on_a_lock(&h.state.handlers.pool).await;
+                gate.release.notify_one();
+            }
+        );
+        r
+    };
+    let (closed, edited) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::join!(close, edit)
+    })
+    .await
+    .expect("neither finished");
+    let (_, moved) = closed.expect("the merge succeeds");
+    assert_eq!(moved.len(), 2, "{moved:?}, a = {a}");
+    // The edit read version 1 before the merge committed: a conflict to re-read from, never a database error.
+    match edited {
+        Ok(_) | Err(reeve_planning::HandlerError::Conflict { .. }) => {}
+        Err(e) => panic!("the edit failed with {e:?}"),
+    }
+}

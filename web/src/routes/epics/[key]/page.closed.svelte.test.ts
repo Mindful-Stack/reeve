@@ -60,9 +60,19 @@ const newStory = () => [...document.querySelectorAll('#stories button')].find((b
 
 describe('a closed epic', () => {
 	it('says it was merged, by whom and when, and links the epic it went into', async () => {
-		net.closed = { at: '2026-12-26T09:00:00Z', by: 'dan@example.com', resolution: 'merged', merged_into: 'ABC-9' };
+		// The page formats in the reader's locale and zone; the test fixes both, so the date it shows is known.
+		const local = Date.prototype.toLocaleDateString;
+		const spy = vi
+			.spyOn(Date.prototype, 'toLocaleDateString')
+			.mockImplementation(function (this: Date, _l?: Intl.LocalesArgument, o?: Intl.DateTimeFormatOptions) {
+				return local.call(this, 'en-GB', { ...o, timeZone: 'Pacific/Kiritimati' });
+			});
+		net.closed = { at: '2026-12-26T23:00:00Z', by: 'dan@example.com', resolution: 'merged', merged_into: 'ABC-9' };
 		await open();
+		spy.mockRestore();
 		const b = banner();
+		// 23:00 UTC is the next day at UTC+14: the date shown is the reader's, not the server's.
+		expect(b?.textContent).toContain('on 27 Dec 2026.');
 		expect(b?.textContent).toContain('This epic is closed: merged into ABC-9.');
 		expect(b?.textContent).toContain('dan');
 		expect(b?.querySelector('a')?.getAttribute('href')).toBe('/epics/ABC-9');

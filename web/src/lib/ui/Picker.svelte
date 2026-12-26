@@ -18,7 +18,8 @@
 		onchange,
 		onquery,
 		none = 'No match',
-		more
+		more,
+		kept
 	}: {
 		label: string;
 		options: readonly PickerOption[];
@@ -27,6 +28,9 @@
 		/** Shown in the field while it is empty; never its name, which is `label`. */
 		placeholder?: string;
 		disabled?: boolean;
+		/** The value's own option when it may stay but not be picked again (a story's closed epic, GRA-570): shown as
+		 *  the field's text while it is the value, never listed. Without it, a value not in `options` is listed. */
+		kept?: PickerOption;
 		onchange?: (value: string) => void;
 		/** Called with the text as it is typed. A host that passes it fetches the options for that text itself, so the
 		 *  picker shows the options it is given and narrows nothing: the server may have matched what a label does not
@@ -45,13 +49,15 @@
 	let query = $state('');
 	let active = $state(-1);
 
-	const all = $derived(withCurrent(options, value));
+	const all = $derived(kept?.value === value ? options : withCurrent(options, value));
 	const shown = $derived<readonly PickerOption[]>([
 		...(empty !== undefined && query.trim() === '' ? [{ value: '', label: empty }] : []),
 		...(onquery ? all : narrow(all, query))
 	]);
-	// `withCurrent` holds every non-empty value, so only '' falls through to the empty text.
-	const text = $derived(open ? query : (all.find((o) => o.value === value)?.label ?? empty ?? ''));
+	// `withCurrent` holds every non-empty value but a kept one, so only '' falls through to the empty text.
+	const text = $derived(
+		open ? query : (all.find((o) => o.value === value)?.label ?? (kept?.value === value ? kept.label : undefined) ?? empty ?? '')
+	);
 
 	// The active option stays in sight in a scrolled list (jsdom has no scrollIntoView, hence the optional call).
 	$effect(() => {

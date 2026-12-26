@@ -1428,13 +1428,15 @@ describe('StoryDrawer epic picker and closed epics (GRA-570)', () => {
 		flushSync();
 		await tick();
 		const box = d.querySelector<HTMLInputElement>('input[role="combobox"][aria-label="Epic"]')!;
+		// The closed parent stays the value and is shown as such, but is not offered below.
+		expect(box.value).toBe('RV-3 Old epic (closed)');
 		box.value = '';
 		box.dispatchEvent(new Event('input', { bubbles: true }));
 		box.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
 		flushSync();
 		await tick();
 		const options = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].map((o) => o.textContent!.trim());
-		expect(options.some((o) => o.includes('Open epic'))).toBe(true);
-		expect(options.some((o) => o.includes('Old epic'))).toBe(false);
+		// Every option, by its text: "No epic" and the open epic; the closed parent is not listed even as its bare key.
+		expect(options).toEqual(['No epic', 'RV-2 Open epic']);
 	});
 });
