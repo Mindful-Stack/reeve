@@ -357,7 +357,7 @@ impl Handlers {
         // recorded beside it by `with_ref`). Only a move to another epic or out of one carries values, the epic it
         // left and joined (null for none): it changes which discovery mark and required decisions this story waits
         // on, and a bare `edited` would not tell it from a retitle. Other fields are named, never copied.
-        let fields: Vec<&str> = [
+        let mut fields: Vec<&str> = [
             ("title", title != cur.title()),
             ("description", description != cur.description()),
             ("kind", kind != cur.kind()),
@@ -365,23 +365,39 @@ impl Handlers {
             ("criteria", criteria != cur.criteria()),
             ("owner", owner.as_deref() != cur.owner()),
             ("labels", labels != cur.labels()),
-            ("rank", rank.is_some_and(|r| r != cur.rank())),
         ]
         .into_iter()
         .filter_map(|(field, changed)| changed.then_some(field))
         .collect();
-        let mut payload = serde_json::json!({});
-        if !fields.is_empty() {
-            payload["fields"] = serde_json::json!(fields);
-        }
-        if epic.as_ref() != cur.epic() {
-            payload["from"] = serde_json::json!({"epic": cur.epic().map(ToString::to_string)});
-            payload["to"] = serde_json::json!({"epic": epic.as_ref().map(ToString::to_string)});
-        }
+        let moved_epic = epic.as_ref() != cur.epic();
+        let (left, joined) = (
+            cur.epic().map(ToString::to_string),
+            epic.as_ref().map(ToString::to_string),
+        );
         let mut tx = self.pool.begin().await?;
         let (r, set) = self
             .set_ref(&mut tx, key, cur.external_ref(), external_ref)
             .await?;
+        // A reorder changes a story's rank without bumping its version, so the read above can be stale on rank alone:
+        // compare against the row this transaction locks, where the UPDATE below would have taken its lock anyway.
+        if let Some(r) = rank {
+            let locked = self
+                .ports
+                .stories
+                .get_story_for_update(&mut tx, key)
+                .await?;
+            if r != locked.rank() {
+                fields.push("rank");
+            }
+        }
+        let mut payload = serde_json::json!({});
+        if !fields.is_empty() {
+            payload["fields"] = serde_json::json!(fields);
+        }
+        if moved_epic {
+            payload["from"] = serde_json::json!({"epic": left});
+            payload["to"] = serde_json::json!({"epic": joined});
+        }
         let next = Story::from_persisted(
             cur.key().clone(),
             title,

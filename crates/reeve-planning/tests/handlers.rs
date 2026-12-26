@@ -3387,7 +3387,9 @@ async fn list_stories_costs_the_same_for_three_and_twelve_stories() {
 }
 
 /// The list reads each story's blockers and their titles in one statement, whatever the number of blockers: a list of
-/// stories with none costs what one with five costs (GRA-885). Goes red if the titles are read by a statement of their own.
+/// stories with none costs what one with five costs (GRA-885). The read itself, `blockers_of_many`, is measured too and
+/// is exactly one statement with none and with five: a second query run either way would leave the two list counts
+/// equal (Codex on PR #111). Goes red if the titles are read by a statement of their own.
 #[tokio::test]
 async fn the_story_list_costs_the_same_with_no_blockers_and_with_five() {
     let (_c, pool) = common::pg_counted().await;
@@ -3428,6 +3430,26 @@ async fn the_story_list_costs_the_same_with_no_blockers_and_with_five() {
             .unwrap();
         }
     };
+    // The read alone, on a transaction opened outside the count (its BEGIN and ROLLBACK are statements too).
+    let read_alone = |want: usize| {
+        let (h, pool, keys) = (h.clone(), pool.clone(), keys.clone());
+        async move {
+            let mut tx = pool.begin().await.unwrap();
+            let tx_ref = &mut tx;
+            let read = common::statements(&pool, move || async move {
+                let got = h.ports.reads.blockers_of_many(tx_ref, &keys).await.unwrap();
+                assert_eq!(
+                    got.values().map(Vec::len).sum::<usize>(),
+                    want,
+                    "the control"
+                );
+            })
+            .await;
+            tx.rollback().await.unwrap();
+            // Less what the count costs with nothing in it (its own reset call).
+            read - common::statements(&pool, || async {}).await
+        }
+    };
     list().await; // warm up
     let none = common::statements(&pool, list).await;
     assert_eq!(
@@ -3435,11 +3457,13 @@ async fn the_story_list_costs_the_same_with_no_blockers_and_with_five() {
         vec![],
         "the control: no story is blocked yet"
     );
+    assert_eq!(read_alone(0).await, 1, "no blockers: one statement");
     for b in &keys[1..] {
         h.add_block(&c, &keys[0], b).await.unwrap();
     }
     let five = common::statements(&pool, list).await;
     assert_eq!(none, five);
+    assert_eq!(read_alone(5).await, 1, "five blockers: one statement");
 }
 
 /// The context reads its blockers in a fixed number of statements: five blockers cost what one costs, and they come
@@ -14584,6 +14608,81 @@ async fn a_story_edit_that_moves_it_records_the_epic_it_left_and_joined() {
             }
         }
     }
+}
+
+/// Codex on PR #111: a reorder changes a story's rank without bumping its version, so an edit that read rank r, then
+/// waited while a reorder moved the story to r + 1, and then writes r explicitly, changes the rank. Its entry must
+/// say so: the rank compared is the one the write transaction locked, not the one read before it. Goes red if the
+/// edit compares against its earlier read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_story_edit_compares_rank_with_the_row_it_locked_not_an_earlier_read() {
+    let (_db, pool) = common::pg().await;
+    let (h, sink) = mk(pool.clone());
+    let dan = ctx("dan@example.com", false);
+    let s = h
+        .create_story(
+            &dan,
+            "s",
+            "S",
+            Kind::Story,
+            None,
+            "",
+            vec!["works".into()],
+            vec![],
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let (key, read_rank, version) = (s.key().clone(), s.rank(), s.version());
+
+    // The reorder: the rank moves, the version does not, and it is not committed until the edit has read the row.
+    let mut reorder = pool.begin().await.unwrap();
+    sqlx::query("UPDATE stories SET rank = rank + 1 WHERE key = $1")
+        .bind(key.to_string())
+        .execute(&mut *reorder)
+        .await
+        .unwrap();
+    let edit = tokio::spawn({
+        let (h, dan, key) = (h.clone(), dan.clone(), key.clone());
+        async move {
+            h.edit_story(
+                &dan,
+                &key,
+                version,
+                Some("Retitled".into()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(read_rank),
+                None,
+            )
+            .await
+        }
+    });
+    wait_until_blocked(&pool).await;
+    reorder.commit().await.unwrap();
+    let written = tokio::time::timeout(PAUSE, edit)
+        .await
+        .expect("the edit never finished")
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        written.rank(),
+        read_rank,
+        "the control: the edit wrote the rank it read"
+    );
+    let entry = sink.0.lock().unwrap().last().unwrap().clone();
+    assert_eq!(entry.action, "edited");
+    assert_eq!(
+        entry.payload["fields"],
+        serde_json::json!(["title", "rank"]),
+        "the reorder moved it, so writing the old rank changed it"
+    );
 }
 
 /// GRA-885: a story's `blocked_by_titled` carries each blocker's title beside `blocked_by`, which keeps its keys, in

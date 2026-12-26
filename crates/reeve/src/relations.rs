@@ -34,10 +34,11 @@ pub fn not_a_blocker(
 }
 
 /// A story's blocker as the block prints it: its key, and the story itself when the caller has it (`story
-/// context` does; `story show` has only the key and title `blocked_by` carries).
+/// context` does; `story show` has only the key, and the title `blocked_by_titled` carries).
 pub struct BlockerLine<'a> {
     pub key: &'a Key,
-    /// The blocker's title as the story's own `blocked_by` carries it, printed when `detail` is missing.
+    /// The blocker's title as the story's own `blocked_by_titled` carries it (`blocked_by` has keys only), printed
+    /// when `detail` is missing; empty when an older server sent no titles.
     pub title: &'a str,
     pub detail: Option<&'a StoryDto>,
 }

@@ -53,14 +53,71 @@ fn moved(payload: &Value) -> Option<String> {
     Some(format!("moved{state}{owner}"))
 }
 
-/// An entry's words, as the web's `actionLabel` gives them: a promise's, an edit that moved an item, a move that made
-/// its mover the owner, a blocker added or removed. `key` names the item where a promise's words are not already
-/// about it. `None` for every other action, which reads as the action with spaces.
+/// An item link entry's words: both items and the stored name between them, worded with spaces; without the link
+/// when a field is missing or the name is not one this client knows.
+fn item_link(verb: &str, payload: &Value) -> String {
+    let known = payload
+        .get("type")
+        .and_then(|t| serde_json::from_value::<reeve_protocol::ItemLinkType>(t.clone()).ok());
+    match (
+        known,
+        text(payload, "type"),
+        text(payload, "from"),
+        text(payload, "to"),
+    ) {
+        (Some(_), Some(name), Some(from), Some(to)) => format!(
+            "{verb} item link: {} {} {}",
+            line(from),
+            line(&name.replace('_', " ")),
+            line(to)
+        ),
+        _ => format!("{verb} item link"),
+    }
+}
+
+/// A brief template entry: what happened to which template, from the payload's level and name (never the body).
+fn brief_template(action: &str, payload: &Value) -> Option<String> {
+    let level = text(payload, "level").map_or(String::new(), |l| format!("{} ", line(l)));
+    let name = text(payload, "name").map_or(String::new(), |n| format!(" {}", line(n)));
+    let which = format!("the {level}brief template{name}");
+    Some(match action {
+        "brief_template_created" => format!("created {which}"),
+        "brief_template_edited" => {
+            let from =
+                text(payload, "from").map_or(String::new(), |f| format!(" (was {})", line(f)));
+            format!("edited {which}{from}")
+        }
+        "brief_template_removed" => format!("removed {which}"),
+        "brief_template_default_set" => format!("made {which} the default"),
+        "brief_template_default_cleared" => format!("stopped using {which} as the default"),
+        _ => return None,
+    })
+}
+
+/// An entry's words, as the web's `actionLabel` gives them (`web/src/lib/activity.fixture.json` holds the two in
+/// step): an attachment's file, a promise's, an item link's two items, a web link's title (and URL once removed), a
+/// brief template's, an edit that moved an item, a move that made its mover the owner, a blocker added or removed.
+/// `key` names the item where a promise's words are not already about it. `None` for every other action, which
+/// reads as the action with spaces.
 pub fn words(action: &str, payload: &Value, key: Option<&str>) -> Option<String> {
     if let Some(w) = crate::promise::activity_words(action, payload, key) {
         return Some(w);
     }
+    let named =
+        |field: &str| text(payload, field).map_or(String::new(), |t| format!(" {}", line(t)));
     match action {
+        "attachment_added" => Some(format!("added attachment{}", named("filename"))),
+        "attachment_removed" => Some(format!("deleted attachment{}", named("filename"))),
+        "item_link_added" => Some(item_link("added", payload)),
+        "item_link_removed" => Some(item_link("removed", payload)),
+        "web_link_added" => Some(format!("added web link{}", named("title"))),
+        // A removed web link is listed nowhere any more, so its entry also says where it pointed.
+        "web_link_removed" => Some(format!(
+            "removed web link{}{}",
+            named("title"),
+            text(payload, "url").map_or(String::new(), |u| format!(" ({})", line(u)))
+        )),
+        a if a.starts_with("brief_template_") => brief_template(a, payload),
         "edited" => edit_move(payload),
         "moved" => moved(payload),
         "blocked_by" | "unblocked" => text(payload, "blocker").map(|b| {
@@ -204,6 +261,27 @@ mod tests {
         }
     }
 
+    /// The rows of `web/src/lib/activity.fixture.json`, which the web's `actionLabel` test reads too: an action the
+    /// web words and the CLI does not (or words differently) fails here (Codex on PR #111: web links, item links and
+    /// attachments read as the bare action in the CLI).
+    #[test]
+    fn the_words_match_the_shared_fixture() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../../web/src/lib/activity.fixture.json"))
+                .unwrap();
+        let rows = fixture["rows"].as_array().unwrap();
+        assert!(rows.len() > 20, "the control: the fixture has its rows");
+        for row in rows {
+            let action = row["action"].as_str().unwrap();
+            assert_eq!(
+                words(action, &row["payload"], None).as_deref(),
+                row["words"].as_str(),
+                "{action} {}",
+                row["payload"]
+            );
+        }
+    }
+
     #[test]
     fn a_log_line_gives_when_who_and_what() {
         let e = entry(
@@ -243,13 +321,36 @@ mod tests {
                 json!({"fields": ["epic"], "from": {"epic": "x"}, "to": {"epic": "y"}}),
                 vec!["/1/from/epic", "/1/to/epic"],
             ),
+            (
+                "attachment_added",
+                json!({"filename": "x"}),
+                vec!["/1/filename"],
+            ),
+            (
+                "item_link_added",
+                json!({"type": "follows", "from": "x", "to": "y"}),
+                vec!["/1/from", "/1/to"],
+            ),
+            (
+                "web_link_removed",
+                json!({"title": "x", "url": "y"}),
+                vec!["/1/title", "/1/url"],
+            ),
+            (
+                "brief_template_edited",
+                json!({"level": "x", "name": "y", "from": "z"}),
+                vec!["/1/level", "/1/name", "/1/from"],
+            ),
         ] {
             let one = ("ABC-1".to_string(), payload);
             let seen = assert_one_line(&one, &Paths::none(), |(_, p)| {
-                // `fields` chooses the words, so the helper's hostile copy of it is put back.
+                // `fields` and an item link's `type` choose the words, so the helper's hostile copies are put back.
                 let mut p = p.clone();
                 if p.get("fields").is_some() {
                     p["fields"] = json!(["epic"]);
+                }
+                if action == "item_link_added" {
+                    p["type"] = json!("follows");
                 }
                 words(action, &p, None).expect("these entries have words")
             });

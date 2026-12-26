@@ -120,6 +120,7 @@ fn bounded(context: StoryContextDto) -> StoryContextResult {
         links_omitted: all_links,
         web_links_omitted: all_web_links,
     };
+    fit_blocker_titles(&mut result);
     result.web_links_omitted = bound_web_links(&mut web_links, sent_bytes(&result));
     result.context.story.web_links = web_links;
     result.links_omitted = bound_links(&mut links, sent_bytes(&result));
@@ -132,6 +133,23 @@ fn bounded(context: StoryContextDto) -> StoryContextResult {
 fn cut_blocker_titles(story: &mut StoryDto) {
     for blocker in &mut story.blocked_by_titled {
         cut_bytes(&mut blocker.title, MAX_LINK_TITLE_BYTES);
+    }
+}
+
+/// The titles beside `blocked_by` are optional (a client prints the key when a title is missing), and the blockers'
+/// own have a cut each but no budget together: 20 blockers each blocked by 20 long-titled stories is over 80 KB. So
+/// when the answer, with no link of either list in it yet, is over `tools::MAX_SENT`, the blockers' titles are
+/// dropped, then the story's own. Every `blocked_by` key stays. The links are fitted after, to what is left.
+fn fit_blocker_titles(result: &mut StoryContextResult) {
+    let limit = super::MAX_SENT;
+    if sent_bytes(result) <= limit {
+        return;
+    }
+    for blocker in &mut result.context.blockers {
+        blocker.blocked_by_titled.clear();
+    }
+    if sent_bytes(result) > limit {
+        result.context.story.blocked_by_titled.clear();
     }
 }
 
@@ -231,6 +249,73 @@ mod tests {
                 title.len()
             );
             assert_ne!(title, &long, "the title was cut");
+        }
+    }
+
+    /// Codex on PR #111: the titles beside `blocked_by` have a cut each but no budget together. 20 direct blockers,
+    /// each blocked by the same 20 stories with 200-byte titles, is over 80 KB of nested titles alone, so the answer
+    /// crossed the dispatch limit and the story could not be read at all. The titles are optional: the blockers'
+    /// own go first, then the story's, and every `blocked_by` key stays. Goes red if the last guard refuses it.
+    #[test]
+    fn many_long_blocker_titles_are_dropped_before_the_answer_is_refused() {
+        let title = "t".repeat(MAX_LINK_TITLE_BYTES);
+        let upstream: Vec<String> = (100..120).map(|n| format!("TST-{n}")).collect();
+        let story = |key: &str, blocked_by: &[String]| {
+            json!({
+                "key": key, "title": "A story", "kind": "story", "epic": null, "description": "",
+                "criteria": [], "owner": null, "labels": [], "rank": 0, "blocked_by": blocked_by,
+                "blocked_by_titled": blocked_by.iter().map(|k| json!({"key": k, "title": title})).collect::<Vec<_>>(),
+                "delivery": "todo", "resolution": null, "external_ref": null, "version": 1, "prs": [], "goals": []
+            })
+        };
+        let direct: Vec<String> = (2..22).map(|n| format!("TST-{n}")).collect();
+        let context: StoryContextDto = serde_json::from_value(json!({
+            "story": story("TST-1", &direct), "epic": null, "initiative": null, "required_decisions": [],
+            "blockers": direct.iter().map(|k| story(k, &upstream)).collect::<Vec<_>>(), "comments": [],
+            "readiness": {"ready": true, "reasons": []}, "goals": [], "attachments": []
+        }))
+        .unwrap();
+        let mut untitled = context.clone();
+        untitled.story.blocked_by_titled.clear();
+        for blocker in &mut untitled.blockers {
+            blocker.blocked_by_titled.clear();
+        }
+        let limit = crate::mcp::tools::MAX_SENT;
+        assert!(
+            sent_bytes(&context) > limit,
+            "the control: with every title it is too large"
+        );
+        assert!(
+            sent_bytes(&untitled) < limit,
+            "the control: without titles it fits"
+        );
+
+        let keys =
+            |k: &[reeve_protocol::Key]| k.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let sent = bounded(context);
+        let bytes = sent_bytes(&sent);
+        assert_eq!(
+            crate::mcp::tools::too_large(bytes),
+            None,
+            "the last guard sends it: {bytes} bytes"
+        );
+        let story = &sent.context.story;
+        assert_eq!(keys(&story.blocked_by), direct, "the story's keys stay");
+        assert_eq!(
+            story.blocked_by_titled.len(),
+            20,
+            "the story's own titles fit, so they stay"
+        );
+        for blocker in &sent.context.blockers {
+            assert_eq!(
+                keys(&blocker.blocked_by),
+                upstream,
+                "each blocker's keys stay"
+            );
+            assert!(
+                blocker.blocked_by_titled.is_empty(),
+                "the blockers' titles go first"
+            );
         }
     }
 
