@@ -430,8 +430,8 @@ fn story_check_ticks_the_named_positions_and_sends_the_version_it_read() {
     assert!(text.contains("\n  2. [ ] second"), "{text}");
 }
 
-/// `story uncheck` clears the flags of several positions; an explicit --version is sent as given, not replaced by
-/// the version the read returned (the read is v5, the command says 3). The command always reads, for the criteria.
+/// `story uncheck` clears the flags of several positions; an explicit --version that matches the read is sent
+/// (a differing one is a conflict, tested below). The command always reads, for the criteria.
 #[test]
 fn story_uncheck_unticks_several_positions_and_sends_the_explicit_version() {
     let (url, server) = serve(vec![
@@ -448,7 +448,7 @@ fn story_uncheck_unticks_several_positions_and_sends_the_explicit_version() {
     ]);
     let out = reeve_at(
         &url,
-        &["story", "uncheck", "TST-1", "1", "3", "--version", "3"],
+        &["story", "uncheck", "TST-1", "1", "3", "--version", "5"],
     );
     assert_eq!(
         out.status.code(),
@@ -458,7 +458,7 @@ fn story_uncheck_unticks_several_positions_and_sends_the_explicit_version() {
     );
     let bodies = server.join().unwrap();
     let v: serde_json::Value = serde_json::from_str(&bodies[1]).unwrap();
-    assert_eq!(v["version"], 3, "{}", bodies[1]);
+    assert_eq!(v["version"], 5, "{}", bodies[1]);
     assert_eq!(
         v["criteria"]
             .as_array()
@@ -588,6 +588,22 @@ fn story_check_rejects_zero_non_numbers_and_duplicates() {
     assert_eq!(out.status.code(), Some(1));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("criterion 2 is named twice"), "{err}");
+}
+
+/// An explicit --version that is not the story's is a conflict before any position is judged (as `move_story` checks
+/// the version first): a stale version with an out-of-range position answers `conflict` with `current`, not
+/// `validation`, and writes nothing.
+#[test]
+fn a_stale_version_is_a_conflict_even_with_a_position_out_of_range() {
+    let (out, arrived) = run_recorded(
+        story_with_criteria(7, [false; 3]),
+        &["--json", "story", "check", "TST-1", "9", "--version", "5"],
+    );
+    only_the_read(&arrived);
+    assert_eq!(out.status.code(), Some(1));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["code"], "conflict", "{v}");
+    assert_eq!(v["current"], 7);
 }
 
 /// A conflict on the write is reported as `story mv` reports one when the version was not given: `conflict`, exit 1,

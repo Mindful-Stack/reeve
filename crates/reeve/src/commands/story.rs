@@ -684,6 +684,19 @@ async fn tick(
         crate::client::Outcome::Ok(s) => s,
         other => return Ok(finish(other, json, crate::render::story)),
     };
+    // The version is judged before the positions, as a move judges it: a stale one is a conflict whatever they say.
+    if let Some(v) = version
+        && v != current.version
+    {
+        let out = crate::client::Outcome::<StoryDto>::Error {
+            code: ErrorCode::Conflict,
+            message: "the story changed since it was read".into(),
+            envelope: true,
+            retry_after: None,
+            current: Some(current.version),
+        };
+        return Ok(finish(out, json, crate::render::story));
+    }
     let criteria = match set_done(&key.to_string(), &current.criteria, positions, done) {
         Ok(v) => v,
         Err(message) => {
@@ -697,20 +710,8 @@ async fn tick(
             return Ok(finish(out, json, crate::render::story));
         }
     };
-    // A tick that changes nothing writes nothing; a --version that is not the story's is still a conflict.
+    // A tick that changes nothing writes nothing.
     if criteria == current.criteria {
-        if let Some(v) = version
-            && v != current.version
-        {
-            let out = crate::client::Outcome::<StoryDto>::Error {
-                code: ErrorCode::Conflict,
-                message: "the story changed since it was read".into(),
-                envelope: true,
-                retry_after: None,
-                current: Some(current.version),
-            };
-            return Ok(finish(out, json, crate::render::story));
-        }
         return Ok(finish(
             crate::client::Outcome::Ok(current),
             json,
