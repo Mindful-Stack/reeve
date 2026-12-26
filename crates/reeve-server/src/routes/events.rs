@@ -11,7 +11,6 @@ use axum::{
         sse::{Event, KeepAlive, Sse},
     },
 };
-use chrono::Utc;
 use futures_util::StreamExt;
 use reeve_activity::{AccountEntries, ActivityFilter};
 use serde::Deserialize;
@@ -63,7 +62,7 @@ async fn events(
             // The browser's EventSource reconnects, gets 401 and goes to sign-in.
             // Every batch re-reads the policy (kb/ADR-0015 R5) and is bounded by the newest id read before it, so an
             // entry written after a demotion never reaches the demoted reader. A removal or a load failure ends it.
-            let viewer = match super::activity::Viewer::now(&s, &secret, Utc::now()).await {
+            let viewer = match super::activity::Viewer::now(&s, &secret).await {
                 Ok(Some(viewer)) => viewer,
                 Ok(None) => return None,
                 Err(e) => {

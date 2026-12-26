@@ -37,7 +37,7 @@ async fn list(
         ));
     }
     // The role the extractor read may be older than an entry committed since; the list takes it again, bounded.
-    let viewer = Viewer::now(&s, c.secret(), c.1)
+    let viewer = Viewer::now(&s, c.secret())
         .await?
         .ok_or(AppError::Unauthenticated)?;
     let rows = s
@@ -59,18 +59,15 @@ async fn list(
 
 /// What a reader may see of the log now: the newest id committed before its role was read, and the account entries
 /// that role allows. Reading the id first bounds every page by it, so an entry written after a demotion is never
-/// shown to the demoted reader (ids commit in order). `None` when the secret no longer authenticates.
+/// shown to the demoted reader (ids commit in order). The clock is read after both, so a token that expired while
+/// they waited is refused, not shown entries committed since. `None` when the secret no longer authenticates.
 pub(crate) struct Viewer {
     pub ceiling: i64,
     pub accounts: AccountEntries,
 }
 
 impl Viewer {
-    pub(crate) async fn now(
-        s: &AppState,
-        secret: &str,
-        at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<Option<Self>, AppError> {
+    pub(crate) async fn now(s: &AppState, secret: &str) -> Result<Option<Self>, AppError> {
         let ceiling = s
             .activity
             .max_id()
@@ -78,6 +75,7 @@ impl Viewer {
             .map_err(|e| AppError::Internal(e.into()))?;
         // Re-read, never cached (kb/ADR-0015 R5): the principal carries the role this policy gives now.
         let policy = s.access.load(&s.identity).await?;
+        let at = s.clock.now();
         match reeve_identity::authenticate_api(&*s.tokens, &policy, secret, at).await {
             Ok(p) => Ok(Some(Self {
                 ceiling,

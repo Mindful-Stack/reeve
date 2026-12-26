@@ -7,8 +7,8 @@ use axum::http::Request;
 use common::*;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 const CAROL: &str = "carol@example.com";
@@ -325,11 +325,12 @@ async fn the_stream_follows_a_role_change_while_it_is_open() {
     );
 }
 
-/// An access store that, once armed, reads the policy and then, before handing that now stale policy back, revokes
-/// bob's admin grant and writes an account entry about carol and a sentinel: the race a demotion has with one poll.
+/// An access store that, armed with `n`, lets `n - 1` loads pass and on the `n`th reads the policy and then, before
+/// handing that now stale policy back, revokes bob's admin grant and writes an account entry about carol and a
+/// sentinel: the race a demotion has with one read. 0 is disarmed.
 struct DemoteDuringLoad {
     inner: std::sync::Arc<dyn reeve_identity::AccessStore>,
-    armed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    armed: Arc<AtomicUsize>,
     state: reeve_server::AppState,
     admin_app: axum::Router,
     admin_token: String,
@@ -342,7 +343,11 @@ impl reeve_identity::AccessStore for DemoteDuringLoad {
         floor: &reeve_identity::IdentityConfig,
     ) -> Result<reeve_identity::AccessPolicy, sqlx::Error> {
         let policy = self.inner.load(floor).await?;
-        if self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        let fire = self
+            .armed
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            == Ok(1);
+        if fire {
             let (st, body) = call(
                 &self.admin_app,
                 Some(&self.admin_token),
@@ -417,8 +422,8 @@ impl reeve_identity::AccessStore for DemoteDuringLoad {
 }
 
 /// Bob made admin, and an app whose access store revokes that grant, writes carol's `token_issued` and a sentinel
-/// `demoted` while the next armed policy load is in flight, then hands back the policy that still makes bob admin.
-async fn demoting_app(h: &Harness) -> (axum::Router, Arc<AtomicBool>) {
+/// `demoted` while the armed policy load is in flight, then hands back the policy that still makes bob admin.
+async fn demoting_app(h: &Harness) -> (axum::Router, Arc<AtomicUsize>) {
     let (st, body) = call(
         &h.app,
         Some(&h.admin_token),
@@ -428,7 +433,7 @@ async fn demoting_app(h: &Harness) -> (axum::Router, Arc<AtomicBool>) {
     )
     .await;
     assert_eq!(st, 200, "{body}");
-    let armed = Arc::new(AtomicBool::new(false));
+    let armed = Arc::new(AtomicUsize::new(0));
     let mut racing = h.state.clone();
     racing.access = Arc::new(DemoteDuringLoad {
         inner: h.state.access.clone(),
@@ -456,26 +461,27 @@ async fn an_entry_written_after_a_demotion_never_reaches_the_demoted_stream() {
     .await;
     assert_eq!(res.status(), 200);
     // Armed after the request was authenticated: the stream's first poll is the load that races.
-    armed.store(true, Ordering::SeqCst);
+    armed.store(1, Ordering::SeqCst);
     let mut body = Frames {
         body: res.into_body().into_data_stream(),
         buf: String::new(),
     };
     let got = account_keys(&frames_until(&mut body, "demoted").await);
-    assert!(!armed.load(Ordering::SeqCst), "the race ran");
+    assert_eq!(armed.load(Ordering::SeqCst), 0, "the race ran");
     assert!(
         got.iter().all(|(key, _)| key == "bob@example.com"),
         "{got:?}"
     );
 }
 
-/// Catches a list whose role was read before the entries it returns: the request authenticates bob while he is still
-/// admin, he is demoted and carol gets a token before the query runs, and her entry must not be in his page.
+/// Catches a list that is not bounded by the newest id read before its own policy read: the request authenticates
+/// bob as admin (load 1), the list reads the ceiling and then the policy (load 2), which still makes him admin while
+/// he is demoted and carol gets a token, and her entry must not be in his page.
 #[tokio::test]
 async fn an_entry_written_after_a_demotion_is_not_listed_to_the_demoted_reader() {
     let h = harness().await;
     let (racing_app, armed) = demoting_app(&h).await;
-    armed.store(true, Ordering::SeqCst);
+    armed.store(2, Ordering::SeqCst);
     let (st, body) = call(
         &racing_app,
         Some(&h.victim_token),
@@ -485,19 +491,46 @@ async fn an_entry_written_after_a_demotion_is_not_listed_to_the_demoted_reader()
     )
     .await;
     assert_eq!(st, 200, "{body}");
-    assert!(!armed.load(Ordering::SeqCst), "the race ran");
+    assert_eq!(armed.load(Ordering::SeqCst), 0, "the race ran");
+    // The stale policy still makes bob admin, so entries committed before it was read are his to see; none after.
     let got = account_keys(body["value"].as_array().unwrap());
     assert!(
-        got.iter().all(|(key, _)| key == "bob@example.com"),
+        got.contains(&("dan@example.com".into(), "token_issued".into())),
+        "the list was read as admin: {got:?}"
+    );
+    assert!(
+        !got.iter()
+            .any(|e| e == &(CAROL.into(), "token_issued".into())
+                || e == &("bob@example.com".into(), "admin_revoked".into())),
         "{got:?}"
     );
 }
 
-/// An activity store that records the lower bound (`after_id`) of every stream read, so a test sees where a poll
-/// starts its scan; everything else goes to the real store.
+/// An activity store that publishes the lower bound (`after_id`) of every stream read, so a test sees where a poll
+/// starts its scan, and that, armed, lets an admin's token expire while the newest id is read; everything else goes
+/// to the real store.
 struct RecordScans {
     inner: Arc<dyn reeve_activity::ActivityStore>,
-    lower_bounds: Arc<Mutex<Vec<i64>>>,
+    lower_bounds: tokio::sync::watch::Sender<Vec<i64>>,
+    expire: Option<ExpireDuringCeiling>,
+}
+
+/// Armed, the next `max_id` first moves the fixed clock `by` and issues carol a token (an account entry committed
+/// after that instant), then reads the newest id, which includes her entry.
+struct ExpireDuringCeiling {
+    armed: Arc<AtomicBool>,
+    state: reeve_server::AppState,
+    by: chrono::Duration,
+}
+
+impl RecordScans {
+    fn new(inner: Arc<dyn reeve_activity::ActivityStore>) -> Self {
+        Self {
+            inner,
+            lower_bounds: tokio::sync::watch::Sender::new(Vec::new()),
+            expire: None,
+        }
+    }
 }
 
 impl reeve_activity::ActivityStore for RecordScans {}
@@ -520,11 +553,17 @@ impl reeve_activity::ActivityReader for RecordScans {
         filter: reeve_activity::ActivityFilter,
     ) -> Result<Vec<reeve_activity::ActivityEntry>, reeve_activity::ActivityError> {
         if let Some(after) = filter.after_id {
-            self.lower_bounds.lock().unwrap().push(after);
+            self.lower_bounds.send_modify(|b| b.push(after));
         }
         self.inner.list(filter).await
     }
     async fn max_id(&self) -> Result<i64, reeve_activity::ActivityError> {
+        if let Some(e) = &self.expire
+            && e.armed.swap(false, Ordering::SeqCst)
+        {
+            e.state.clock.advance(e.by);
+            carol_token_on(&e.state).await;
+        }
         self.inner.max_id().await
     }
     async fn list_all_in(
@@ -565,12 +604,10 @@ impl reeve_planning::ActivitySink for RecordScans {
 #[tokio::test]
 async fn an_idle_members_stream_scans_past_hidden_entries_once() {
     let h = harness_patched(|c| c.events.poll_ms = 50).await;
-    let lower_bounds = Arc::new(Mutex::new(Vec::new()));
+    let scans = RecordScans::new(h.state.activity.clone());
+    let mut lower_bounds = scans.lower_bounds.subscribe();
     let mut recording = h.state.clone();
-    recording.activity = Arc::new(RecordScans {
-        inner: h.state.activity.clone(),
-        lower_bounds: lower_bounds.clone(),
-    });
+    recording.activity = Arc::new(scans);
     let app = reeve_server::app(recording);
     let mut bob = open_stream_on(&app, &h.victim_token).await;
     sentinel(&h, "start").await;
@@ -579,14 +616,18 @@ async fn an_idle_members_stream_scans_past_hidden_entries_once() {
         carol_token(&h).await;
     }
     let hidden_tail = h.state.activity.max_id().await.unwrap();
-    // The stream polls only while its body is read: wait on it, so several polls (every 50 ms) run, and none sends.
-    let idle = tokio::time::timeout(Duration::from_millis(500), bob.next()).await;
-    assert!(idle.is_err(), "nothing bob may see was written: {idle:?}");
-    let latest = *lower_bounds.lock().unwrap().last().unwrap();
-    assert_eq!(
-        latest, hidden_tail,
-        "the scan restarts below the hidden tail"
-    );
+    // The stream polls only while its body is read: read it until a poll starts its scan at the hidden tail. A stream
+    // that rescans keeps starting below it, and the generous timeout fails it; nothing may be sent meanwhile.
+    tokio::select! {
+        frame = bob.next() => panic!("nothing bob may see was written: {frame:?}"),
+        scanned = tokio::time::timeout(
+            Duration::from_secs(10),
+            lower_bounds.wait_for(|b| b.contains(&hidden_tail)),
+        ) => {
+            let bounds = scanned.expect("a poll starts at the hidden tail").unwrap().clone();
+            assert!(bounds.iter().all(|&b| b <= hidden_tail), "{bounds:?}");
+        }
+    }
     let (st, body) = call(
         &h.app,
         Some(&h.admin_token),
@@ -602,4 +643,94 @@ async fn an_idle_members_stream_scans_past_hidden_entries_once() {
         after_grant.contains(&(CAROL.into(), "token_issued".into())),
         "{after_grant:?}"
     );
+}
+
+/// An admin token that ends an hour after the harness started, and an app whose activity store lets it expire (and
+/// carol get a token) while the next armed newest-id read is waiting.
+async fn expiring_app(h: &Harness) -> (axum::Router, String, Arc<AtomicBool>) {
+    let policy = h.state.access.load(&h.state.identity).await.unwrap();
+    let log: Arc<dyn reeve_identity::IdentityActivity> = h.state.activity.clone();
+    let token = reeve_identity::issue_token(
+        &h.state.pool,
+        &*h.state.tokens,
+        &*log,
+        &policy,
+        "test",
+        reeve_protocol::Via::Interactive,
+        "dan@example.com",
+        reeve_protocol::TokenKind::Interactive,
+        "short",
+        Some(h.started + chrono::Duration::hours(1)),
+        h.started,
+    )
+    .await
+    .unwrap()
+    .secret;
+    let armed = Arc::new(AtomicBool::new(false));
+    let mut scans = RecordScans::new(h.state.activity.clone());
+    scans.expire = Some(ExpireDuringCeiling {
+        armed: armed.clone(),
+        state: h.state.clone(),
+        by: chrono::Duration::hours(2),
+    });
+    let mut expiring = h.state.clone();
+    expiring.activity = Arc::new(scans);
+    (reeve_server::app(expiring), token, armed)
+}
+
+/// Catches a stream poll that takes its time before the newest id and the policy are read: dan's token expires while
+/// that read waits and carol's entry is committed after it, so the poll must find the token expired and end the
+/// stream, not send her entry.
+#[tokio::test]
+async fn a_token_that_expires_during_a_poll_receives_nothing_committed_after() {
+    let h = harness_patched(|c| c.events.poll_ms = 50)
+        .await
+        .with_fixed_clock();
+    let (app, token, armed) = expiring_app(&h).await;
+    let res = call_raw(
+        &app,
+        Request::get("/api/v1/events")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    // Armed after the stream's start point was read: the first poll's newest-id read is the one that waits.
+    armed.store(true, Ordering::SeqCst);
+    let mut body = Frames {
+        body: res.into_body().into_data_stream(),
+        buf: String::new(),
+    };
+    let mut got = Vec::new();
+    while let Some(frame) = tokio::time::timeout(Duration::from_secs(10), body.next())
+        .await
+        .expect("the stream ends")
+    {
+        got.push(frame);
+    }
+    assert!(!armed.load(Ordering::SeqCst), "the expiry ran");
+    assert!(
+        got.iter().all(|f| !f.contains("event: activity")),
+        "{got:?}"
+    );
+}
+
+/// The same race on the list: the request authenticates dan's token, which then expires while the newest id is read,
+/// so the list must refuse rather than return carol's entry committed after the expiry.
+#[tokio::test]
+async fn a_token_that_expires_during_a_list_is_refused() {
+    let h = harness().await.with_fixed_clock();
+    let (app, token, armed) = expiring_app(&h).await;
+    armed.store(true, Ordering::SeqCst);
+    let (st, body) = call(
+        &app,
+        Some(&token),
+        "GET",
+        "/api/v1/activity?limit=500",
+        None,
+    )
+    .await;
+    assert!(!armed.load(Ordering::SeqCst), "the expiry ran");
+    assert_eq!(st, 401, "{body}");
 }
