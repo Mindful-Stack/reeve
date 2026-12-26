@@ -90,7 +90,8 @@ vi.mock('#lib/api/client.ts', async (orig) => {
 			s.otherReads++;
 			return { ...s.ini, key: 'ABC-2', title: 'Other' };
 		}
-		if (method === 'GET' && path === '/api/v1/epics') return s.epics;
+		// As the server answers (GRA-570): a closed epic only when asked for.
+		if (method === 'GET' && path === '/api/v1/epics') return url.searchParams.get('include_closed') === 'true' ? s.epics : s.epics.filter((e) => !e.closed);
 		if (method === 'GET' && path === '/api/v1/brief-templates') return [];
 		if (method === 'GET' && path === '/api/v1/stories') return s.stories;
 		if (method === 'GET' && path === '/api/v1/activity') return s.activity;
@@ -483,6 +484,26 @@ describe('initiative page: status strip, epic cards and decisions', () => {
 		decision({ id, on, on_type: 'epic', title, decider: 'dan@example.com', check, created_at: '2026-10-31T09:00:00Z' });
 	const st = (key: string, epic: string, delivery: Story['delivery'], reasons: Reason[] = []) =>
 		withReadiness({ key, epic, delivery, title: key }, reasons);
+
+	it("counts a closed epic's stories as the server's progress does, and lists the closed epic folded and marked (GRA-570)", async () => {
+		const closed = { at: '2026-12-26T09:00:00Z', by: 'dan@example.com', resolution: 'merged' as const, merged_into: 'ABC-5' };
+		net.epics = [epic({ key: 'ABC-5', title: 'Hosting', initiative: 'ABC-1' }), epic({ key: 'ABC-6', title: 'Old email', initiative: 'ABC-1', closed })];
+		net.stories = [st('ABC-10', 'ABC-5', 'todo'), st('ABC-12', 'ABC-6', 'done')];
+		await open();
+		const strip = document.body.querySelector('[role="group"][aria-label="Status"]')!;
+		await vi.waitFor(() => {
+			flushSync();
+			expect(strip.textContent).toContain('1 of 2 stories done');
+		});
+		expect(document.getElementById('epics-h')!.textContent!.replace(/\s+/g, ' ').trim()).toBe('Epics 1');
+		const open_ = [...document.body.querySelectorAll('#epics > ul.epic-grid > li')].map((l) => l.querySelector('a')!.textContent);
+		expect(open_).toEqual(['Hosting']);
+		const fold = document.body.querySelector('#epics details.closed-epics')!;
+		expect(fold.hasAttribute('open')).toBe(false);
+		expect(fold.querySelector('summary')!.textContent).toBe('1 closed epic');
+		expect(fold.textContent).toContain('Old email');
+		expect(fold.textContent).toContain('Closed · merged into ABC-5');
+	});
 
 	it('counts each epic from its stories and names what it waits on', async () => {
 		net.epics = [

@@ -32,6 +32,13 @@ pub trait EpicRepo: Send + Sync {
         tx: &mut Transaction<'_, Postgres>,
         keys: &[Key],
     ) -> Result<Vec<Epic>, RepoError>;
+    /// Whether the epic is closed, read with its row locked FOR SHARE: a story placed in it on this transaction then
+    /// waits for a close in flight and sees what it wrote (GRA-570).
+    async fn epic_closed_in(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        key: &Key,
+    ) -> Result<bool, RepoError>;
     /// Writes the epic's closing (`None`: reopens it) and raises its version by one; answers the new version. Only
     /// this statement names the closing columns.
     async fn set_closure(

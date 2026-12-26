@@ -3067,6 +3067,9 @@ export interface components {
             epic: components["schemas"]["Key"];
             /** @enum {string} */
             reason: "epic_closed";
+        } | {
+            /** @enum {string} */
+            reason: "unknown";
         };
         /** @description The check names the record it checked and the decision version it observed, so an out-of-order check never overwrites a relink; the server refuses a result for a reference that has since changed (kb/ADR-0004 R3). */
         RecordCheckResult: {

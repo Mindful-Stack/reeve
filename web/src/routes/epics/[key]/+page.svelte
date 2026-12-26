@@ -671,13 +671,16 @@
 		<section id="stories" aria-labelledby="stories-h">
 			<div class="section-head">
 				<h2 id="stories-h">Stories <span class="count">{stories.length}</span></h2>
-				<button
-					type="button"
-					onclick={() => {
-						storyFormBusy = false;
-						creatingStory = ++storyOpenings;
-					}}>New story</button
-				>
+				<!-- A closed epic takes no story (GRA-570): the server would refuse it. -->
+				{#if !ep.closed}
+					<button
+						type="button"
+						onclick={() => {
+							storyFormBusy = false;
+							creatingStory = ++storyOpenings;
+						}}>New story</button
+					>
+				{/if}
 			</div>
 			{#if stories.length === 0}
 				<p class="muted">No stories yet</p>

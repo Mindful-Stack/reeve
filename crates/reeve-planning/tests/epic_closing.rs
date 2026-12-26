@@ -8,10 +8,14 @@ use reeve_protocol::{DeliveryState, EpicResolution, ItemType, Key, Kind, Reason,
 use std::sync::{Arc, Mutex};
 
 /// Keeps every entry; refuses (after keeping it) one whose action is `refuse`, so a test can see that the write it
-/// belongs to is rolled back with it.
+/// belongs to is rolled back with it; pauses on the first entry whose action is `pause`, inside the write and so while
+/// it holds its locks, until the test opens the gate (the race tests order their writes with it).
 struct Sink {
     seen: Mutex<Vec<ActivityRecord>>,
     refuse: Mutex<Option<&'static str>>,
+    pause: Mutex<Option<&'static str>>,
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
 }
 #[async_trait]
 impl ActivitySink for Sink {
@@ -21,7 +25,19 @@ impl ActivitySink for Sink {
         rec: ActivityRecord,
     ) -> Result<(), RepoError> {
         let refused = *self.refuse.lock().unwrap() == Some(rec.action);
+        let pause = {
+            let mut p = self.pause.lock().unwrap();
+            let hit = *p == Some(rec.action);
+            if hit {
+                *p = None;
+            }
+            hit
+        };
         self.seen.lock().unwrap().push(rec);
+        if pause {
+            self.entered.notify_one();
+            self.release.notified().await;
+        }
         if refused {
             return Err(RepoError::Db(sqlx::Error::Protocol(
                 "the test's sink refuses this entry".into(),
@@ -55,6 +71,9 @@ fn mk(pool: sqlx::PgPool) -> (Handlers, Arc<Sink>) {
     let sink = Arc::new(Sink {
         seen: Mutex::new(vec![]),
         refuse: Mutex::new(None),
+        pause: Mutex::new(None),
+        entered: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
     });
     let h = Handlers {
         ports: make_planning_ports(pool.clone()),
@@ -474,4 +493,186 @@ async fn a_story_cannot_be_placed_under_a_closed_epic() {
     edit(kept, v, None, Some("kept, retitled".into()))
         .await
         .unwrap();
+}
+
+/// Runs `close` paused at its `closed` entry (its locks held, its closing written but not committed), runs `other`
+/// meanwhile, and opens the gate a moment after `other` started, so `other` either waits for the close or has
+/// already finished. Answers both results.
+async fn during_close<A, B>(
+    sink: &Sink,
+    pause_on: &'static str,
+    close: impl std::future::Future<Output = A>,
+    other: impl std::future::Future<Output = B>,
+) -> (A, B) {
+    *sink.pause.lock().unwrap() = Some(pause_on);
+    let second = async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), sink.entered.notified())
+            .await
+            .expect("the close never reached its entry");
+        let (b, ()) = tokio::join!(other, async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            sink.release.notify_one();
+        });
+        b
+    };
+    tokio::join!(close, second)
+}
+
+/// The race on create (GRA-570 review S1): a story created while a close is in flight passed the early open-epic
+/// check, which cannot see the uncommitted close. Catches a create that never looks again under a lock and lands an
+/// open story in a closed epic.
+#[tokio::test]
+async fn a_story_created_during_a_close_waits_for_it_and_is_refused() {
+    let (_db, pool) = common::pg().await;
+    let (h, sink) = mk(pool);
+    let e = epic(&h, "Racing").await;
+    let (closed, created) = during_close(
+        &sink,
+        "closed",
+        h.close_epic(&ctx(), &e, EpicResolution::Completed, None, false),
+        h.create_story(
+            &ctx(),
+            "s-late",
+            "late",
+            Kind::Story,
+            Some(e.clone()),
+            "",
+            vec![],
+            vec![],
+            None,
+            None,
+        ),
+    )
+    .await;
+    closed.unwrap();
+    match created {
+        Err(HandlerError::Refused(r)) => assert_eq!(r, vec![Reason::EpicClosed { epic: e }]),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The race on edit: a story moved into an epic while it is being closed. Catches an edit that only checks before
+/// its transaction.
+#[tokio::test]
+async fn a_story_moved_in_during_a_close_waits_for_it_and_is_refused() {
+    let (_db, pool) = common::pg().await;
+    let (h, sink) = mk(pool);
+    let e = epic(&h, "Shutting").await;
+    let other = epic(&h, "Elsewhere").await;
+    let s = story(&h, "mover", &other).await;
+    let (closed, edited) = during_close(
+        &sink,
+        "closed",
+        h.close_epic(&ctx(), &e, EpicResolution::Dropped, None, false),
+        h.edit_story(
+            &ctx(),
+            &s,
+            1,
+            None,
+            None,
+            None,
+            Some(Some(e.clone())),
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+    )
+    .await;
+    closed.unwrap();
+    match edited {
+        Err(HandlerError::Refused(r)) => assert_eq!(r, vec![Reason::EpicClosed { epic: e }]),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(h.get_story(&s).await.unwrap().epic(), Some(&other));
+}
+
+/// A merge lists the open stories before it locks each one. A story moved out of the epic in between stays where it
+/// was moved, and is not named as moved. Catches a merge that drags it back.
+#[tokio::test]
+async fn a_merge_leaves_a_story_that_left_the_epic_after_it_was_listed() {
+    let (_db, pool) = common::pg().await;
+    let (h, sink) = mk(pool);
+    let from = epic(&h, "From").await;
+    let into = epic(&h, "Into").await;
+    let away = epic(&h, "Away").await;
+    let a = story(&h, "a", &from).await;
+    let b = story(&h, "b", &from).await;
+    // The close pauses at the entry for `a`, the first story it moves, holding only `a`'s row; `b` is edited away.
+    let (closed, edited) = during_close(
+        &sink,
+        "edited",
+        h.close_epic(
+            &ctx(),
+            &from,
+            EpicResolution::Merged,
+            Some(into.clone()),
+            true,
+        ),
+        h.edit_story(
+            &ctx(),
+            &b,
+            1,
+            None,
+            None,
+            None,
+            Some(Some(away.clone())),
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+    )
+    .await;
+    edited.unwrap();
+    let (_, moved) = closed.unwrap();
+    assert_eq!(moved, vec![a.clone()]);
+    assert_eq!(h.get_story(&a).await.unwrap().epic(), Some(&into));
+    assert_eq!(h.get_story(&b).await.unwrap().epic(), Some(&away));
+}
+
+/// Reopening clears the closing, the epic it was merged into included, and the stories the merge moved stay where
+/// they went. Catches a reopen that moves them back or keeps `merged_into`.
+#[tokio::test]
+async fn stories_a_merge_moved_stay_moved_after_a_reopen() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool);
+    let from = epic(&h, "Gone").await;
+    let into = epic(&h, "Kept").await;
+    let a = story(&h, "a", &from).await;
+    h.close_epic(
+        &ctx(),
+        &from,
+        EpicResolution::Merged,
+        Some(into.clone()),
+        true,
+    )
+    .await
+    .unwrap();
+    h.reopen_epic(&ctx(), &from).await.unwrap();
+    assert!(h.epic_dto(&from, ctx().now).await.unwrap().closed.is_none());
+    assert_eq!(h.get_story(&a).await.unwrap().epic(), Some(&into));
+}
+
+/// The Jira import places its stories like a create: never in a closed epic. Catches an importer that checks only
+/// that the epic exists.
+#[tokio::test]
+async fn the_jira_import_does_not_place_a_story_in_a_closed_epic() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool);
+    let e = epic(&h, "Imported into").await;
+    h.close_epic(&ctx(), &e, EpicResolution::Completed, None, false)
+        .await
+        .unwrap();
+    let body: reeve_protocol::ImportStory = serde_json::from_value(serde_json::json!({
+        "external_ref": "SCRUM-11", "title": "Legacy", "kind": "story", "epic": e.to_string(), "description": "",
+        "criteria": [], "owner": null, "labels": [], "delivery": "todo", "resolution": null
+    }))
+    .unwrap();
+    match h.import_story(&ctx(), body).await {
+        Err(HandlerError::Refused(r)) => assert_eq!(r, vec![Reason::EpicClosed { epic: e }]),
+        other => panic!("{other:?}"),
+    }
 }

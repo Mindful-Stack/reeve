@@ -47,6 +47,18 @@ impl EpicRepo for PgPlanningRepo {
         .map(epic_from)
         .collect())
     }
+    async fn epic_closed_in(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        key: &Key,
+    ) -> Result<bool, RepoError> {
+        let closed: Option<Option<DateTime<Utc>>> =
+            sqlx::query_scalar("SELECT closed_at FROM epics WHERE key = $1 FOR SHARE")
+                .bind(key.to_string())
+                .fetch_optional(&mut **tx)
+                .await?;
+        Ok(closed.ok_or(RepoError::NotFound)?.is_some())
+    }
     async fn set_closure(
         &self,
         tx: &mut Transaction<'_, Postgres>,

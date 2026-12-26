@@ -99,7 +99,7 @@ pub fn reason(r: &Reason) -> String {
         Reason::SprintClosed => "the sprint is closed".into(),
         Reason::InteractiveOnly => "only an interactive user may do this".into(),
         Reason::EpicHasOpenStories { stories } => format!(
-            "the epic has open stories; finish, drop or move them first: {}",
+            "the epic has open stories: {}; finish or drop them, or merge with --resolution merged --into <EPIC> --move-stories",
             stories
                 .iter()
                 .map(ToString::to_string)
@@ -107,6 +107,9 @@ pub fn reason(r: &Reason) -> String {
                 .join(", ")
         ),
         Reason::EpicClosed { epic } => format!("epic {epic} is closed; reopen it first"),
+        Reason::Unknown => {
+            "a reason this CLI does not know; update the CLI (`reeve update`)".into()
+        }
     }
 }
 
@@ -2648,7 +2651,7 @@ mod tests {
             reason(&Reason::EpicHasOpenStories {
                 stories: vec!["ABC-7".parse().unwrap(), "ABC-8".parse().unwrap()]
             }),
-            "the epic has open stories; finish, drop or move them first: ABC-7, ABC-8"
+            "the epic has open stories: ABC-7, ABC-8; finish or drop them, or merge with --resolution merged --into <EPIC> --move-stories"
         );
         assert_eq!(
             reason(&Reason::EpicClosed {

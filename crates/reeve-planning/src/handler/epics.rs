@@ -4,7 +4,7 @@ use super::*;
 use crate::domain::promise::{Clock, Promise};
 use crate::domain::{items::*, urgency::Urgency};
 use crate::ports::{DoneWindow, StoryFilter};
-use reeve_protocol::{EpicDto, EpicResolution, ItemType, Key, Reason};
+use reeve_protocol::{DeliveryState, EpicDto, EpicResolution, ItemType, Key, Reason};
 
 /// The move an epic edit wrote: the initiative the epic left and the one it joined (`None`: none).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -466,10 +466,13 @@ impl Handlers {
         let moved = match (&merged_into, move_stories, open.is_empty()) {
             (_, _, true) => vec![],
             (Some(target), true, false) => {
-                for k in &open {
-                    self.move_into_epic(&mut tx, c, k, key, target).await?;
+                let mut moved = vec![];
+                for k in open {
+                    if self.move_into_epic(&mut tx, c, &k, key, target).await? {
+                        moved.push(k);
+                    }
                 }
-                open
+                moved
             }
             _ => {
                 return Err(HandlerError::Refused(vec![Reason::EpicHasOpenStories {
@@ -547,7 +550,8 @@ impl Handlers {
     }
 
     /// Moves one open story from `from` into `to` on the close's transaction, with the `edited` entry an epic change
-    /// of the story carries.
+    /// of the story carries. The story was listed before its row was locked: one that has since left `from` or entered
+    /// done is left as it is, and answers false.
     async fn move_into_epic(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -555,8 +559,11 @@ impl Handlers {
         story: &Key,
         from: &Key,
         to: &Key,
-    ) -> Result<(), HandlerError> {
+    ) -> Result<bool, HandlerError> {
         let s = self.ports.stories.get_story_for_update(tx, story).await?;
+        if s.epic() != Some(from) || s.delivery() == DeliveryState::Done {
+            return Ok(false);
+        }
         let next = Story::from_persisted(
             s.key().clone(),
             s.title().into(),
@@ -592,7 +599,7 @@ impl Handlers {
                 ),
             )
             .await?;
-        Ok(())
+        Ok(true)
     }
 
     /// Every epic (of one initiative when given) with its urgency, from one `REPEATABLE READ READ ONLY` snapshot in a

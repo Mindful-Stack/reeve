@@ -7527,39 +7527,50 @@ fn epic_close_reopen_and_ls_all_reach_their_routes() {
 /// errors (exit 1) before any request. Catches a CLI that leaves them to the server or sends them at all.
 #[test]
 fn epic_close_flags_that_do_not_fit_the_resolution_are_usage_errors() {
-    for args in [
-        &["epic", "close", "TST-4", "--resolution", "merged"][..],
-        &[
-            "epic",
-            "close",
-            "TST-4",
-            "--resolution",
-            "dropped",
-            "--into",
-            "TST-9",
-        ][..],
-        &[
-            "epic",
-            "close",
-            "TST-4",
-            "--resolution",
-            "completed",
-            "--move-stories",
-        ][..],
-        &["epic", "close", "TST-4"][..],
-    ] {
+    let cases: [(&[&str], &str); 4] = [
+        (
+            &["epic", "close", "TST-4", "--resolution", "merged"],
+            "the following required arguments were not provided:\n  --into <EPIC>",
+        ),
+        (
+            &[
+                "epic",
+                "close",
+                "TST-4",
+                "--resolution",
+                "dropped",
+                "--into",
+                "TST-9",
+            ],
+            "error: --into names the epic a merged epic went into: use it with --resolution merged",
+        ),
+        (
+            &[
+                "epic",
+                "close",
+                "TST-4",
+                "--resolution",
+                "completed",
+                "--move-stories",
+            ],
+            "the following required arguments were not provided:\n  --into <EPIC>",
+        ),
+        (
+            &["epic", "close", "TST-4"],
+            "the following required arguments were not provided:\n  --resolution <RESOLUTION>",
+        ),
+    ];
+    for (args, want) in cases {
         let out = reeve_cmd()
             .env("REEVE_URL", "http://127.0.0.1:9")
             .env("REEVE_TOKEN", "reeve_test")
+            .env("NO_COLOR", "1")
             .args(args)
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(1), "{args:?}");
-        assert!(
-            String::from_utf8_lossy(&out.stderr).contains("error:"),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(want), "{args:?}: {err}");
     }
 }
 
@@ -7582,7 +7593,7 @@ fn a_close_refused_for_open_stories_exits_2_naming_them() {
     assert_eq!(out.status.code(), Some(2));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
-        err.contains("the epic has open stories; finish, drop or move them first: TST-7, TST-8"),
+        err.contains("the epic has open stories: TST-7, TST-8; finish or drop them, or merge with --resolution merged --into <EPIC> --move-stories"),
         "{err}"
     );
     let (url, server) = serve(vec![(

@@ -52,6 +52,7 @@ pub fn short(r: &Reason) -> String {
         Reason::InteractiveOnly => "interactive only".into(),
         Reason::EpicHasOpenStories { .. } => "epic has open stories".into(),
         Reason::EpicClosed { epic } => format!("epic {epic} closed"),
+        Reason::Unknown => "unknown reason".into(),
     }
 }
 
@@ -202,6 +203,21 @@ mod tests {
             (Reason::SprintNotDraft, "sprint not draft", false),
             (Reason::SprintClosed, "sprint closed", false),
             (Reason::InteractiveOnly, "interactive only", false),
+            (
+                Reason::EpicHasOpenStories {
+                    stories: vec!["ABC-7".parse().unwrap()],
+                },
+                "epic has open stories",
+                false,
+            ),
+            (
+                Reason::EpicClosed {
+                    epic: "ABC-9".parse().unwrap(),
+                },
+                "epic ABC-9 closed",
+                false,
+            ),
+            (Reason::Unknown, "unknown reason", false),
         ]
     }
 
@@ -228,6 +244,7 @@ mod tests {
             ("ABC-7", "${r.item}"),
             ("ABC-12", "${r.story}"),
             ("kb/ADR-0004", "${r.superseded_by}"),
+            ("ABC-9", "${r.epic}"),
         ];
         for (r, want, _) in every_reason() {
             let mut src = want.to_string();

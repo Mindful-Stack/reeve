@@ -33,6 +33,11 @@ export function pollsChecks(
 	return [...onEpic, ...underInitiative].some((d) => mine.has(d.on) && !!d.record && !d.closed);
 }
 
+/** How an epic was closed, in a few words: `completed`, `dropped` or `merged into <key>` (GRA-570). */
+export function closedWords(c: EpicClosed): string {
+	return c.resolution === 'merged' ? `merged into ${c.merged_into}` : c.resolution;
+}
+
 /** What the page says of a closed epic (GRA-570): how it was closed, and the epic a merged one went into. */
 export function closedSentence(c: EpicClosed): string {
 	switch (c.resolution) {

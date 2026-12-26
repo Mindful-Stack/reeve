@@ -186,7 +186,7 @@ impl Handlers {
             s.labels,
         )?;
         if let Some(ek) = &s.epic {
-            self.ports.epics.get_epic(ek).await?;
+            self.open_epic(ek).await?;
         }
         let mut tx = self.pool.begin().await?;
         if let Some(k) = self.imported_as(&mut tx, ItemType::Story, &r).await? {

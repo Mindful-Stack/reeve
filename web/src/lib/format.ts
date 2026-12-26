@@ -1,4 +1,5 @@
 import { LINK_TYPES, linkTypeText } from '#lib/relations.ts';
+import { glyph } from '#lib/glyphs.ts';
 
 const MINUTE = 60_000;
 const HOUR = 3_600_000;
@@ -150,7 +151,18 @@ export function actionLabel(action: string, payload: unknown, key?: string): str
 	}
 	if (action.startsWith('brief_template_')) return briefTemplateWords(action, payload);
 	if (action === 'edited') return epicMoveWords(payload);
+	if (action === 'closed') return epicClosedWords(payload);
 	return null;
+}
+
+/** A `closed` entry's words when it closed an epic (GRA-570): its payload names the `resolution`, and a merge the
+ *  epic it went into. Null for a sprint's or a decision's `closed`, whose payloads carry no resolution. */
+function epicClosedWords(payload: unknown): string | null {
+	const resolution = payloadField(payload, 'resolution');
+	if (resolution === 'completed' || resolution === 'dropped') return `closed as ${resolution}`;
+	if (resolution !== 'merged') return null;
+	const into = nonEmpty(payloadField(payload, 'merged_into'));
+	return into == null ? 'merged into another epic' : `merged into ${glyph('epic')} ${into}`;
 }
 
 /** An action `actionLabel` has no words for, as people read it: the action with spaces ("goal linked"). */

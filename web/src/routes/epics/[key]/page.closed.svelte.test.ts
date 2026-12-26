@@ -56,6 +56,7 @@ async function open() {
 	});
 }
 const banner = () => document.querySelector('[aria-label="Closed"]');
+const newStory = () => [...document.querySelectorAll('#stories button')].find((b) => b.textContent === 'New story');
 
 describe('a closed epic', () => {
 	it('says it was merged, by whom and when, and links the epic it went into', async () => {
@@ -67,8 +68,17 @@ describe('a closed epic', () => {
 		expect(b?.querySelector('a')?.getAttribute('href')).toBe('/epics/ABC-9');
 	});
 
-	it('says nothing of closing while it is open', async () => {
+	it('says nothing of closing while it is open, and offers New story', async () => {
 		await open();
 		expect(banner()).toBeNull();
+		expect(newStory()).toBeDefined();
+	});
+
+	it('offers no New story: a closed epic takes no story', async () => {
+		net.closed = { at: '2026-12-26T09:00:00Z', by: 'dan@example.com', resolution: 'completed', merged_into: null };
+		await open();
+		expect(banner()).not.toBeNull();
+		expect(document.querySelector('#stories')).not.toBeNull();
+		expect(newStory()).toBeUndefined();
 	});
 });

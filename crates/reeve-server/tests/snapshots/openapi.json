@@ -4718,6 +4718,21 @@
               "reason"
             ],
             "type": "object"
+          },
+          {
+            "description": "A reason added after this client was built: shown as such, never overridable here (the server's `overridable`\non a refusal still says what it allows).",
+            "properties": {
+              "reason": {
+                "enum": [
+                  "unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
           }
         ]
       },
