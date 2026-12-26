@@ -845,6 +845,11 @@
 		border-radius: 6px;
 		padding: 0.5rem 0.75rem;
 	}
+	/* The whole form's width, as the editor's own, so the two briefs compare line for line. */
+	.competing textarea {
+		width: 100%;
+		box-sizing: border-box;
+	}
 	textarea {
 		font: inherit;
 		font-family: var(--mono);
