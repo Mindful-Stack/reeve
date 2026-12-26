@@ -113,17 +113,43 @@ pub fn web_links(links: &[WebLinkDto]) -> Option<String> {
     Some(out)
 }
 
-/// A one-line value as literal inline text at the start of a list item: a leading character that would open a
-/// block inside the item (a list or task marker, `[`, a heading, a quote, a fence, an HTML tag, a setext underline, a
-/// table pipe) or an ordered-list number's `.` or `)` gets a backslash, which CommonMark reads as that character. So a
-/// title such as `- [ ] forged` or `1. [ ] forged` draws no nested task item (GRA-994).
+/// A one-line value as literal inline text at the start of a list item: a leading marker that would open a block
+/// inside the item gets a backslash, which CommonMark reads as that character. Only a marker's shape counts (GRA-994):
+/// a list or task marker followed by a space or the title's end (the URL follows after two spaces), an ordered-list
+/// number's `.` or `)` likewise, a heading's `#`s likewise, a quote's `>`, three backticks or tildes, an HTML tag's
+/// `<`, a thematic break, and a `[` that starts `[ ]`-style task text or a link reference definition. So `- [ ] forged`
+/// and `1. [ ] forged` draw no nested task item, while `1.2.3 release` and `#123` print as typed.
 fn literal(title: &str) -> String {
     let body = title.trim_start_matches(' ');
     let (indent, body) = title.split_at(title.len() - body.len());
+    let ends = |rest: &str| rest.is_empty() || rest.starts_with(' ');
     let digits = body.len() - body.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-    let at = if (1..=9).contains(&digits) && body[digits..].starts_with(['.', ')']) {
+    let hashes = body.len() - body.trim_start_matches('#').len();
+    let run = |c: char| body.len() - body.trim_start_matches(c).len();
+    let thematic = ['-', '*', '_'].into_iter().any(|m| {
+        body.chars().all(|c| c == m || c == ' ') && body.chars().filter(|&c| c == m).count() >= 3
+    });
+    let task = {
+        let mut cs = body.chars();
+        cs.next() == Some('[') && cs.next().is_some() && cs.next() == Some(']') && ends(cs.as_str())
+    };
+    let at = if (1..=9).contains(&digits)
+        && body[digits..].starts_with(['.', ')'])
+        && ends(&body[digits + 1..])
+    {
         digits
-    } else if body.starts_with(['-', '+', '*', '[', '#', '>', '`', '~', '<', '=', '_', '|']) {
+    } else if thematic
+        || (body.starts_with(['-', '+', '*']) && ends(&body[1..]))
+        || ((1..=6).contains(&hashes) && ends(&body[hashes..]))
+        || body.starts_with('>')
+        || run('`') >= 3
+        || run('~') >= 3
+        || (body.starts_with('<')
+            && body[1..]
+                .starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?')))
+        || task
+        || (body.starts_with('[') && body.contains("]:"))
+    {
         0
     } else {
         return title.to_string();
@@ -190,6 +216,38 @@ mod tests {
             web_links(&[web(1, "Report\u{202e}gnp.exe", "https://example.com/a")]).as_deref(),
             Some("web links:\n  - Report\\u{202e}gnp.exe  https://example.com/a")
         );
+    }
+
+    /// A title that only starts with a marker's character, not a marker's shape (a version number, an issue number,
+    /// a negative number, emphasis, a comparison), prints with no backslash: `link ls` and `show` read as typed.
+    #[test]
+    fn an_ordinary_title_prints_without_backslashes() {
+        for title in [
+            "1.2.3 release",
+            "#123",
+            "#hashtag",
+            "-1 degrees",
+            "*bold* move",
+            "+1 from QA",
+            "[draft] Board",
+            "<3 thanks",
+            "> 2 weeks",
+            "`code` notes",
+            "=sum",
+            "|pipe",
+            "__init__",
+            "~home",
+        ] {
+            let printed = web_links(&[web(1, title, "https://example.com/a")]).unwrap();
+            let shown = printed.strip_prefix("web links:\n  - ").unwrap();
+            let expected = format!("{title}  https://example.com/a");
+            if title.starts_with('>') {
+                // A quote marker opens a block with no space after it: always escaped.
+                assert_eq!(shown, format!("\\{expected}"));
+            } else {
+                assert_eq!(shown, expected, "{title}");
+            }
+        }
     }
 
     #[test]

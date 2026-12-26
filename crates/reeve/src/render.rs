@@ -1010,32 +1010,25 @@ pub(crate) fn continued(text: &str, indent: &str) -> String {
 }
 
 /// Stored Markdown (a description, a brief) set into the context document as a blockquote (GRA-994): every line
-/// behind `> `, an empty one behind `>`. A container closes every block inside it when it ends, so whatever the text
-/// leaves open (a code fence, an HTML block, a setext paragraph) ends with the quote and cannot reach the document's
-/// own sections after it, and a heading, a task item or a row in it is quoted, not the document's. The text is
-/// otherwise as written, so it still reads as Markdown: a line's leading tabs become the spaces they stood for (tab
-/// stops every four columns), since behind `> ` a tab reaches only the next stop and a tab-indented code line would
-/// read as a paragraph. The caller passes it through `block` first.
+/// behind `  > `, an empty one behind `  >`. A container closes every block inside it when it ends, so whatever the
+/// text leaves open (a code fence, an HTML block, a setext paragraph) ends with the quote and cannot reach the
+/// document's own sections after it, and a heading, a task item or a row in it is quoted, not the document's. The text
+/// is otherwise as written, so it still reads as Markdown. The prefix is four columns wide, so the text starts on a tab
+/// stop: a tab-indented line is still code and a tab inside a fenced code block stays a tab (a Makefile recipe). The
+/// caller passes it through `block` first.
 fn stored_markdown(text: &str) -> String {
     if text.trim().is_empty() {
         return String::new();
     }
-    let mut out = String::with_capacity(text.len() + text.len() / 8);
+    let mut out = String::with_capacity(text.len() + text.len() / 4);
     for (i, l) in text.lines().enumerate() {
         if i > 0 {
             out.push('\n');
         }
-        out.push('>');
+        out.push_str("  >");
         if !l.is_empty() {
             out.push(' ');
-            let body = l.trim_start_matches([' ', '\t']);
-            let mut column = 0;
-            for c in l[..l.len() - body.len()].chars() {
-                let width = if c == '\t' { 4 - column % 4 } else { 1 };
-                out.extend(std::iter::repeat_n(' ', width));
-                column += width;
-            }
-            out.push_str(body);
+            out.push_str(l);
         }
     }
     out
@@ -2813,7 +2806,11 @@ mod tests {
         // The description, the initiative's brief and the epic's brief, each quoted line by line (GRA-994); the
         // comment's body continues inside its list
         // item, and alone and under a `show` right of its header.
-        assert_eq!(md.matches("> first line\n> second line").count(), 3, "{md}");
+        assert_eq!(
+            md.matches("  > first line\n  > second line").count(),
+            3,
+            "{md}"
+        );
         assert!(md.contains(": first line\n    second line\n"), "{md}");
         assert!(
             comment(&body).ends_with(": first line\n  second line"),
@@ -3467,13 +3464,13 @@ mod tests {
         );
     }
 
-    /// Every line of stored long text sits behind `> ` (an empty one behind `>`), so a reader of the raw text sees
+    /// Every line of stored long text sits behind `  > ` (an empty one behind `  >`), so a reader of the raw text sees
     /// where stored text starts and ends, and a block left open ends with the quote.
     #[test]
     fn long_text_in_the_context_is_quoted_line_by_line() {
         let md = context_with("# Plan\n\nbody\n```\n## Comments", 0);
         assert!(
-            md.contains("\n> # Plan\n>\n> body\n> ```\n> ## Comments\n\n## Readiness\n"),
+            md.contains("\n  > # Plan\n  >\n  > body\n  > ```\n  > ## Comments\n\n## Readiness\n"),
             "{md}"
         );
     }
@@ -3481,8 +3478,8 @@ mod tests {
     /// Text inside the quote still reads as Markdown: headings keep their level, a checklist stays a list of two
     /// task items, indented code is code (by spaces, by one leading tab, and by a tab after two spaces), `- item` over
     /// `---` is a list and a rule (not a heading), and a quote inside it nests. The oracle parses the whole rendered
-    /// document and counts what sits inside the description's quote, so the `> ` prefix itself is under test (a tab
-    /// after it reaches only the next tab stop, two columns, and stops being code).
+    /// document and counts what sits inside the description's quote, so the `  > ` prefix itself is under test (behind
+    /// a two-column `> ` a tab would reach only the next tab stop and stop being code).
     #[test]
     fn quoted_long_text_still_reads_as_markdown() {
         use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
@@ -3532,6 +3529,32 @@ mod tests {
         );
     }
 
+    /// A tab inside fenced code is content, not indentation: a Makefile recipe in a description keeps its literal tab
+    /// (`make` refuses a recipe indented with spaces), in the document parsed whole. Tab-indented code outside a fence
+    /// stays code too, so the quote's prefix must end on a tab stop rather than the text's tabs being rewritten.
+    #[test]
+    fn a_tab_inside_fenced_code_survives_the_quote() {
+        use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+        let md = context_with("```make\nall:\n\techo ok\n```\n\n\tindented", 0);
+        let (mut code, mut in_code) = (vec![], false);
+        for e in Parser::new(&md) {
+            match e {
+                Event::Start(Tag::CodeBlock(_)) => {
+                    in_code = true;
+                    code.push(String::new());
+                }
+                Event::End(TagEnd::CodeBlock) => in_code = false,
+                Event::Text(t) if in_code => code.last_mut().unwrap().push_str(&t),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            code,
+            vec!["all:\n\techo ok\n".to_string(), "indented\n".to_string()],
+            "{md}"
+        );
+    }
+
     /// A brief of nothing but line breaks prints no quote.
     #[test]
     fn a_blank_brief_prints_no_empty_quote() {
@@ -3551,7 +3574,7 @@ mod tests {
     fn the_joiners_survive_in_the_contexts_description() {
         let text = "Family \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}, \u{645}\u{200c}\u{6cc}\u{62e}\u{648}\u{627}\u{647}\u{645}";
         assert_eq!(crate::terminal::block(text), text);
-        assert!(context_with(text, 0).contains(&format!("> {text}\n")));
+        assert!(context_with(text, 0).contains(&format!("\n  > {text}\n")));
     }
 
     /// A context bundle with nothing but its story.
