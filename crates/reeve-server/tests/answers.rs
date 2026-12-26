@@ -335,9 +335,20 @@ async fn a_promise_answers_the_item_as_its_write_left_it() {
     let e = epic(&h, "pr-e").await;
     let between = interleaved(&mut h).await;
     let on = (chrono::Utc::now().date_naive() + chrono::Days::new(60)).to_string();
-    for (table, path, field) in [
-        ("stories", format!("/api/v1/stories/{s}"), "story"),
-        ("epics", format!("/api/v1/epics/{e}"), "epic"),
+    // Where each level's DTO shows its own promise's date.
+    for (table, path, field, own_on) in [
+        (
+            "stories",
+            format!("/api/v1/stories/{s}"),
+            "story",
+            "/promise/on",
+        ),
+        (
+            "epics",
+            format!("/api/v1/epics/{e}"),
+            "epic",
+            "/promise/fact/on",
+        ),
     ] {
         between
             .arm_with(&h, table, "promised", CLEARS_PROMISE)
@@ -352,11 +363,20 @@ async fn a_promise_answers_the_item_as_its_write_left_it() {
         between.assert_fired(&path);
         assert_eq!(tv(&set), (Some("Mine"), Some(1)), "{path}: {set}");
         assert_eq!(
-            set["promise"]["on"], on,
+            set.pointer(own_on).and_then(Value::as_str),
+            Some(on.as_str()),
             "{path}: the promise this write set: {set}"
         );
         landed(&h, &path, 1).await;
 
+        // The other write cleared it: promise again, unarmed, so the clear has one to clear.
+        ok(
+            &h,
+            "POST",
+            &format!("{path}/promise"),
+            Some(json!({"on": on})),
+        )
+        .await;
         between
             .arm_with(&h, table, "promise_cleared", SETS_PROMISE)
             .await;
@@ -412,6 +432,8 @@ async fn an_urgent_mark_answers_the_item_as_its_write_left_it() {
         );
         landed(&h, &path, 1).await;
 
+        // The other write cleared it: mark again, unarmed, so the clear has one to clear.
+        ok(&h, "POST", &format!("{path}/urgent"), Some(json!({}))).await;
         between
             .arm_with(&h, table, "urgent_cleared", SETS_MARK)
             .await;
