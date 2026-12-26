@@ -27,7 +27,7 @@ log "building the client"
 log "building reeve-server (static-oidc) and reeve"
 cargo build -p reeve-server -p reeve --features reeve-server/static-oidc
 # The binaries sit where cargo put them: CARGO_TARGET_DIR or a config target-dir moves them off $root/target.
-bin="$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')/debug"
+bin="$(cargo metadata --format-version 1 --no-deps | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).target_directory))')/debug"
 server="$bin/reeve-server"
 reeve="$bin/reeve"
 

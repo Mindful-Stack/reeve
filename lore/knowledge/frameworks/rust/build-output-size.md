@@ -33,7 +33,7 @@ On 2026-11-14 Rust build output reached about 360 GB on one machine and filled t
    - in the shell;
    - in an editor, e.g. rust-analyzer's `"rust-analyzer.cargo.extraEnv": { "CARGO_INCREMENTAL": "1" }` in VS Code settings.
 
-   When the loop ends, delete `debug/incremental` under the target directory (`$CARGO_TARGET_DIR`, or `target/` when it is unset), which keeps the rest of the warm build.
+   When the loop ends, delete `debug/incremental` under cargo's build directory, which keeps the rest of the warm build. Ask cargo where that is, since `CARGO_TARGET_DIR`, a config `target-dir` or a separate `build.build-dir` can each move it: `cargo metadata --format-version 1 --no-deps` names it as `build_directory`.
 4. **Each checkout or worktree has its own target directory, and it goes when the worktree goes.** Under `/tmp` (a RAM-backed tmpfs) or anywhere shared, point `CARGO_TARGET_DIR` at disk, one directory per worktree (for example under `~/.cache`). Do not rename a target to give it to the next branch: a warm target kept across branches only grows.
 5. **Prune what the profile cannot prevent.** Hash changes still leave stale artifacts. `mise run clean-build` (`cargo clean`) empties the current target. Run it when a build directory is past about 25 GB, after a long-lived branch is rebased onto a different dependency set, and before a worktree is parked. There is no selective cleanup: `cargo-sweep` expects the old `deps` layout, which cargo 1.100's build directory no longer has.
 
