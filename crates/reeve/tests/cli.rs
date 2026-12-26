@@ -182,19 +182,24 @@ fn household() -> tempfile::TempDir {
 /// Makes `<dir>/kb` a clone (origin at `<dir>/origin.git`) whose default branch holds `adrs/0001.md`, accepted, with
 /// `extra_front_matter` (whole lines, each ending in a newline) added to the record's front matter.
 fn household_with(dir: &std::path::Path, extra_front_matter: &str) {
+    household_with_record(
+        dir,
+        "adrs/0001.md",
+        &format!(
+            "---\nid: kb/ADR-0001\nstatus: accepted\nsuperseded_by:\n{extra_front_matter}---\n# Queue\n"
+        ),
+    );
+}
+
+/// Makes `<dir>/kb` a clone (origin at `<dir>/origin.git`) whose default branch holds `content` at `path`.
+fn household_with_record(dir: &std::path::Path, path: &str, content: &str) {
     let kb = dir.join("kb");
     let origin = dir.join("origin.git");
-    std::fs::create_dir_all(kb.join("adrs")).unwrap();
+    std::fs::create_dir_all(kb.join(path).parent().unwrap()).unwrap();
     git(&kb, &["init", "-q", "-b", "main"]);
     git(&kb, &["config", "user.email", "t@example.com"]);
     git(&kb, &["config", "user.name", "t"]);
-    std::fs::write(
-        kb.join("adrs/0001.md"),
-        format!(
-            "---\nid: kb/ADR-0001\nstatus: accepted\nsuperseded_by:\n{extra_front_matter}---\n# Queue\n"
-        ),
-    )
-    .unwrap();
+    std::fs::write(kb.join(path), content).unwrap();
     git(&kb, &["add", "."]);
     git(&kb, &["commit", "-q", "-m", "accept"]);
     git(
@@ -208,8 +213,13 @@ fn household_with(dir: &std::path::Path, extra_front_matter: &str) {
 
 /// Decision 7 as the server returns it, linked to `kb:<path>`.
 fn decision(path: &str, check: serde_json::Value) -> serde_json::Value {
+    decision_for(path, "kb/ADR-0001", check)
+}
+
+/// `decision`, linked to record `record_id`.
+fn decision_for(path: &str, record_id: &str, check: serde_json::Value) -> serde_json::Value {
     serde_json::json!({"id":7,"on":"TST-1","on_type":"story","title":"Pick","decider":"dan@example.com","due":null,"reversibility":null,
-        "record":{"repo":"kb","path":path,"record_id":"kb/ADR-0001"},"pr_url":null,"check":check,
+        "record":{"repo":"kb","path":path,"record_id":record_id},"pr_url":null,"check":check,
         "checked_at":null,"closed":null,"created_at":"2026-10-26T09:00:00Z","version":2})
 }
 
@@ -547,6 +557,56 @@ fn decision_check_posts_the_records_reversibility() {
     let posted: serde_json::Value = serde_json::from_str(&bodies[1]).unwrap();
     assert_eq!(posted["check"]["kind"], "accepted", "{posted}");
     assert_eq!(posted["check"]["reversibility"], "one_way", "{posted}");
+}
+
+/// GRA-578, Codex r119 #4: a real `decision check` against a legacy (Nygard) record posts what it read. With the file
+/// name's, the title's and the link's numbers the same, it posts `accepted`; change the title's number and the same
+/// file posts `id mismatch`. Catches a checker whose legacy reading never reaches the post, or that ignores the title.
+#[test]
+fn decision_check_posts_a_legacy_records_status_and_its_id_mismatch() {
+    let posted_for = |title: &str| {
+        let hh = tempfile::tempdir().unwrap();
+        household_with_record(
+            hh.path(),
+            "adrs/0031-queue.md",
+            &format!("# {title}\n\n## Status\n\nAccepted.\n\n## Context\n\nProposed nothing.\n"),
+        );
+        let (url, server) = serve(vec![
+            (
+                "GET /api/v1/decisions?open_with_record=true",
+                200,
+                ok(serde_json::json!([decision_for(
+                    "adrs/0031-queue.md",
+                    "kb/ADR-0031",
+                    serde_json::json!({"kind":"unchecked"})
+                )])),
+            ),
+            ("POST /api/v1/decisions/7/check", 403, forbidden()),
+        ]);
+        let out = reeve_at(
+            &url,
+            &[
+                "--json",
+                "decision",
+                "check",
+                "--household",
+                hh.path().to_str().unwrap(),
+            ],
+        );
+        let bodies = server.join().unwrap();
+        assert_ne!(
+            out.status.code(),
+            Some(2),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_str::<serde_json::Value>(&bodies[1]).unwrap()["check"].clone()
+    };
+    let same = posted_for("31. Queue");
+    assert_eq!(same["kind"], "accepted", "{same}");
+    let other = posted_for("32. Queue");
+    assert_eq!(other["kind"], "not_accepted", "{other}");
+    assert_eq!(other["status"], "id mismatch", "{other}");
 }
 
 /// The text-mode summary counts the held result apart.

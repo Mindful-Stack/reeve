@@ -266,14 +266,33 @@ pub fn parse_front_matter(content: &str, path: &str) -> Result<FrontMatter, Reco
     })
 }
 
-/// The number in a linked record id (`kb/ADR-0004`, `ADR 4`): its last run of digits, without leading zeros.
+/// The number in a linked record id (`kb/ADR-0004`, `ADR 4`): its last run of ASCII digits, without leading zeros.
 pub fn id_number(id: &str) -> Option<String> {
-    let digits = id.trim_end_matches(|c: char| !c.is_ascii_digit());
-    let start = digits
-        .rfind(|c: char| !c.is_ascii_digit())
-        .map_or(0, |i| i + 1);
-    let run = &digits[start..];
+    let head = id.trim_end_matches(|c: char| !c.is_ascii_digit());
+    // Counted in bytes: ASCII digits are one byte each, so the run starts on a character boundary.
+    let len = head.bytes().rev().take_while(u8::is_ascii_digit).count();
+    let run = &head[head.len() - len..];
     (!run.is_empty()).then(|| strip_zeros(run))
+}
+
+/// JavaScript's `String.prototype.trim()`: WhiteSpace (tab, VT, FF, U+FEFF and the Unicode Zs category) and
+/// LineTerminator (LF, CR, U+2028, U+2029). Rust's `trim()` differs: it keeps U+FEFF and strips U+0085.
+fn js_trim(s: &str) -> &str {
+    s.trim_matches(|c: char| {
+        matches!(
+            c,
+            '\t' | '\u{b}' | '\u{c}' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+                ..='\u{200a}'
+                    | '\u{202f}'
+                    | '\u{205f}'
+                    | '\u{3000}'
+                    | '\u{feff}'
+                    | '\n'
+                    | '\r'
+                    | '\u{2028}'
+                    | '\u{2029}'
+        )
+    })
 }
 
 fn strip_zeros(digits: &str) -> String {
@@ -354,7 +373,7 @@ fn plain_status(content: &str) -> Option<(String, Option<String>)> {
             continue;
         }
         if in_section {
-            let t = line.trim();
+            let t = js_trim(line);
             let end = t
                 .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
                 .unwrap_or(t.len());
@@ -390,6 +409,34 @@ struct Legacy {
 
 const BLOCK_TAGS: [&str; 6] = ["details", "pre", "div", "table", "script", "style"];
 
+/// CommonMark's type-1 HTML blocks: raw text that runs to the line holding any of their end tags, blank lines included.
+const RAW_TAGS: [&str; 4] = ["script", "pre", "style", "textarea"];
+
+/// Whether `text` (indented at most three spaces) opens a type-1 HTML block: `<` and one of `RAW_TAGS`, any case,
+/// then whitespace, `>` or the end of the line.
+fn raw_block_open(text: &str) -> bool {
+    let lower = text.trim_start_matches(' ').to_ascii_lowercase();
+    RAW_TAGS.iter().any(|tag| {
+        lower
+            .strip_prefix('<')
+            .and_then(|r| r.strip_prefix(tag))
+            .is_some_and(|r| {
+                r.chars()
+                    .next()
+                    .is_none_or(|c| c == '>' || c.is_whitespace())
+            })
+    })
+}
+
+/// Whether `line` holds an end tag that closes a type-1 HTML block (`</script>`, `</pre>`, `</style>` or
+/// `</textarea>`, any case: any of them closes any such block).
+fn raw_block_closes(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    RAW_TAGS
+        .iter()
+        .any(|tag| lower.contains(&format!("</{tag}>")))
+}
+
 /// Reads the `## Status` section of a record without front matter, in one pass over its lines. Code fences, indented
 /// code, HTML comments and raw HTML blocks are skipped, so nothing in them is a heading or a status line. The section
 /// is the first level-2 heading named Status (any case); a level 1 or 2 heading or a setext underline ends it.
@@ -398,6 +445,7 @@ fn read_legacy(content: &str) -> Legacy {
     let mut fence: Option<(char, usize)> = None;
     let mut in_comment = false;
     let mut html_depth = 0usize;
+    let mut in_raw = false;
     let mut in_section = false;
     // The status before the previous line, and whether that line was paragraph text: a setext underline turns it into
     // a heading, which is not a status line.
@@ -410,6 +458,12 @@ fn read_legacy(content: &str) -> Legacy {
             if indent < 4 && run >= n && t[run..].trim().is_empty() {
                 fence = None;
             }
+            continue;
+        }
+        // A type-1 HTML block is raw text: no comment, heading or status line inside it, to the line that closes it.
+        if in_raw || (!in_comment && html_depth == 0 && indent < 4 && raw_block_open(raw)) {
+            in_raw = !raw_block_closes(raw);
+            before_prev = None;
             continue;
         }
         // Comments come out of the line first; a line that was only comment does not touch the paragraph state.
@@ -991,13 +1045,14 @@ mod tests {
     async fn reads_a_nygard_record_from_the_default_branch() {
         let f = repo_with(
             P,
-            "# 1. Queue\n\n## Status\n\nAccepted.\n\n## Context\n\nProposed nothing.\n",
+            "# 31. Queue\n\n## Status\n\nAccepted.\n\n## Context\n\nProposed nothing.\n",
         );
         let r = read(&f, P).await.unwrap();
         assert_eq!(
             (r.status.as_str(), r.id, r.has_front_matter),
             ("accepted", None, false)
         );
+        assert_eq!(r.file_numbers, vec!["31", "31"]);
     }
 
     #[test]
@@ -1314,6 +1369,86 @@ mod tests {
         assert_eq!(id_number("kb/ADR-0004").as_deref(), Some("4"));
         assert_eq!(id_number("ADR 4").as_deref(), Some("4"));
         assert_eq!(id_number("gss"), None);
+    }
+
+    /// Codex r119 #1: a multi-byte character right before the number (`ADR–12`, an en dash) is read, not sliced
+    /// inside. Catches a scan that steps one byte past a non-digit and panics, aborting the whole scheduled run.
+    #[test]
+    fn an_id_with_a_multibyte_character_before_its_number_is_read() {
+        assert_eq!(id_number("ADR\u{2013}12").as_deref(), Some("12"));
+        assert_eq!(id_number("ADR\u{2013}0012\u{2013}x").as_deref(), Some("12"));
+        assert_eq!(id_number("\u{e9}7").as_deref(), Some("7"));
+        assert_eq!(id_number("ADR\u{2013}"), None);
+        assert_eq!(id_number("\u{663}"), None);
+    }
+
+    /// Codex r119 #2: the plain reading trims as JavaScript's `String.prototype.trim()` does (Lorekeeper's
+    /// `baseStatus`): WhiteSpace (tab, VT, FF, U+FEFF and the Zs category) and LineTerminator (LF, CR, U+2028,
+    /// U+2029). Catches Rust's `trim()`, which keeps U+FEFF (so a BOM-led `Superseded` line is missed and an earlier
+    /// `Accepted` stands) and strips U+0085, which JavaScript keeps.
+    #[test]
+    fn the_plain_reading_trims_as_javascript_does() {
+        let doc = |ws: &str| format!("## Status\n\nAccepted\n{ws}Superseded by ADR-0009{ws}\n");
+        let trimmed = [
+            "\t", "\u{b}", "\u{c}", " ", "\u{a0}", "\u{1680}", "\u{2000}", "\u{2005}", "\u{200a}",
+            "\u{202f}", "\u{205f}", "\u{3000}", "\u{feff}", "\u{2028}", "\u{2029}", "\r",
+        ];
+        for ws in trimmed {
+            assert_eq!(
+                plain_status(&doc(ws)),
+                Some(("superseded".into(), Some("ADR-0009".into()))),
+                "{ws:?} is trimmed by JavaScript"
+            );
+        }
+        for ws in ["\u{85}", "\u{180e}", "\u{200b}"] {
+            assert_eq!(
+                plain_status(&doc(ws)),
+                Some(("accepted".into(), None)),
+                "{ws:?} is not trimmed by JavaScript"
+            );
+        }
+        // The parity fixture through the whole reading: the careful reading skips the BOM-led line, the plain one sees
+        // it, so the record is superseded, as Lorekeeper reads it.
+        let f = parse_record(
+            "## Status\n\nAccepted\n\u{feff}Superseded by ADR-0009\n",
+            "p",
+        )
+        .unwrap();
+        assert_eq!(
+            (f.status.as_str(), f.superseded_by.as_deref()),
+            ("superseded", Some("ADR-0009"))
+        );
+    }
+
+    /// Codex r119 #3: a CommonMark type-1 HTML block (`<script>`, `<pre>`, `<style>`, `<textarea>`, any case, with or
+    /// without attributes) runs to the line holding any of their end tags, and nothing in it is a status line. Catches
+    /// a reader that knows only some block tags and reads `Accepted` inside a `<textarea>`.
+    #[test]
+    fn a_type_one_html_block_is_not_read() {
+        for d in [
+            "## Status\n\nProposed\n\n<textarea>\nAccepted\n</textarea>\n",
+            "## Status\n\nProposed\n<TEXTAREA rows=3>\nAccepted\n</TextArea>\n",
+            "## Status\n\nProposed\n\n<textarea\nAccepted\n</textarea>\n",
+            "## Status\n\nProposed\n\n<script type=\"x\">\nAccepted\n\nAccepted\n</script>\n",
+            "## Status\n\nProposed\n\n<style>\n<!--\nAccepted\n</style>\n",
+            "## Status\n\nProposed\n\n<pre>\n\nAccepted\n</pre>\n",
+            "## Status\n\nProposed\n\n  <textarea>\nAccepted\n</style> ends it too\n",
+        ] {
+            assert_eq!(nygard(d).as_deref(), Some("proposed"), "{d:?}");
+        }
+        // The block ends on the line with the end tag, so the next line is read again; `<textareas>` opens nothing.
+        assert_eq!(
+            nygard("## Status\n\n<textarea>x</textarea>\nAccepted\n").as_deref(),
+            Some("accepted")
+        );
+        assert_eq!(
+            nygard("## Status\n\n<textarea>\nx\n</textarea>\n\nAccepted\n").as_deref(),
+            Some("accepted")
+        );
+        assert_eq!(
+            nygard("## Status\n\n<textareas>\n\nAccepted\n").as_deref(),
+            Some("accepted")
+        );
     }
 
     /// N3: neither front matter nor a Status section is its own reading, not "unparsable front matter".

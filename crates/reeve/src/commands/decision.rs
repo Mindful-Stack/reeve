@@ -568,10 +568,10 @@ fn valid_record_path(path: &str) -> Result<(), String> {
 fn record_result(r: crate::git::RecordStatus, record_id: &str) -> CheckResult {
     // Front matter names the record. A legacy record has no id, so the numbers of its file name and title are compared
     // with the linked id's instead; with no number in either, the path alone is the identity.
-    let link_number = crate::git::id_number(record_id);
     let wrong_record = if r.has_front_matter {
         r.id.as_deref() != Some(record_id.trim())
     } else {
+        let link_number = crate::git::id_number(record_id);
         r.file_numbers
             .iter()
             .any(|n| Some(n) != link_number.as_ref())
@@ -952,6 +952,34 @@ mod tests {
         assert_eq!(record_result(rec(&["5", "4"]), "ADR-0004"), mismatch);
         assert_eq!(record_result(rec(&["5"]), "ADR-0004"), mismatch);
         assert_eq!(record_result(rec(&["4"]), "no-number"), mismatch);
+    }
+
+    /// Codex r119 #1: a linked id with an en dash before its number (`ADR–12`) is judged, never a panic that aborts the
+    /// run. A front-matter record compares its id as text, so it never reads the link's number at all.
+    #[test]
+    fn a_link_with_a_multibyte_character_before_its_number_is_judged() {
+        let rec = |front_matter: bool, nums: &[&str]| crate::git::RecordStatus {
+            id: front_matter.then(|| "ADR\u{2013}12".into()),
+            status: "accepted".into(),
+            superseded_by: None,
+            reversibility: None,
+            has_front_matter: front_matter,
+            file_numbers: nums.iter().map(|s| s.to_string()).collect(),
+            commit: "c".into(),
+        };
+        let accepted = CheckResult::Accepted {
+            commit: "c".into(),
+            reversibility: None,
+        };
+        assert_eq!(record_result(rec(true, &[]), "ADR\u{2013}12"), accepted);
+        assert_eq!(
+            record_result(rec(false, &["12"]), "ADR\u{2013}12"),
+            accepted
+        );
+        assert!(matches!(
+            record_result(rec(false, &["13"]), "ADR\u{2013}12"),
+            CheckResult::NotAccepted { status, .. } if status == "id mismatch"
+        ));
     }
 
     /// R2: the record's own reversibility rides along on the result, accepted or not.
