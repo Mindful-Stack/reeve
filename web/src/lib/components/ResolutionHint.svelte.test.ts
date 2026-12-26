@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// GRA-1058: done straight from todo offers only "dropped" (kb/ADR-0002 R4); the dialog says why and offers In progress.
+// GRA-1058: done straight from todo offers only "dropped" (kb/ADR-0002 R4); the dialog says why and offers in progress.
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it } from 'vitest';
 import ResolutionHint from './ResolutionHint.svelte';
@@ -19,7 +19,7 @@ function open(from: 'todo' | 'in_progress' | 'in_review' | 'testing' | 'done') {
 }
 
 describe('ResolutionHint', () => {
-	it('from todo, explains why completed is missing and moves to In progress on click', () => {
+	it('from todo, explains why completed is missing and moves to in progress on click', () => {
 		const moved = open('todo');
 		expect(document.body.textContent).toContain('Only an item in progress, in review or testing can be completed. From todo, only dropped is offered.');
 		const b = document.body.querySelector('button')!;

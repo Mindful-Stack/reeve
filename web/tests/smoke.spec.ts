@@ -2135,12 +2135,14 @@ test('a long first column in the story drawer on a wide screen does not hide the
 		criteria: [],
 		labels: [],
 		epic: EPIC,
-		description: `| Finding | A | B | C | D | E |\n|---|---|---|---|---|---|\n${`| ${sentence} | Opens the group | Shows the map | Buzz | Computes the point | Unbrokenwordthatcannotwrapanywhere |\n`.repeat(2)}`
+		description: `| Finding | A | B | C |\n|---|---|---|---|\n${`| ${sentence} | x | y | z |\n`.repeat(2)}`
 	});
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await page.goto(`/board?story=${s.key}`);
 	const wrap = page.locator('[data-testid="story-drawer"] .brief [data-table-scroll]');
-	await expect(wrap).toHaveAttribute('tabindex', '0');
+	// Short columns beside a long sentence: under the old viewport-only cap the sentence took 597px of a 520px area.
+	const first = await wrap.evaluate((w) => w.querySelector('tr')!.firstElementChild!.getBoundingClientRect().width / w.clientWidth);
+	expect(first, 'the first column leaves room for the rest').toBeLessThan(0.6);
 	await expectEveryColumnReachable(wrap);
 });
 
@@ -2159,7 +2161,7 @@ test('the board\'s card menu: Move to done from todo shows the hint, and its but
 	expect(await deliveryOf(page, s.key)).toBe('in_progress');
 });
 
-test('moving a ready story from todo to done explains the rule and moves it to In progress instead', async ({ page }) => {
+test('moving a ready story from todo to done explains the rule and moves it to in progress instead', async ({ page }) => {
 	const s = await post<{ key: string }>(page, '/api/v1/stories', {
 		idempotency_key: crypto.randomUUID(), title: `Done hint smoke ${crypto.randomUUID().slice(0, 6)}`, kind: 'chore', criteria: ['it moves'], labels: [], epic: EPIC
 	});
