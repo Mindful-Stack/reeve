@@ -499,6 +499,10 @@ async fn ready_epic(h: &Handlers, c: &Ctx) -> reeve_protocol::Key {
     epic.key().clone()
 }
 
+fn blocker_keys(b: &[reeve_protocol::BlockerDto]) -> Vec<Key> {
+    b.iter().map(|b| b.key.clone()).collect()
+}
+
 fn count(sink: &MemSink, action: &str, key: &str) -> usize {
     sink.0
         .lock()
@@ -2055,7 +2059,7 @@ async fn story_dtos_in_assembles_and_matches_story_dto() {
         batched[0]
             .blocked_by
             .iter()
-            .map(ToString::to_string)
+            .map(|b| b.key.to_string())
             .collect::<Vec<_>>(),
         ["ABC-9", "ABC-10"]
     );
@@ -2072,7 +2076,10 @@ async fn story_dtos_in_assembles_and_matches_story_dto() {
         })
         .collect();
     assert_eq!(blocked_by_reasons, ["ABC-9", "ABC-10"]);
-    assert_eq!(batched[3].blocked_by, vec![stories[1].key().clone()]);
+    assert_eq!(
+        blocker_keys(&batched[3].blocked_by),
+        vec![stories[1].key().clone()]
+    );
     assert_eq!(
         batched[0].prs.iter().map(|p| p.number).collect::<Vec<_>>(),
         [3, 7]
@@ -3442,7 +3449,7 @@ async fn story_context_costs_the_same_for_one_and_five_blockers() {
             .collect::<Vec<_>>(),
         blockers
     );
-    assert_eq!(ctx_dto.story.blocked_by, blockers);
+    assert_eq!(blocker_keys(&ctx_dto.story.blocked_by), blockers);
     assert_eq!(ctx_dto.story.urgent_sources.len(), 1, "the mark is active");
     assert_eq!(ctx_dto.comments.len(), 1);
     assert_eq!(ctx_dto.required_decisions.len(), 2);
@@ -3513,7 +3520,7 @@ async fn list_pairs_each_story_with_its_own_readiness() {
             owner: None,
         }]
     );
-    assert_eq!(s_row.story.blocked_by, vec![b.clone()]);
+    assert_eq!(blocker_keys(&s_row.story.blocked_by), vec![b.clone()]);
     assert!(find(&list, &a).readiness.ready);
     assert!(find(&list, &b).readiness.ready);
 
@@ -3540,7 +3547,11 @@ async fn list_pairs_each_story_with_its_own_readiness() {
         .unwrap();
     let s_row = find(&list, &s);
     assert!(s_row.readiness.ready, "{:?}", s_row.readiness);
-    assert_eq!(s_row.story.blocked_by, vec![b.clone()], "the edge stays");
+    assert_eq!(
+        blocker_keys(&s_row.story.blocked_by),
+        vec![b.clone()],
+        "the edge stays"
+    );
 }
 
 /// The snapshot fixture: story S under an epic with discovery and a criterion, blocked by B (todo); story T (todo,
@@ -3719,7 +3730,7 @@ async fn list_stories_reads_one_snapshot() {
     assert!(row(&s).readiness.ready);
     assert_eq!(row(&s).story.prs.len(), 1);
     assert_eq!(row(&b).story.delivery, DeliveryState::Done);
-    assert_eq!(row(&t).story.blocked_by, vec![s.clone()]);
+    assert_eq!(blocker_keys(&row(&t).story.blocked_by), vec![s.clone()]);
     assert_eq!(
         row(&t).readiness.reasons,
         vec![Reason::BlockedBy {
@@ -4709,7 +4720,7 @@ async fn remove_block_deletes_one_edge_and_logs_unblocked_last() {
 
     let dto = h.story_dto(s.key(), Utc::now()).await.unwrap();
     assert_eq!(
-        dto.blocked_by,
+        blocker_keys(&dto.blocked_by),
         vec![c.key().clone()],
         "only the named edge goes"
     );
@@ -5436,7 +5447,8 @@ async fn decision_queue_costs_the_same_for_few_and_many() {
     q().await; // warm up: prepared statements, catalog caches
     let few = common::statements(&pool, q).await;
     // Measured before the readiness queue (GRA-611): discovery rows add no statement (spec §5).
-    assert_eq!(few, 18, "the counter measured {few} statements");
+    // 18 plus the one statement that reads the blockers' titles (GRA-885), however many blockers there are.
+    assert_eq!(few, 19, "the counter measured {few} statements");
     seed_board(&h, "b", 9, 100).await;
     seed_board(&h, "c", 4, 200).await;
     let many = common::statements(&pool, q).await;
@@ -13967,7 +13979,7 @@ async fn a_story_dto_as_written_keeps_the_written_story_and_reads_the_rest() {
         "not in the aggregate: read from the store"
     );
     assert_eq!(
-        dto.blocked_by,
+        blocker_keys(&dto.blocked_by),
         vec![blocker.key().clone()],
         "another table: read from the store"
     );
@@ -14376,4 +14388,201 @@ async fn a_replayed_plan_and_a_single_create_never_wait_on_the_idempotency_lock(
         "known limit, not wanted (GRA-984): a single create under a plan's key at another level is not stopped"
     );
     holder.rollback().await.unwrap();
+}
+
+/// GRA-771: a move that makes its mover the owner (kb/ADR-0027 R6) names the new owner in the `moved` entry; a move that
+/// keeps the owner it found logs as before. Goes red if the entry stops carrying `owner`.
+#[tokio::test]
+async fn a_move_that_assigns_the_mover_as_owner_names_the_owner_in_its_entry() {
+    let (_db, pool) = common::pg().await;
+    let (h, sink) = mk(pool);
+    let (dan, ann) = (ctx("dan@example.com", false), ctx("ann@example.com", false));
+    let epic = ready_epic(&h, &dan).await;
+    let mk_story = |case: &'static str| {
+        let (h, dan, epic) = (h.clone(), dan.clone(), epic.clone());
+        async move {
+            h.create_story(
+                &dan,
+                case,
+                "S",
+                Kind::Story,
+                Some(epic),
+                "",
+                vec!["works".into()],
+                vec![],
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+        }
+    };
+    let last_moved = |key: &Key| {
+        sink.0
+            .lock()
+            .unwrap()
+            .iter()
+            .rfind(|a| a.action == "moved" && a.entity_key == key.to_string())
+            .unwrap()
+            .clone()
+    };
+    let s = mk_story("unowned").await;
+    h.move_story(&ann, s.key(), 1, DeliveryState::InProgress, None, None)
+        .await
+        .unwrap();
+    assert_eq!(last_moved(s.key()).payload["owner"], "ann@example.com");
+
+    // An owned story keeps its owner when someone else moves it: nothing to name.
+    let s = mk_story("owned").await;
+    let s = h
+        .edit_story(
+            &dan,
+            s.key(),
+            1,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(Some("dan@example.com".into())),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    h.move_story(&ann, s.key(), 2, DeliveryState::InProgress, None, None)
+        .await
+        .unwrap();
+    assert!(last_moved(s.key()).payload.get("owner").is_none());
+}
+
+/// GRA-905: a story edit that moves it to another epic or out of one records the epic it left and joined; one that
+/// does not move it keeps the empty payload. Goes red if the entry stays bare.
+#[tokio::test]
+async fn a_story_edit_that_moves_it_records_the_epic_it_left_and_joined() {
+    let (_db, pool) = common::pg().await;
+    let (h, sink) = mk(pool);
+    let dan = ctx("dan@example.com", false);
+    let a = ready_epic(&h, &dan).await;
+    let b = h
+        .create_epic(&dan, "other", "Other", None, "", None)
+        .await
+        .unwrap()
+        .key()
+        .clone();
+    let s = h
+        .create_story(
+            &dan,
+            "s",
+            "S",
+            Kind::Story,
+            Some(a.clone()),
+            "",
+            vec!["works".into()],
+            vec![],
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let key = s.key().clone();
+    let name = |k: Option<&Key>| serde_json::json!({"epic": k.map(ToString::to_string)});
+    // (the title sent, the epic sent, the move expected as (left, joined))
+    type Step<'a> = (
+        Option<&'a str>,
+        Option<Option<Key>>,
+        Option<(Option<&'a Key>, Option<&'a Key>)>,
+    );
+    let steps: Vec<Step> = vec![
+        (Some("Retitled"), None, None),
+        (None, Some(Some(a.clone())), None),
+        (None, Some(Some(b.clone())), Some((Some(&a), Some(&b)))),
+        (None, Some(None), Some((Some(&b), None))),
+        (None, Some(Some(a.clone())), Some((None, Some(&a)))),
+    ];
+    for (n, (title, epic, expected)) in steps.into_iter().enumerate() {
+        let version = s.version() + n as i64;
+        h.edit_story(
+            &dan,
+            &key,
+            version,
+            title.map(String::from),
+            None,
+            None,
+            epic,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let entry = sink.0.lock().unwrap().last().unwrap().clone();
+        assert_eq!(entry.action, "edited", "step {n}");
+        match expected {
+            Some((from, to)) => {
+                assert_eq!(
+                    entry.payload["fields"],
+                    serde_json::json!(["epic"]),
+                    "step {n}"
+                );
+                assert_eq!(entry.payload["from"], name(from), "step {n}");
+                assert_eq!(entry.payload["to"], name(to), "step {n}");
+            }
+            None => {
+                assert!(entry.payload.get("from").is_none(), "step {n}");
+                assert!(entry.payload.get("to").is_none(), "step {n}");
+            }
+        }
+    }
+}
+
+/// GRA-885: a story's `blocked_by` carries each blocker's title, in key-number order, in a list and in a single read.
+/// Goes red if the title is dropped or left empty.
+#[tokio::test]
+async fn blocked_by_carries_each_blockers_title() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool);
+    let dan = ctx("dan@example.com", false);
+    let mut keys = vec![];
+    for (id, title) in [
+        ("s", "Held"),
+        ("b1", "First blocker"),
+        ("b2", "Second blocker"),
+    ] {
+        let st = h
+            .create_story(
+                &dan,
+                id,
+                title,
+                Kind::Chore,
+                None,
+                "",
+                vec![],
+                vec![],
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        keys.push(st.key().clone());
+    }
+    h.add_block(&dan, &keys[0], &keys[2]).await.unwrap();
+    h.add_block(&dan, &keys[0], &keys[1]).await.unwrap();
+    let want = vec![
+        reeve_protocol::BlockerDto {
+            key: keys[1].clone(),
+            title: "First blocker".into(),
+        },
+        reeve_protocol::BlockerDto {
+            key: keys[2].clone(),
+            title: "Second blocker".into(),
+        },
+    ];
+    assert_eq!(
+        h.story_dto(&keys[0], Utc::now()).await.unwrap().blocked_by,
+        want
+    );
 }

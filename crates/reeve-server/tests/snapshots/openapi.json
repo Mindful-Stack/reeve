@@ -473,6 +473,22 @@
         ],
         "type": "object"
       },
+      "BlockerDto": {
+        "description": "A story that blocks another, with its title, so a row can say what it is waiting on without a second read.",
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/Key"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "title"
+        ],
+        "type": "object"
+      },
       "BriefTemplateDto": {
         "description": "A brief template as every member reads it. `version` is what an edit must name; the default mark changes none.",
         "properties": {
@@ -8166,8 +8182,9 @@
               "value": {
                 "properties": {
                   "blocked_by": {
+                    "description": "The stories blocking this one, in key-number order, each with its title.",
                     "items": {
-                      "$ref": "#/components/schemas/Key"
+                      "$ref": "#/components/schemas/BlockerDto"
                     },
                     "type": "array"
                   },
@@ -11430,8 +11447,9 @@
       "StoryDto": {
         "properties": {
           "blocked_by": {
+            "description": "The stories blocking this one, in key-number order, each with its title.",
             "items": {
-              "$ref": "#/components/schemas/Key"
+              "$ref": "#/components/schemas/BlockerDto"
             },
             "type": "array"
           },

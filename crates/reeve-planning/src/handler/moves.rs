@@ -45,6 +45,7 @@ impl Handlers {
         } else {
             TokenKind::Interactive
         };
+        let owner_before = story.owner().map(String::from);
         let outcome = story.move_to(
             Move {
                 to,
@@ -100,16 +101,16 @@ impl Handlers {
                 )
                 .await?;
         }
+        let mut moved = serde_json::json!({"from": from, "to": story.delivery(), "resolution": story.resolution()});
+        // A move that made its mover the owner (kb/ADR-0027 R6) names the new owner; a move that kept the owner
+        // adds nothing, and older entries have no such field.
+        if story.owner().map(String::from) != owner_before {
+            moved["owner"] = serde_json::json!(story.owner());
+        }
         self.activity
             .record(
                 &mut tx,
-                self.rec(
-                    c,
-                    "story",
-                    &key.to_string(),
-                    "moved",
-                    serde_json::json!({"from": from, "to": story.delivery(), "resolution": story.resolution()}),
-                ),
+                self.rec(c, "story", &key.to_string(), "moved", moved),
             )
             .await?;
         tx.commit().await?;

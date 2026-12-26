@@ -45,6 +45,14 @@ pub enum Initiative {
         #[arg(long)]
         external_ref: Option<String>,
     },
+    /// Show the item's activity in words, newest first: when (UTC), who and what changed, as the web client words it.
+    Activity {
+        /// Initiative key.
+        key: KeyRef,
+        /// The most entries to show, newest first (1 to 500).
+        #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(i64).range(1..=500))]
+        limit: i64,
+    },
     /// Show one initiative, with its advisory findings in text output.
     Show {
         /// Initiative key.
@@ -172,6 +180,9 @@ pub async fn run(c: &Client, i: Initiative, json: bool) -> anyhow::Result<i32> {
                 },
             )
             .await?
+        }
+        Initiative::Activity { key, limit } => {
+            super::activity(c, json, ("initiatives", "initiative"), &key, limit).await?
         }
         Initiative::Show { key } => {
             let out = c

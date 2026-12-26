@@ -1061,7 +1061,10 @@ mod tests {
     #[test]
     fn drawer_blockers_and_overlay_titles_name_the_kind() {
         let mut gra1 = owned(story("ABC-1", Todo, 1), "dan@example.com");
-        gra1.story.blocked_by = vec![key("ABC-12")];
+        gra1.story.blocked_by = vec![reeve_protocol::BlockerDto {
+            key: key("ABC-12"),
+            title: "Blocker".into(),
+        }];
         let mut gra12 = story("ABC-12", InProgress, 1);
         gra12.story.kind = Kind::Bug;
         let mut sim = Sim::loaded(TokenKind::Interactive, vec![gra1, gra12]);

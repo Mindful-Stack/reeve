@@ -98,7 +98,7 @@ async fn a_plan_is_created_in_one_request_and_reapplying_it_creates_nothing() {
     let dns = get(&h, &format!("/api/v1/stories/{}", key("dns"))).await;
     assert_eq!(dns["kind"], "chore");
     assert_eq!(dns["epic"], key("hosting"));
-    assert_eq!(dns["blocked_by"], json!([key("db")]));
+    assert_eq!(blocker_keys(&dns["blocked_by"]), json!([key("db")]));
     let fix = get(&h, &format!("/api/v1/stories/{}", key("fix"))).await;
     assert_eq!(fix["epic"], old_key.as_str());
     let decisions = get(&h, &format!("/api/v1/decisions?on={}", key("hosting"))).await;
@@ -533,7 +533,11 @@ async fn a_plan_follows_between_two_stories_blocks_nothing_and_leaves_readiness_
     .await;
     assert_eq!(st, 200, "{b}");
     let after = seen().await;
-    assert_eq!(after.0, json!([first]), "the control: a blocker is listed");
+    assert_eq!(
+        blocker_keys(&after.0),
+        json!([first]),
+        "the control: a blocker is listed"
+    );
     assert_ne!(after.2, before.2, "the control: readiness sees a blocker");
 }
 
@@ -1246,4 +1250,11 @@ async fn a_plan_with_a_malformed_target_month_writes_nothing_and_names_the_initi
         2,
         "the one without a month too"
     );
+}
+
+/// The keys of a story's `blocked_by`, each of which also carries its title (GRA-885).
+fn blocker_keys(v: &serde_json::Value) -> serde_json::Value {
+    v.as_array()
+        .map(|a| a.iter().map(|b| b["key"].clone()).collect())
+        .unwrap_or(serde_json::Value::Null)
 }

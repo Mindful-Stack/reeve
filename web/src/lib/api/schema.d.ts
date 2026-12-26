@@ -1671,6 +1671,11 @@ export interface components {
         BlockEdge: {
             blocker: components["schemas"]["KeyRef"];
         };
+        /** @description A story that blocks another, with its title, so a row can say what it is waiting on without a second read. */
+        BlockerDto: {
+            key: components["schemas"]["Key"];
+            title: string;
+        };
         /** @description A brief template as every member reads it. `version` is what an edit must name; the default mark changes none. */
         BriefTemplateDto: {
             /** @description Markdown, as it was written. */
@@ -4154,7 +4159,8 @@ export interface components {
             /** @enum {string} */
             outcome: "ok";
             value: {
-                blocked_by: components["schemas"]["Key"][];
+                /** @description The stories blocking this one, in key-number order, each with its title. */
+                blocked_by: components["schemas"]["BlockerDto"][];
                 criteria: components["schemas"]["CriterionDto"][];
                 delivery: components["schemas"]["DeliveryState"];
                 description: string;
@@ -5176,7 +5182,8 @@ export interface components {
             story: components["schemas"]["StoryDto"];
         };
         StoryDto: {
-            blocked_by: components["schemas"]["Key"][];
+            /** @description The stories blocking this one, in key-number order, each with its title. */
+            blocked_by: components["schemas"]["BlockerDto"][];
             criteria: components["schemas"]["CriterionDto"][];
             delivery: components["schemas"]["DeliveryState"];
             description: string;

@@ -149,7 +149,7 @@ impl From<StoryWithReadiness> for StorySummary {
             resolution: story.resolution,
             labels: story.labels,
             version: story.version,
-            blocked_by: story.blocked_by,
+            blocked_by: story.blocked_by.into_iter().map(|b| b.key).collect(),
             ready: readiness.ready,
             reasons: readiness.reasons,
         }
@@ -832,7 +832,7 @@ mod tests {
                 "criteria": [
                     {"text": "a", "done": true}, {"text": "b", "done": false}, {"text": "c", "done": true}
                 ],
-                "owner": "bob@example.com", "labels": ["web"], "rank": 4, "blocked_by": ["TST-5"],
+                "owner": "bob@example.com", "labels": ["web"], "rank": 4, "blocked_by": [{"key": "TST-5", "title": "Earlier"}],
                 "delivery": "in_review", "resolution": null, "external_ref": "SCRUM-9", "version": 6,
                 "prs": [], "goals": [], "urgent_mark": null,
                 "urgent_sources": [{"key": "TST-2", "item": "epic"}],

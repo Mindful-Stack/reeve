@@ -104,6 +104,25 @@ describe('actionLabel', () => {
 		}
 	});
 
+	// Catches a story's move between epics read as a bare "edited" (GRA-905), a move that made its mover the owner
+	// read as a bare "moved" (GRA-771), and a blocker entry that does not name the blocker (GRA-885).
+	it('says which epic an edited story left and joined, who became owner and which blocker', async () => {
+		const { actionLabel } = await import('./format.ts');
+		const moved = (from: string | null, to: string | null) => ({ fields: ['epic'], from: { epic: from }, to: { epic: to } });
+		expect(actionLabel('edited', moved('ABC-3', 'ABC-9'))).toBe('edited and moved from epic ABC-3 to ABC-9');
+		expect(actionLabel('edited', moved(null, 'ABC-9'))).toBe('edited and moved to epic ABC-9');
+		expect(actionLabel('edited', moved('ABC-3', null))).toBe('edited and taken out of epic ABC-3');
+		expect(actionLabel('edited', moved(null, null))).toBeNull();
+		expect(actionLabel('moved', { from: 'todo', to: 'in_progress', owner: 'ann@example.com' })).toBe('moved, now owned by ann@example.com');
+		expect(actionLabel('moved', { from: 'todo', to: 'in_progress' })).toBeNull();
+		expect(actionLabel('moved', { owner: '' })).toBeNull();
+		expect(actionLabel('blocked_by', { blocker: 'ABC-8' })).toBe('added blocker ABC-8');
+		expect(actionLabel('unblocked', { blocker: 'ABC-8' })).toBe('removed blocker ABC-8');
+		// An entry without the key reads as the plain action.
+		expect(actionLabel('blocked_by', {})).toBeNull();
+		expect(actionLabel('unblocked', null)).toBeNull();
+	});
+
 	// The account activity page's label() delegates to actionLabel, so these are its words too (it has no test file). The
 	// rows live in promise.fixture.json, which the TUI ticker's tests (crates/reeve/src/promise.rs) read too.
 	const activityRows = words.activity as { label: string; action: string; payload: unknown; plain: string; keyed: string }[];

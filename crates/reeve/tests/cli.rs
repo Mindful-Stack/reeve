@@ -3667,6 +3667,57 @@ fn sprint_show_adds_at_close_only_when_a_number_changed() {
     );
 }
 
+/// `story activity` reads the item, so an external reference resolves to the instance key an entry records, then lists
+/// the entries in words, newest first. A hostile payload stays on its line. Catches an activity view that asks for the
+/// key as typed (no entries for an external reference) or prints stored text raw.
+#[test]
+fn story_activity_words_the_entries_of_the_instance_key() {
+    let entries = ok(serde_json::json!([
+        {"id":9,"at":"2026-12-26T10:03:00Z","actor":"ann@example.com","via":"interactive","entity_type":"story",
+         "entity_key":"TST-5","action":"blocked_by","payload":{"blocker":"TST-8\u{1b}[2J\nforged"}},
+        {"id":8,"at":"2026-12-25T09:00:00Z","actor":"dan@example.com","via":"interactive","entity_type":"story",
+         "entity_key":"TST-5","action":"edited","payload":{"fields":["epic"],"from":{"epic":"TST-2"},"to":{"epic":"TST-3"}}},
+        {"id":7,"at":"2026-12-24T09:00:00Z","actor":"dan@example.com","via":"interactive","entity_type":"story",
+         "entity_key":"TST-5","action":"moved","payload":{"from":"todo","to":"in_progress","owner":"dan@example.com"}}
+    ]));
+    let (url, server) = serve(vec![
+        (
+            "GET /api/v1/stories/SCRUM-11",
+            200,
+            ok(serde_json::json!({"key":"TST-5"})),
+        ),
+        (
+            "GET /api/v1/activity?entity_type=story&entity_key=TST-5&limit=50",
+            200,
+            entries,
+        ),
+    ]);
+    let out = reeve_at(&url, &["story", "activity", "SCRUM-11"]);
+    server.join().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 3, "{text}");
+    assert_eq!(
+        lines[0],
+        "2026-12-26 10:03  ann@example.com  added blocker TST-8\\u{1b}[2J\\nforged"
+    );
+    assert_eq!(
+        lines[1],
+        "2026-12-25 09:00  dan@example.com  edited and moved from epic TST-2 to TST-3"
+    );
+    assert_eq!(
+        lines[2],
+        "2026-12-24 09:00  dan@example.com  moved, now owned by dan@example.com"
+    );
+    assert!(!text.contains('\u{1b}'), "{text:?}");
+}
+
 /// `goal unlink` sends one DELETE per key and stops at the first failure, exiting with its code.
 #[test]
 fn goal_unlink_stops_at_the_first_failure() {

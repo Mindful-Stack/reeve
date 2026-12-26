@@ -1,10 +1,10 @@
-//! Every renderer has a hostile test. A function in `render.rs`, `relations.rs`, `promise.rs` or `urgency.rs` that is
+//! Every renderer has a hostile test. A function in `render.rs`, `relations.rs`, `promise.rs`, `urgency.rs` or `activity.rs` that is
 //! `pub` or `pub(crate)` and returns text (`String`, `Option<String>` or `Vec<String>`) must be named inside a function
 //! that calls `hostile::assert_one_line` or `hostile::assert_no_stored_text` (which make every string of the input
 //! hostile), or be on `EXEMPT` with the reason it needs none. A renderer added later without such a test fails here,
 //! so the hostile helper does not see only the renderers someone remembered to give it.
 //!
-//! It checks every text-returning function of the four files, not only those that take a protocol DTO: telling a DTO
+//! It checks every text-returning function of the five files, not only those that take a protocol DTO: telling a DTO
 //! from another reference by its tokens would be a guess. "Named inside" is by identifier: a test that mentions the
 //! name some other way (a local variable of that name) would pass it too, which a review would see.
 #[path = "rust_source/mod.rs"]
@@ -14,7 +14,13 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 /// The files whose renderers are checked.
-const RENDERERS: [&str; 4] = ["render.rs", "relations.rs", "promise.rs", "urgency.rs"];
+const RENDERERS: [&str; 5] = [
+    "render.rs",
+    "relations.rs",
+    "promise.rs",
+    "urgency.rs",
+    "activity.rs",
+];
 
 /// The hostile helper's two checks.
 const HOSTILE: [&str; 2] = ["assert_one_line", "assert_no_stored_text"];

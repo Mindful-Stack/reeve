@@ -984,7 +984,7 @@ async fn external_references_resolve_for_every_key_input() {
     .await;
     assert_eq!(st, 200, "{v}");
     let (_, v) = call(&h.app, t, "GET", &format!("/api/v1/stories/{second}"), None).await;
-    assert_eq!(v["value"]["blocked_by"], json!([first]));
+    assert_eq!(blocker_keys(&v["value"]["blocked_by"]), json!([first]));
     let version = v["value"]["version"].as_i64().unwrap();
 
     let (st, v) = call(
@@ -1305,12 +1305,13 @@ async fn unblock_removes_one_edge_over_the_wire() {
         .execute(&h.state.pool)
         .await
         .unwrap();
-    let blocked_by = || async {
+    let blocked_by_raw = || async {
         call(&h.app, t, "GET", &format!("/api/v1/stories/{a}"), None)
             .await
             .1["value"]["blocked_by"]
             .clone()
     };
+    let blocked_by = || async { blocker_keys(&blocked_by_raw().await) };
     let unblocked = || async {
         let (_, log) = call(
             &h.app,
@@ -3448,4 +3449,11 @@ async fn promise_routes_answer_with_the_item_and_refuse_as_urgent_does() {
     )
     .await;
     assert_eq!((st, v["code"].as_str()), (404, Some("not_found")), "{v}");
+}
+
+/// The keys of a story's `blocked_by`, each of which also carries its title (GRA-885).
+fn blocker_keys(v: &serde_json::Value) -> serde_json::Value {
+    v.as_array()
+        .map(|a| a.iter().map(|b| b["key"].clone()).collect())
+        .unwrap_or(serde_json::Value::Null)
 }

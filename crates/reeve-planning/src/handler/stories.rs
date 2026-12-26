@@ -5,8 +5,8 @@ use super::*;
 use crate::domain::promise::{self, Clock, StoryFacts, StoryPromise, story_promise};
 use crate::domain::{items::*, readiness::compute_readiness, urgency::Urgency};
 use reeve_protocol::{
-    DeliveryState, DoneFilter, GoalContextDto, GoalRefDto, ItemType, Key, Kind, Readiness,
-    StoryContextDto, StoryDto, StorySort, StoryWithReadiness,
+    BlockerDto, DeliveryState, DoneFilter, GoalContextDto, GoalRefDto, ItemType, Key, Kind,
+    Readiness, StoryContextDto, StoryDto, StorySort, StoryWithReadiness,
 };
 use sqlx::{Postgres, Transaction};
 
@@ -347,6 +347,15 @@ impl Handlers {
                 "a criterion must not be blank".into(),
             ));
         }
+        // A move to another epic or out of one changes which discovery mark and required decisions this story waits
+        // on, so the entry names the epic it left and joined (null for none), as an epic's move names its
+        // initiatives. Any other edit keeps the entry's payload empty.
+        let mut payload = serde_json::json!({});
+        if epic.as_ref() != cur.epic() {
+            payload["fields"] = serde_json::json!(["epic"]);
+            payload["from"] = serde_json::json!({"epic": cur.epic().map(ToString::to_string)});
+            payload["to"] = serde_json::json!({"epic": epic.as_ref().map(ToString::to_string)});
+        }
         let mut tx = self.pool.begin().await?;
         let (r, set) = self
             .set_ref(&mut tx, key, cur.external_ref(), external_ref)
@@ -386,7 +395,7 @@ impl Handlers {
                     "story",
                     &key.to_string(),
                     "edited",
-                    with_ref(serde_json::json!({}), set.as_deref()),
+                    with_ref(payload, set.as_deref()),
                 ),
             )
             .await?;
@@ -918,6 +927,13 @@ impl Handlers {
         }
         let keys: Vec<Key> = stories.iter().map(|s| s.key().clone()).collect();
         let mut blockers = self.ports.reads.blockers_of_many(tx, &keys).await?;
+        // Each blocker's title, in one statement for every blocker of every story listed.
+        let blocker_keys: Vec<Key> = blockers.values().flatten().cloned().collect();
+        let heads = if blocker_keys.is_empty() {
+            Default::default()
+        } else {
+            self.ports.reads.item_heads_in(tx, &blocker_keys).await?
+        };
         let mut prs = self.ports.reads.pull_requests_for_many(tx, &keys).await?;
         let mut goals = self.ports.reads.active_goals_of_stories(tx, &keys).await?;
         let promises = self.ports.reads.promise_facts_in(tx, &keys, &[]).await?;
@@ -928,7 +944,15 @@ impl Handlers {
             .iter()
             .map(|s| {
                 let mut dto = StoryDto::from(s);
-                dto.blocked_by = blockers.remove(s.key()).unwrap_or_default();
+                dto.blocked_by = blockers
+                    .remove(s.key())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|key| BlockerDto {
+                        title: heads.get(&key).map(|h| h.title.clone()).unwrap_or_default(),
+                        key,
+                    })
+                    .collect();
                 dto.prs = prs
                     .remove(s.key())
                     .unwrap_or_default()

@@ -1795,13 +1795,13 @@ async fn flow() {
             "item": {"key": theirs, "level": "story", "title": "Also built on it"}}]),
         "{seen}"
     );
-    // `story show`: the blocker first (its key and nothing after it; a story holds no more of it), then the item
+    // `story show`: the blocker first (its key and title, which `blocked_by` carries; no more of it), then the item
     // link. Foundation is in testing here, so it holds `theirs` back no longer (kb/ADR-0027 R5): the block lists
     // it all the same and says nothing about readiness.
     let shown = text(&["story", "show", &theirs]);
     assert!(
         shown.contains(&format!(
-            "relations:\n  blocked by  [S] {base_key}\n  follows     [S] {mine} Built on the foundation"
+            "relations:\n  blocked by  [S] {base_key} Foundation\n  follows     [S] {mine} Built on the foundation"
         )),
         "{shown}"
     );
