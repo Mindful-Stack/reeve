@@ -1,54 +1,150 @@
-//! Every renderer has a hostile test. A function in `render.rs`, `relations.rs`, `promise.rs` or `urgency.rs` that is
-//! `pub` or `pub(crate)` and returns text (`String`, `Option<String>` or `Vec<String>`) must be named inside a function
-//! that calls `hostile::assert_one_line` or `hostile::assert_no_stored_text` (which make every string of the input
-//! hostile), or be on `EXEMPT` with the reason it needs none. A renderer added later without such a test fails here,
-//! so the hostile helper does not see only the renderers someone remembered to give it.
+//! Every renderer has a hostile test that calls it (GRA-882, widened by GRA-1002).
 //!
-//! It checks every text-returning function of the four files, not only those that take a protocol DTO: telling a DTO
-//! from another reference by its tokens would be a guess. "Named inside" is by identifier: a test that mentions the
-//! name some other way (a local variable of that name) would pass it too, which a review would see.
+//! **What a renderer is here.** A function under `src` that is not `async`, not in a `#[cfg(test)]` item and returns
+//! owned text: `String`, `Option<String>`, `Vec<String>` or `Result<String, _>` (`anyhow::Result<String>` too). Any
+//! visibility, private included, as a free function or a method in an `impl` block. Every module counts, the command
+//! modules (`commands/*.rs`) and `jira/` included. Each is known by its module-qualified name (`render::story_row`,
+//! `commands::auth::connection_line`, `jira::plan::Warning::text`), so two functions with one name are two renderers.
+//! It checks every such function, not only those that take a protocol DTO: telling server text from the CLI's own by
+//! tokens would be a guess. One that prints no server text is on `EXEMPT` with the reason.
+//!
+//! **What counts as its test.** A renderer is tested only when the render argument (the last one) of a call to
+//! `hostile::assert_one_line` or `hostile::assert_no_stored_text`, which make every string of the input hostile,
+//! *calls* it (`|s| story_row(s, now)`) or is the renderer itself (`assert_one_line(&s, &paths, story)`). Naming it
+//! anywhere else in the test, or in the closure without a call, counts for nothing; so does a method call
+//! (`x.render()`), which the tokens cannot resolve. A call resolves as the compiler would for the usual shapes: a path
+//! from `crate`, `self`, `super` or `Self`; a name defined in the calling module; a name a `use` brings in, by name,
+//! alias or glob (`use super::*` reaches the parent's own imports); a module at the crate root. Nothing is credited
+//! by a name alone, so `shared` in two modules is two renderers, each needing a call of its own. A tested renderer's
+//! own calls are followed (`self.f(…)` too, and a function handed on, `.map(story_row)`): a private helper that runs
+//! on the same hostile input is tested through it.
+//!
+//! **Out of reach, stated.** `OUT_OF_REACH` names the files not read for renderers, each with its reason: the TUI
+//! (`src/tui/`, whose ratatui cells drop control characters; lore/knowledge/general/architecture.md says what that
+//! leaves), `jira/` (it builds the items an import sends, and prints nothing), the hostile helper and `main.rs`.
+//! `async` functions are commands, not renderers: what one prints goes through `terminal::out`'s guard. Text built
+//! inline in a function that returns something else (a command's `Outcome`), `Display` impls and a trait's default
+//! methods are not renderers by this definition; a command's text belongs in a function of its own.
 #[path = "rust_source/mod.rs"]
 mod rust_source;
 use rust_source::{Tok, rust_files, tokens};
 use std::collections::BTreeSet;
 use std::path::Path;
 
-/// The files whose renderers are checked.
-const RENDERERS: [&str; 4] = ["render.rs", "relations.rs", "promise.rs", "urgency.rs"];
-
 /// The hostile helper's two checks.
 const HOSTILE: [&str; 2] = ["assert_one_line", "assert_no_stored_text"];
 
-/// Text-returning functions that need no hostile test, each with the reason.
+/// Renderers that need no hostile test, by qualified name, each with the reason.
 const EXEMPT: &[(&str, &str)] = &[
-    ("day_label", "formats a date only"),
-    ("date_label", "formats a date only"),
-    ("state_words", "formats an enum and a number only"),
-    ("promises_heading", "formats dates only"),
-    ("marks", "formats a number only"),
-    ("age", "formats the server's day count only"),
+    ("urgency::marks", "formats a number only"),
     (
-        "stale_hint",
-        "formats a key (parsed, letters, a dash and digits) and fixed words only",
-    ),
-    ("warnings", "formats enums only"),
-    (
-        "not_a_blocker",
+        "relations::not_a_blocker",
         "formats enums and keys only (a key is grammar the client checked); it is given no stored text",
     ),
     (
-        "with_urgency",
-        "joins text its callers already rendered; their hostile tests cover what it prints",
-    ),
-    (
-        "continued",
-        "lays out one long text given as a string, not a DTO; `continued_lays_long_text_out_under_its_header` \
-         pins it, and its renderers' hostile tests and `a_servers_error_message_continues_indented` cover its callers",
-    ),
-    (
-        "import_report",
+        "render::import_report",
         "its Report is the CLI's own type, not a DTO the hostile helper can deserialise; \
          its test `a_jira_value_cannot_start_a_row_of_its_own` in commands/import.rs is hand-rolled",
+    ),
+    (
+        "browser::argv",
+        "the command line that opens a URL in the browser: it is run, not printed",
+    ),
+    (
+        "cli_version::current",
+        "the CLI's own version, from its build (or a debug override checked by `is_cli_version`)",
+    ),
+    (
+        "cli_version::notice",
+        "two CLI versions, each accepted only if `is_cli_version` passes it, in the CLI's own words",
+    ),
+    (
+        "cli_version::setting",
+        "reads an environment variable; prints nothing",
+    ),
+    (
+        "cli_version::offered_in",
+        "reads the offered version from a header, dropped unless `is_cli_version` passes it; prints nothing",
+    ),
+    (
+        "cli_version::offered",
+        "the version `offered_in` accepted; prints nothing",
+    ),
+    (
+        "cli_version::Offered::get",
+        "the version `offered_in` accepted; prints nothing",
+    ),
+    (
+        "client::header",
+        "a response header's value for the client to parse (Retry-After, Content-Type); prints nothing",
+    ),
+    (
+        "config::env_nonempty",
+        "reads an environment variable; prints nothing",
+    ),
+    (
+        "git::normal_path",
+        "normalises a record path `valid_record_path` already found clean; prints nothing",
+    ),
+    (
+        "herdr::pane_from",
+        "reads the local herdr pane from the environment; prints nothing",
+    ),
+    (
+        "herdr::sendable_session",
+        "checks a local session name before it is sent; prints nothing",
+    ),
+    (
+        "commands::comment::base",
+        "a request path from a parsed key or a number",
+    ),
+    (
+        "commands::import::Failure::code_word",
+        "an error code's wire word or a fixed word",
+    ),
+    ("commands::import::wire", "a protocol enum's wire word"),
+    ("commands::story::wire", "a protocol enum's wire word"),
+    (
+        "commands::story::edit_labels",
+        "the label list a PATCH sends; prints nothing",
+    ),
+    (
+        "commands::update::expected_sum",
+        "a checksum, accepted only as 64 hex digits; its errors name the CLI's own file name and a count",
+    ),
+    (
+        "commands::update::install_line",
+        "the install command for the configured server URL, the person's own setting",
+    ),
+    (
+        "commands::update::permission_advice",
+        "names the local binary's path and the configured server URL",
+    ),
+    ("commands::war_room::done_line", "counts in fixed words"),
+    ("commands::war_room::empty_text", "counts in fixed words"),
+    ("commands::war_room::note", "counts in fixed words"),
+    (
+        "commands::war_room::rehearsal_line",
+        "counts in fixed words",
+    ),
+];
+
+/// Files and directories under `src` not read for renderers, each with the reason; their hostile calls are read.
+const OUT_OF_REACH: &[(&str, &str)] = &[
+    (
+        "tui",
+        "draws ratatui widgets, which drop any grapheme with a control character as they write a cell; its tests \
+         are its own",
+    ),
+    (
+        "jira",
+        "turns Jira's answer into the items an import creates: what it makes is sent to the server, not printed; \
+         the import's report is `render::import_report`, and the items are printed later by renderers checked here",
+    ),
+    ("hostile.rs", "the hostile helper itself"),
+    (
+        "main.rs",
+        "the binary's entry point, which calls lib.rs and renders nothing",
     ),
 ];
 
@@ -63,6 +159,13 @@ fn ident(t: Option<&Tok>, w: &str) -> bool {
 
 fn punct(t: Option<&Tok>, c: char) -> bool {
     t == Some(&Tok::Punct(c))
+}
+
+fn word(t: Option<&Tok>) -> Option<&str> {
+    match t {
+        Some(Tok::Ident(w)) => Some(w),
+        _ => None,
+    }
 }
 
 /// The index just past the group that opens at `i` (`(`, `[`, `{` or `<`), counting only its own kind of bracket.
@@ -91,187 +194,776 @@ fn past_group(t: &[Tok], i: usize) -> usize {
     j
 }
 
-/// Each `pub` or `pub(crate)` function in `src` with its return type, spelled from its tokens (`String`,
-/// `Option<String>`, `&str`: a lifetime leaves no token).
-fn public_fns(src: &str) -> Vec<(String, String)> {
-    let t = toks(src);
-    let mut found = vec![];
-    for i in 0..t.len() {
-        if !ident(t.get(i), "pub") {
-            continue;
+/// A function defined in the crate.
+#[derive(Debug, Clone, PartialEq)]
+struct Def {
+    /// Module-qualified: `commands::story::show_text`; a method with its type: `jira::plan::Warning::text`.
+    path: String,
+    /// Its return type spelled from its tokens (`Option<String>`; a lifetime leaves no token).
+    ret: String,
+    /// `async`, in a `#[cfg(test)]` item, or in a file not read for renderers.
+    excluded: bool,
+    /// The module it is defined in and the type of its `impl` block, to resolve the calls in its body.
+    module: String,
+    owner: Option<String>,
+    /// The paths its body calls or hands on as a function (`xs.iter().map(story_row)`); `self.f(…)` is `Self::f`.
+    calls: Vec<Vec<String>>,
+}
+
+impl Def {
+    fn is_renderer(&self) -> bool {
+        !self.excluded && returns_text(&self.ret)
+    }
+}
+
+/// Whether a return type, as `Def::ret` spells it, is owned text.
+fn returns_text(ret: &str) -> bool {
+    matches!(
+        ret,
+        "String" | "Option<String>" | "Vec<String>" | "anyhow::Result<String>"
+    ) || ret.starts_with("Result<String,")
+        || ret.starts_with("Result<String>")
+}
+
+/// A call to the hostile helper: the module it is made in and its render argument's tokens.
+#[derive(Debug)]
+struct HostileCall {
+    module: String,
+    render: Vec<Tok>,
+}
+
+/// A name a `use` brings into a module: `alias` stands for `path` (absolute from the crate root when it starts there),
+/// or `alias` is `*` and every name under `path` is in scope.
+#[derive(Debug)]
+struct Use {
+    module: String,
+    alias: String,
+    path: Vec<String>,
+}
+
+#[derive(Debug, Default)]
+struct Scan {
+    defs: Vec<Def>,
+    calls: Vec<HostileCall>,
+    uses: Vec<Use>,
+}
+
+fn join(module: &str, name: &str) -> String {
+    if module.is_empty() {
+        name.to_string()
+    } else {
+        format!("{module}::{name}")
+    }
+}
+
+/// The module a file under `src` is: `commands/story.rs` is `commands::story`, `commands/mod.rs` is `commands`,
+/// `lib.rs` is the crate root (empty).
+fn file_module(rel: &Path) -> String {
+    let mut parts: Vec<String> = rel
+        .iter()
+        .map(|p| p.to_string_lossy().trim_end_matches(".rs").to_string())
+        .collect();
+    if matches!(parts.last().map(String::as_str), Some("mod" | "lib")) {
+        parts.pop();
+    }
+    parts.join("::")
+}
+
+/// Whether the attribute group `t[i..end]` (from `[` to past `]`) is `#[cfg(test)]`.
+fn is_cfg_test(t: &[Tok], i: usize, end: usize) -> bool {
+    let inner = &t[i + 1..end - 1];
+    inner.len() == 4
+        && ident(inner.first(), "cfg")
+        && punct(inner.get(1), '(')
+        && ident(inner.get(2), "test")
+        && punct(inner.get(3), ')')
+}
+
+/// The type an `impl` block's methods belong to: after `for` when it implements a trait, else after `impl` and its
+/// generics; the last path segment before its own generics.
+fn impl_owner(head: &[Tok]) -> String {
+    let mut k = head
+        .iter()
+        .position(|x| ident(Some(x), "for"))
+        .map_or(1, |p| p + 1);
+    if punct(head.get(k), '<') {
+        k = past_group(head, k);
+    }
+    let mut owner = String::new();
+    while let Some(w) = word(head.get(k)) {
+        owner = w.to_string();
+        if punct(head.get(k + 1), ':') && punct(head.get(k + 2), ':') {
+            k += 3;
+        } else {
+            break;
         }
-        let mut j = i + 1;
-        if punct(t.get(j), '(') {
-            j = past_group(&t, j);
-        }
-        if !ident(t.get(j), "fn") {
-            continue;
-        }
-        let Some(Tok::Ident(name)) = t.get(j + 1) else {
-            continue;
+    }
+    owner
+}
+
+/// The index of the `{` or `;` that ends an item's head starting at `i`, stepping over `(…)` and `<…>` groups.
+fn head_end(t: &[Tok], mut i: usize, end: usize) -> usize {
+    while i < end && !punct(t.get(i), '{') && !punct(t.get(i), ';') {
+        i = if punct(t.get(i), '<') || punct(t.get(i), '(') {
+            past_group(t, i)
+        } else {
+            i + 1
         };
-        let mut k = j + 2;
-        if punct(t.get(k), '<') {
-            k = past_group(&t, k);
+    }
+    i
+}
+
+/// Walks the items of `t[i..end]` in `module` (methods qualified by `owner`), recording every function and every
+/// hostile call in their bodies. `test`: the items are under `#[cfg(test)]`.
+fn walk(
+    t: &[Tok],
+    mut i: usize,
+    end: usize,
+    module: &str,
+    owner: Option<&str>,
+    test: bool,
+    out: &mut Scan,
+) {
+    let mut cfg_test = false;
+    while i < end {
+        match &t[i] {
+            Tok::Punct('#') => {
+                let mut j = i + 1;
+                if punct(t.get(j), '!') {
+                    j += 1;
+                }
+                if punct(t.get(j), '[') {
+                    let g = past_group(t, j);
+                    cfg_test |= is_cfg_test(t, j, g);
+                    i = g;
+                } else {
+                    i += 1;
+                }
+            }
+            Tok::Ident(w) if w == "mod" && punct(t.get(i + 2), '{') => {
+                let name = word(t.get(i + 1)).unwrap_or_default();
+                let g = past_group(t, i + 2);
+                walk(
+                    t,
+                    i + 3,
+                    g - 1,
+                    &join(module, name),
+                    None,
+                    test || cfg_test,
+                    out,
+                );
+                cfg_test = false;
+                i = g;
+            }
+            Tok::Ident(w) if w == "impl" => {
+                let b = head_end(t, i + 1, end);
+                if punct(t.get(b), '{') {
+                    let g = past_group(t, b);
+                    let o = impl_owner(&t[i..b]);
+                    walk(t, b + 1, g - 1, module, Some(&o), test || cfg_test, out);
+                    i = g;
+                } else {
+                    i = b + 1;
+                }
+                cfg_test = false;
+            }
+            Tok::Ident(w) if matches!(w.as_str(), "trait" | "struct" | "enum" | "union") => {
+                // Their bodies hold no function this check reads (a trait's default methods are out of reach).
+                let b = head_end(t, i + 1, end);
+                i = if punct(t.get(b), '{') {
+                    past_group(t, b)
+                } else {
+                    b + 1
+                };
+                cfg_test = false;
+            }
+            Tok::Ident(w) if w == "fn" && word(t.get(i + 1)).is_some() => {
+                let name = word(t.get(i + 1)).unwrap_or_default().to_string();
+                let is_async = (i.saturating_sub(3)..i).any(|k| ident(t.get(k), "async"));
+                let mut k = i + 2;
+                if punct(t.get(k), '<') {
+                    k = past_group(t, k);
+                }
+                if punct(t.get(k), '(') {
+                    k = past_group(t, k);
+                }
+                let mut ret = String::new();
+                if punct(t.get(k), '-') && punct(t.get(k + 1), '>') {
+                    k += 2;
+                    while k < end
+                        && !punct(t.get(k), '{')
+                        && !punct(t.get(k), ';')
+                        && !ident(t.get(k), "where")
+                    {
+                        match &t[k] {
+                            Tok::Ident(w) => ret.push_str(w),
+                            Tok::Punct(c) => ret.push(*c),
+                        }
+                        k += 1;
+                    }
+                }
+                while k < end && !punct(t.get(k), '{') && !punct(t.get(k), ';') {
+                    k += 1;
+                }
+                let local = owner.map_or(name.clone(), |o| format!("{o}::{name}"));
+                let body = if punct(t.get(k), '{') {
+                    k..past_group(t, k)
+                } else {
+                    k..k + 1
+                };
+                out.defs.push(Def {
+                    path: join(module, &local),
+                    ret,
+                    excluded: is_async || test || cfg_test,
+                    module: module.to_string(),
+                    owner: owner.map(str::to_string),
+                    calls: body_calls(&t[body.clone()]),
+                });
+                cfg_test = false;
+                hostile_calls(&t[body.clone()], module, out);
+                uses(&t[body.clone()], module, out);
+                i = body.end;
+            }
+            Tok::Ident(w) if w == "use" => {
+                let e = head_end(t, i + 1, end);
+                let e = if punct(t.get(e), '{') {
+                    head_end(t, past_group(t, e), end)
+                } else {
+                    e
+                };
+                uses(&t[i..e], module, out);
+                cfg_test = false;
+                i = e + 1;
+            }
+            Tok::Punct(';') => {
+                cfg_test = false;
+                i += 1;
+            }
+            _ => i += 1,
         }
-        if !punct(t.get(k), '(') {
+    }
+}
+
+fn copy(t: &Tok) -> Tok {
+    match t {
+        Tok::Ident(w) => Tok::Ident(w.clone()),
+        Tok::Punct(c) => Tok::Punct(*c),
+    }
+}
+
+/// Every call to the hostile helper in a function body, with its render argument: the last top-level argument.
+fn hostile_calls(body: &[Tok], module: &str, out: &mut Scan) {
+    for j in 0..body.len() {
+        let Some(w) = word(body.get(j)) else { continue };
+        if !HOSTILE.contains(&w) || !punct(body.get(j + 1), '(') {
             continue;
         }
-        k = past_group(&t, k);
-        let mut ret = String::new();
-        if punct(t.get(k), '-') && punct(t.get(k + 1), '>') {
-            k += 2;
-            while k < t.len() && !punct(t.get(k), '{') && !ident(t.get(k), "where") {
-                match &t[k] {
-                    Tok::Ident(w) => ret.push_str(w),
-                    Tok::Punct(c) => ret.push(*c),
+        let end = past_group(body, j + 1) - 1;
+        let mut args: Vec<Vec<Tok>> = vec![vec![]];
+        let mut depth = 0i32;
+        for x in &body[j + 2..end] {
+            match x {
+                Tok::Punct('(' | '[' | '{') => depth += 1,
+                Tok::Punct(')' | ']' | '}') => depth -= 1,
+                Tok::Punct(',') if depth == 0 => {
+                    args.push(vec![]);
+                    continue;
                 }
+                _ => {}
+            }
+            args.last_mut().unwrap().push(copy(x));
+        }
+        args.retain(|a| !a.is_empty());
+        if let Some(render) = args.pop() {
+            out.calls.push(HostileCall {
+                module: module.to_string(),
+                render,
+            });
+        }
+    }
+}
+
+/// `segs` made absolute from `module`: `crate::a` is `a`, `self::a` is `module::a`, each `super` drops one module.
+/// Any other path is left as written (a crate root module, or another crate).
+fn absolute(segs: &[String], module: &str) -> Vec<String> {
+    let mut m: Vec<String> = module
+        .split("::")
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    match segs.first().map(String::as_str) {
+        Some("crate") => segs[1..].to_vec(),
+        Some("self") => {
+            m.extend(segs[1..].iter().cloned());
+            m
+        }
+        Some("super") => {
+            let mut k = 0;
+            while segs.get(k).map(String::as_str) == Some("super") {
+                m.pop();
                 k += 1;
             }
+            m.extend(segs[k..].iter().cloned());
+            m
         }
-        found.push((name.clone(), ret));
+        _ => segs.to_vec(),
+    }
+}
+
+/// Every `use` in `t` (an item, or a function body holding some), its names recorded for `module`.
+fn uses(t: &[Tok], module: &str, out: &mut Scan) {
+    for j in 0..t.len() {
+        if ident(t.get(j), "use") {
+            use_tree(t, j + 1, &[], module, out);
+        }
+    }
+}
+
+/// The use tree at `j` under `prefix`: `a::b`, `a::b as c`, `a::*`, `a::{b, c::d, self}`. Returns the index past it.
+fn use_tree(t: &[Tok], mut j: usize, prefix: &[String], module: &str, out: &mut Scan) -> usize {
+    let mut path = prefix.to_vec();
+    loop {
+        if punct(t.get(j), '*') {
+            out.uses.push(Use {
+                module: module.to_string(),
+                alias: "*".into(),
+                path: absolute(&path, module),
+            });
+            return j + 1;
+        }
+        if punct(t.get(j), '{') {
+            let end = past_group(t, j) - 1;
+            j += 1;
+            while j < end {
+                j = use_tree(t, j, &path, module, out);
+                if punct(t.get(j), ',') {
+                    j += 1;
+                }
+            }
+            return end + 1;
+        }
+        let Some(w) = word(t.get(j)) else { return j };
+        if w == "self" && !path.is_empty() {
+            j += 1;
+        } else {
+            path.push(w.to_string());
+            j += 1;
+            if punct(t.get(j), ':') && punct(t.get(j + 1), ':') {
+                j += 2;
+                continue;
+            }
+        }
+        let mut alias = path.last().cloned().unwrap_or_default();
+        if ident(t.get(j), "as") {
+            alias = word(t.get(j + 1)).unwrap_or("_").to_string();
+            j += 2;
+        }
+        out.uses.push(Use {
+            module: module.to_string(),
+            alias,
+            path: absolute(&path, module),
+        });
+        return j;
+    }
+}
+
+/// The path starting at `j` (`a::b::f`) and the index past it.
+fn path_at(t: &[Tok], mut j: usize) -> (Vec<String>, usize) {
+    let mut segs = vec![];
+    while let Some(w) = word(t.get(j)) {
+        segs.push(w.to_string());
+        if punct(t.get(j + 1), ':') && punct(t.get(j + 2), ':') {
+            j += 3;
+        } else {
+            return (segs, j + 1);
+        }
+    }
+    (segs, j)
+}
+
+/// The paths a render argument calls: each `a::b::f(` not after a `.`, or the whole argument when it is one path
+/// (a function given by name, which the helper calls).
+fn called_paths(render: &[Tok]) -> Vec<Vec<String>> {
+    let (whole, past) = path_at(render, 0);
+    if !whole.is_empty() && past == render.len() {
+        return vec![whole];
+    }
+    let mut found = vec![];
+    let mut j = 0;
+    while j < render.len() {
+        if word(render.get(j)).is_some() && !(j > 0 && punct(render.get(j - 1), '.')) {
+            let (segs, next) = path_at(render, j);
+            if punct(render.get(next), '(') {
+                found.push(segs);
+            }
+            j = next;
+        } else {
+            j += 1;
+        }
     }
     found
 }
 
-/// Every identifier inside the body of a function that calls one of `HOSTILE`.
-fn named_in_hostile_tests(src: &str) -> BTreeSet<String> {
-    let t = toks(src);
-    let mut named = BTreeSet::new();
-    let mut i = 0;
-    while i < t.len() {
-        if !ident(t.get(i), "fn") {
-            i += 1;
+/// The paths a function body calls (`f(`, `a::f(`, `self.f(` as `Self::f`) or hands on as a function, a path
+/// standing alone as an argument (`.map(story_row)`). A method call on anything but `self` is not resolved.
+fn body_calls(body: &[Tok]) -> Vec<Vec<String>> {
+    let mut found = vec![];
+    let mut j = 0;
+    while j < body.len() {
+        if word(body.get(j)).is_none() {
+            j += 1;
             continue;
         }
-        // The body is the first `{` after the name; a function without one (a declaration) ends at `;`.
-        let mut b = i + 1;
-        while b < t.len() && !punct(t.get(b), '{') && !punct(t.get(b), ';') {
-            b += 1;
+        let after_dot = j > 0 && punct(body.get(j - 1), '.');
+        let on_self = after_dot && j > 1 && ident(body.get(j - 2), "self");
+        let (mut segs, next) = path_at(body, j);
+        let opens = j > 0 && (punct(body.get(j - 1), '(') || punct(body.get(j - 1), ','));
+        let closes = punct(body.get(next), ')') || punct(body.get(next), ',');
+        if on_self && punct(body.get(next), '(') {
+            segs.insert(0, "Self".to_string());
+            found.push(segs);
+        } else if !after_dot && (punct(body.get(next), '(') || (opens && closes)) {
+            found.push(segs);
         }
-        if !punct(t.get(b), '{') {
-            i = b;
-            continue;
-        }
-        let end = past_group(&t, b);
-        let body = &t[b..end];
-        if body
-            .iter()
-            .any(|x| matches!(x, Tok::Ident(w) if HOSTILE.contains(&w.as_str())))
-        {
-            for x in body {
-                if let Tok::Ident(w) = x {
-                    named.insert(w.clone());
-                }
-            }
-        }
-        // Nested functions are visited too: step into the body, not past it.
-        i += 1;
+        j = next;
     }
-    named
+    found
 }
 
-const TEXT: [&str; 3] = ["String", "Option<String>", "Vec<String>"];
+/// The function a call path in `module` (in an `impl` of `owner`) names, among the scan's definitions, when the tokens
+/// can tell; `None` otherwise. The first segment is looked up as the compiler would for these shapes: `crate`,
+/// `self`, `super` or `Self`; a definition in `module`; a name a `use` in `module` brings in, by name or by glob; a
+/// module at the crate root. Nothing is guessed from a name alone.
+fn resolve<'a>(
+    segs: &[String],
+    module: &str,
+    owner: Option<&str>,
+    scan: &'a Scan,
+) -> Option<&'a Def> {
+    resolve_in(segs, module, owner, scan, 0)
+}
 
-/// The renderers in `renderers` that no hostile test names and `EXEMPT` does not list, given every source file's text.
-fn untested(renderers: &[(String, String)], all: &[String]) -> Vec<String> {
-    let mut named = BTreeSet::new();
-    for src in all {
-        named.extend(named_in_hostile_tests(src));
+/// `resolve`, following a glob into the module it names (`use super::*` brings in the parent's imports too) up to
+/// `depth` 4.
+fn resolve_in<'a>(
+    segs: &[String],
+    module: &str,
+    owner: Option<&str>,
+    scan: &'a Scan,
+    depth: usize,
+) -> Option<&'a Def> {
+    let exact = |p: &[String]| {
+        let p = p.join("::");
+        scan.defs.iter().find(|d| d.path == p)
+    };
+    let mut tries: Vec<Vec<String>> = vec![];
+    match segs[0].as_str() {
+        "crate" | "self" | "super" => tries.push(absolute(segs, module)),
+        "Self" => {
+            let mut p = absolute(&["self".to_string()], module);
+            p.push(owner?.to_string());
+            p.extend(segs[1..].iter().cloned());
+            tries.push(p);
+        }
+        first => {
+            let mut local = absolute(&["self".to_string()], module);
+            local.extend(segs.iter().cloned());
+            tries.push(local);
+            for u in scan.uses.iter().filter(|u| u.module == module) {
+                let mut p = u.path.clone();
+                if u.alias == "*" {
+                    p.extend(segs.iter().cloned());
+                } else if u.alias == first {
+                    p.extend(segs[1..].iter().cloned());
+                } else {
+                    continue;
+                }
+                tries.push(p);
+            }
+            tries.push(segs.to_vec());
+        }
     }
-    let mut missing: Vec<String> = renderers
+    if let Some(d) = tries.iter().find_map(|p| exact(p)) {
+        return Some(d);
+    }
+    if depth >= 4 || matches!(segs[0].as_str(), "crate" | "self" | "super" | "Self") {
+        return None;
+    }
+    scan.uses
         .iter()
-        .filter(|(_, ret)| TEXT.contains(&ret.as_str()))
-        .filter(|(name, _)| !named.contains(name) && !EXEMPT.iter().any(|(e, _)| e == name))
-        .map(|(name, _)| name.clone())
+        .filter(|u| u.module == module && u.alias == "*")
+        .find_map(|u| resolve_in(segs, &u.path.join("::"), None, scan, depth + 1))
+}
+
+/// The qualified renderers some hostile call reaches: those its render argument calls, and those they call in turn
+/// (a private helper of a tested renderer runs on the same hostile input), through any function of the crate.
+fn tested(scan: &Scan) -> BTreeSet<String> {
+    let mut reached = BTreeSet::new();
+    let mut todo: Vec<&Def> = vec![];
+    for call in &scan.calls {
+        for segs in called_paths(&call.render) {
+            todo.extend(resolve(&segs, &call.module, None, scan));
+        }
+    }
+    while let Some(d) = todo.pop() {
+        if !reached.insert(d.path.clone()) {
+            continue;
+        }
+        for segs in &d.calls {
+            todo.extend(resolve(segs, &d.module, d.owner.as_deref(), scan));
+        }
+    }
+    scan.defs
+        .iter()
+        .filter(|d| d.is_renderer() && reached.contains(&d.path))
+        .map(|d| d.path.clone())
+        .collect()
+}
+
+/// The renderers no hostile test calls and `exempt` does not list.
+fn untested(scan: &Scan, exempt: &[(&str, &str)]) -> Vec<String> {
+    let called = tested(scan);
+    let mut missing: Vec<String> = scan
+        .defs
+        .iter()
+        .filter(|d| d.is_renderer())
+        .map(|d| d.path.clone())
+        .filter(|p| !called.contains(p) && !exempt.iter().any(|(e, _)| e == p))
         .collect();
     missing.sort();
     missing.dedup();
     missing
 }
 
-fn crate_src() -> (Vec<(String, String)>, Vec<String>) {
+/// Reads `src` as the file at `rel` (relative to `src/`) into `scan`.
+fn scan_file(rel: &Path, src: &str, scan: &mut Scan) {
+    let t = toks(src);
+    walk(&t, 0, t.len(), &file_module(rel), None, false, scan);
+}
+
+/// Whether a file under `src` is read for renderers (its hostile calls are read either way).
+fn holds_renderers(rel: &Path) -> bool {
+    !OUT_OF_REACH.iter().any(|(p, _)| rel.starts_with(p))
+}
+
+fn crate_scan() -> Scan {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = vec![];
     rust_files(&src, &mut files);
-    let mut renderers = vec![];
-    let mut all = vec![];
+    let mut scan = Scan::default();
     for file in files {
-        let text = std::fs::read_to_string(&file).unwrap();
         let rel = file.strip_prefix(&src).unwrap();
-        if RENDERERS.iter().any(|r| rel == Path::new(r)) {
-            renderers.extend(public_fns(&text));
+        let mut one = Scan::default();
+        scan_file(rel, &std::fs::read_to_string(&file).unwrap(), &mut one);
+        if !holds_renderers(rel) {
+            one.defs.iter_mut().for_each(|d| d.excluded = true);
         }
-        all.push(text);
+        scan.defs.extend(one.defs);
+        scan.calls.extend(one.calls);
+        scan.uses.extend(one.uses);
     }
-    (renderers, all)
+    scan
 }
 
 #[test]
 fn every_renderer_has_a_hostile_test() {
-    let (renderers, all) = crate_src();
-    // The walk found the renderers at all (a moved file would make this pass vacuously).
-    assert!(
-        renderers
-            .iter()
-            .any(|(n, r)| n == "story_row" && r == "String"),
-        "{renderers:?}"
-    );
-    let missing = untested(&renderers, &all);
+    let scan = crate_scan();
+    // The walk found renderers in the shared modules and in the commands (a moved file would make this pass
+    // vacuously).
+    for known in ["render::story_row", "commands::auth::connection_line"] {
+        assert!(
+            scan.defs.iter().any(|d| d.path == known && d.is_renderer()),
+            "{known} is not among the renderers found"
+        );
+    }
+    let missing = untested(&scan, EXEMPT);
     assert!(
         missing.is_empty(),
-        "name each in a test that calls hostile::assert_one_line or assert_no_stored_text, or add it to EXEMPT with \
-         the reason it needs none:\n{}",
+        "call each from the render argument of a hostile::assert_one_line or assert_no_stored_text, or add it to \
+         EXEMPT with the reason it needs none:\n{}",
         missing.join("\n")
     );
 }
 
-/// Every exemption still names a text-returning renderer, so the list cannot outlive what it excuses.
+/// Every exemption still names a renderer no hostile test reaches, and every out-of-reach path still exists, so
+/// neither list can outlive what it excuses.
 #[test]
 fn every_exemption_names_a_renderer() {
-    let (renderers, _) = crate_src();
+    let scan = crate_scan();
+    let reached = tested(&scan);
     for (name, _) in EXEMPT {
         assert!(
-            renderers
-                .iter()
-                .any(|(n, r)| n == name && TEXT.contains(&r.as_str())),
-            "{name} is exempt but is no text-returning renderer"
+            scan.defs.iter().any(|d| d.path == *name && d.is_renderer()),
+            "{name} is exempt but is no renderer"
+        );
+        assert!(
+            !reached.contains(*name),
+            "{name} is exempt but a hostile test reaches it: drop the exemption"
+        );
+    }
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for (path, _) in OUT_OF_REACH {
+        assert!(
+            src.join(path).exists(),
+            "{path} is out of reach but is gone"
         );
     }
 }
 
-/// The check itself: it reads a signature however it is spread, and counts a renderer tested only when a function
-/// that calls the hostile helper names it.
+/// The check finds a renderer however its signature is spread, in any module, private ones and methods included, by
+/// its qualified name, and skips `async` functions, other return types and `#[cfg(test)]` items.
 #[test]
-fn the_check_reads_signatures_and_hostile_tests() {
+fn the_check_finds_renderers_by_qualified_name() {
     let src = "
         pub fn plain(s: &StoryDto) -> String { x }
         pub(crate) fn lines<'a>(
             xs: impl Iterator<Item = &'a WarRoomEntryDto>,
             now: DateTime<Utc>,
         ) -> Vec<String> { y }
-        pub fn maybe(l: &[WebLinkDto]) -> Option<String> where T: X { z }
-        pub fn word(s: DeliveryState) -> &'static str { w }
-        fn private(s: &StoryDto) -> String { v }
-        pub fn tested(s: &StoryDto) -> String { u }
+        fn maybe(l: &[WebLinkDto]) -> Option<String> where T: X { z }
+        fn word(s: DeliveryState) -> &'static str { w }
+        fn wire<T: Serialize>(v: T) -> anyhow::Result<String> { v }
+        async fn fetch(c: &Client) -> anyhow::Result<String> { c }
+        struct Row { f: fn(&StoryDto) -> String }
+        impl fmt::Display for Row { fn fmt(&self, f: &mut Formatter) -> fmt::Result { f } }
+        impl<'a> Row<'a> { fn text(&self) -> String { s } }
+        #[cfg(test)]
+        fn helper() -> String { h }
+        #[cfg(test)]
+        mod tests { fn fixture() -> String { f } }
+        mod inner { fn deep() -> String { d } }
     ";
+    let mut scan = Scan::default();
+    scan_file(Path::new("commands/story.rs"), src, &mut scan);
+    let renderers: Vec<&str> = scan
+        .defs
+        .iter()
+        .filter(|d| d.is_renderer())
+        .map(|d| d.path.as_str())
+        .collect();
     assert_eq!(
-        public_fns(src),
+        renderers,
         [
-            ("plain".to_string(), "String".to_string()),
-            ("lines".into(), "Vec<String>".into()),
-            ("maybe".into(), "Option<String>".into()),
-            ("word".into(), "&str".into()),
-            ("tested".into(), "String".into()),
+            "commands::story::plain",
+            "commands::story::lines",
+            "commands::story::maybe",
+            "commands::story::wire",
+            "commands::story::Row::text",
+            "commands::story::inner::deep",
         ]
     );
-    let tests = "
-        #[test]
-        fn a() { hostile::assert_one_line(&s, Paths::none(), |s| tested(s)); }
-        #[test]
-        fn b() { let s = plain(&x); assert!(s.len() > 0); }
-        fn helper() { fn inner() { assert_no_stored_text(&v, |v| lines(v)) } }
-    "
-    .to_string();
-    assert_eq!(untested(&public_fns(src), &[tests]), ["maybe", "plain"]);
+}
+
+/// GRA-1002's gaps, closed: a renderer a hostile test only names (as a value, in the fixture, outside the render
+/// argument) or reaches by a method call is not tested, and one name in two modules is two renderers, each needing
+/// its own call.
+#[test]
+fn only_a_call_from_the_render_argument_counts() {
+    let mut scan = Scan::default();
+    scan_file(
+        Path::new("render.rs"),
+        "
+        pub fn called(s: &S) -> String { a }
+        pub fn given(s: &S) -> String { a }
+        pub fn named(s: &S) -> String { a }
+        pub fn outside(s: &S) -> String { a }
+        pub fn method_only(s: &S) -> String { a }
+        pub fn shared(s: &S) -> String { a }
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+            #[test]
+            fn a() {
+                let _ = assert_one_line(&s, &Paths::none(), |s| called(s));
+                let _ = hostile::assert_one_line(&s, &Paths::none(), given);
+            }
+            #[test]
+            fn b() {
+                let f = named;
+                let x = outside(&s);
+                let _ = assert_one_line(&named(&s), &Paths::none(), |s| { let g = named; x.clone() });
+                assert_no_stored_text(&s, &Paths::none(), |s| s.method_only());
+            }
+        }
+        ",
+        &mut scan,
+    );
+    scan_file(
+        Path::new("commands/story.rs"),
+        "
+        fn shared(s: &S) -> String { b }
+        fn private_row(s: &S) -> String { b }
+        #[cfg(test)]
+        mod tests {
+            #[test]
+            fn c() { let _ = crate::hostile::assert_one_line(&s, &p, |s| crate::render::shared(s)); }
+        }
+        ",
+        &mut scan,
+    );
+    assert_eq!(
+        untested(&scan, &[]),
+        [
+            "commands::story::private_row",
+            "commands::story::shared",
+            "render::method_only",
+            "render::named",
+            "render::outside",
+        ]
+    );
+    // A bare name two modules share, called where neither is in scope, is credited to neither.
+    let mut ambiguous = Scan::default();
+    scan_file(
+        Path::new("a.rs"),
+        "fn dup(s: &S) -> String { a }",
+        &mut ambiguous,
+    );
+    scan_file(
+        Path::new("b.rs"),
+        "fn dup(s: &S) -> String { b }",
+        &mut ambiguous,
+    );
+    scan_file(
+        Path::new("c.rs"),
+        "#[cfg(test)] mod tests { fn t() { let _ = assert_one_line(&s, &p, |s| dup(s)); } }",
+        &mut ambiguous,
+    );
+    assert_eq!(untested(&ambiguous, &[]), ["a::dup", "b::dup"]);
+}
+
+/// A tested renderer's own calls are followed by their resolved paths: a helper it calls, one it hands on, a
+/// method on `self` and a renderer it imports are tested through it; a function of the same name elsewhere, or one
+/// only a renderer no test reaches calls, is not.
+#[test]
+fn a_tested_renderers_calls_are_followed() {
+    let mut scan = Scan::default();
+    scan_file(
+        Path::new("render.rs"),
+        "
+        use crate::relations::{web_links as links, self};
+        pub fn shown(s: &S) -> String { helper(s) + &s.xs.iter().map(row).collect::<String>() + &links(s) }
+        fn helper(s: &S) -> String { Fmt::text(&Fmt(s)) + &relations::listing(s) }
+        fn row(x: &X) -> String { x }
+        fn untested(s: &S) -> String { lonely(s) }
+        fn lonely(s: &S) -> String { s }
+        struct Fmt(S);
+        impl Fmt { fn text(&self) -> String { self.part() } fn part(&self) -> String { p } }
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+            #[test]
+            fn t() { let _ = assert_one_line(&s, &p, |s| shown(s)); }
+        }
+        ",
+        &mut scan,
+    );
+    scan_file(
+        Path::new("relations.rs"),
+        "pub fn web_links(s: &S) -> String { w } pub fn listing(s: &S) -> String { l } fn helper(s: &S) -> String { h }",
+        &mut scan,
+    );
+    assert_eq!(
+        untested(&scan, &[]),
+        ["relations::helper", "render::lonely", "render::untested"]
+    );
 }

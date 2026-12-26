@@ -251,3 +251,22 @@ pub async fn run(c: &Client, g: Goal, json: bool) -> anyhow::Result<i32> {
         }
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hostile::{Paths, assert_one_line, assert_shown};
+    use crate::render::tests::full_sprint_goal;
+
+    /// `goal add`'s answer: the goal's fields stay on their lines, the count warnings under it included.
+    #[test]
+    fn a_created_goals_text_stays_on_its_lines() {
+        let g = CreatedGoalDto {
+            goal: full_sprint_goal(),
+            warnings: vec![SprintWarning::MoreThanThreeGoals],
+        };
+        let shown = assert_one_line(&g, &Paths::none().long(&["/goal/notes"]), created);
+        assert_shown(&shown, &["/goal/outcome", "/goal/check", "/goal/owner"]);
+        assert!(created(&g).contains("warning: more than three goals"));
+    }
+}
