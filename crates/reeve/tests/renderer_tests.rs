@@ -1,30 +1,40 @@
 //! Every renderer has a hostile test that calls it (GRA-882, widened by GRA-1002).
 //!
 //! **What a renderer is here.** A function under `src` that is not `async`, not in a `#[cfg(test)]` item and returns
-//! owned text: `String`, `Option<String>`, `Vec<String>` or `Result<String, _>` (`anyhow::Result<String>` too). Any
-//! visibility, private included, as a free function or a method in an `impl` block. Every module counts, the command
-//! modules (`commands/*.rs`) and `jira/` included. Each is known by its module-qualified name (`render::story_row`,
-//! `commands::auth::connection_line`, `jira::plan::Warning::text`), so two functions with one name are two renderers.
-//! It checks every such function, not only those that take a protocol DTO: telling server text from the CLI's own by
-//! tokens would be a guess. One that prints no server text is on `EXEMPT` with the reason.
+//! text: `String`, `Option<String>`, `Vec<String>`, `Result<String, _>` (`anyhow::Result<String>` too), a tuple
+//! holding a `String` (`(String, String)`) or a `Cow<str>`. Any visibility, private included, as a free function or a
+//! method in an `impl` block. Every module outside `OUT_OF_REACH` counts, the command modules (`commands/*.rs`)
+//! included. Each is known by its module-qualified name (`render::story_row`, `commands::auth::connection_line`,
+//! `commands::decision::server_error`), so two functions with one name are two renderers. It checks every such
+//! function, not only those that take a protocol DTO: telling server text from the CLI's own by tokens would be a
+//! guess. One that prints no server text is on `EXEMPT` with the reason.
 //!
 //! **What counts as its test.** A renderer is tested only when the render argument (the last one) of a call to
-//! `hostile::assert_one_line` or `hostile::assert_no_stored_text`, which make every string of the input hostile,
-//! *calls* it (`|s| story_row(s, now)`) or is the renderer itself (`assert_one_line(&s, &paths, story)`). Naming it
-//! anywhere else in the test, or in the closure without a call, counts for nothing; so does a method call
-//! (`x.render()`), which the tokens cannot resolve. A call resolves as the compiler would for the usual shapes: a path
-//! from `crate`, `self`, `super` or `Self`; a name defined in the calling module; a name a `use` brings in, by name,
-//! alias or glob (`use super::*` reaches the parent's own imports); a module at the crate root. Nothing is credited
-//! by a name alone, so `shared` in two modules is two renderers, each needing a call of its own. A tested renderer's
-//! own calls are followed (`self.f(…)` too, and a function handed on, `.map(story_row)`): a private helper that runs
-//! on the same hostile input is tested through it.
+//! `hostile::assert_one_line` or `hostile::assert_no_stored_text`, which make every string of the input hostile, is
+//! the renderer itself (`assert_one_line(&s, &paths, story)`) or is a closure that calls it with one of the closure's
+//! parameters among the call's arguments (`|s| story_row(s, now)`; not `|v| { harmless("x"); shown(v) }` for
+//! `harmless`). Naming it anywhere else in the test, or in the closure without such a call, counts for nothing; so
+//! does a method call (`x.render()`), which the tokens cannot resolve. A call resolves as the compiler would for the
+//! usual shapes: a path from `crate`, `self`, `super` or `Self`; else a name defined in the calling module, then one an
+//! explicit `use` brings in (by name or alias), then one a glob brings in (`use super::*` reaches the parent's own
+//! imports). A one-segment name bound in the same body (a `let`, a closure's or the function's parameter) is a
+//! variable, not a function, wherever in that body it is bound. Nothing is credited by a name alone, so `shared` in
+//! two modules is two renderers, each needing a call of its own. A tested renderer's own calls are followed
+//! (`self.f(…)` too, and a function handed on, `.map(story_row)`): a private helper it calls is tested through it.
+//! Hostile calls are read from every function body under `src`, an `#[ignore]`d or platform-gated test included.
+//!
+//! **Credit follows calls, not data.** The check proves that a hostile test reaches a renderer, not that the renderer
+//! saw the hostile values: a renderer called (directly or through a tested one) with other input, or on a branch the
+//! fixture never takes, counts as tested. Whether the fixture drives every branch is the test's job, and a review's.
 //!
 //! **Out of reach, stated.** `OUT_OF_REACH` names the files not read for renderers, each with its reason: the TUI
 //! (`src/tui/`, whose ratatui cells drop control characters; lore/knowledge/general/architecture.md says what that
-//! leaves), `jira/` (it builds the items an import sends, and prints nothing), the hostile helper and `main.rs`.
-//! `async` functions are commands, not renderers: what one prints goes through `terminal::out`'s guard. Text built
-//! inline in a function that returns something else (a command's `Outcome`), `Display` impls and a trait's default
-//! methods are not renderers by this definition; a command's text belongs in a function of its own.
+//! leaves), `jira/` (it builds the items an import sends; its warnings reach the terminal only through
+//! `render::import_report`, which prints each through `line`), the hostile helper and `main.rs`. `async` functions
+//! are commands, not renderers: what one prints goes through `terminal::out`'s guard. Nor are these, by this
+//! definition: text built inline in a function that returns something else (a command's `Outcome`), a function
+//! returning borrowed text (`&str`), a tuple without a `String`, `Display` impls, a trait's default methods and a
+//! `fn` item nested in another function's body. A command's text belongs in a function of its own.
 #[path = "rust_source/mod.rs"]
 mod rust_source;
 use rust_source::{Tok, rust_files, tokens};
@@ -68,15 +78,16 @@ const EXEMPT: &[(&str, &str)] = &[
     ),
     (
         "cli_version::offered",
-        "the version `offered_in` accepted; prints nothing",
+        "the version `offered_in` accepted: `is_cli_version` admits only 40 lowercase hex digits",
     ),
     (
         "cli_version::Offered::get",
-        "the version `offered_in` accepted; prints nothing",
+        "the version `offered_in` accepted: `is_cli_version` admits only 40 lowercase hex digits",
     ),
     (
         "client::header",
-        "a response header's value for the client to parse (Retry-After, Content-Type); prints nothing",
+        "a response header's value (Retry-After, Content-Type); the Content-Type is printed in commands/attachment.rs \
+         with `{:?}`, which escapes, and `to_str` admits only visible ASCII",
     ),
     (
         "config::env_nonempty",
@@ -84,7 +95,7 @@ const EXEMPT: &[(&str, &str)] = &[
     ),
     (
         "git::normal_path",
-        "normalises a record path `valid_record_path` already found clean; prints nothing",
+        "normalises a record path `valid_record_path` already found clean",
     ),
     (
         "herdr::pane_from",
@@ -138,8 +149,8 @@ const OUT_OF_REACH: &[(&str, &str)] = &[
     ),
     (
         "jira",
-        "turns Jira's answer into the items an import creates: what it makes is sent to the server, not printed; \
-         the import's report is `render::import_report`, and the items are printed later by renderers checked here",
+        "turns Jira's answer into the items an import creates, which are sent to the server; its warnings reach the \
+         terminal only through `render::import_report`, which prints each through `line`",
     ),
     ("hostile.rs", "the hostile helper itself"),
     (
@@ -197,7 +208,7 @@ fn past_group(t: &[Tok], i: usize) -> usize {
 /// A function defined in the crate.
 #[derive(Debug, Clone, PartialEq)]
 struct Def {
-    /// Module-qualified: `commands::story::show_text`; a method with its type: `jira::plan::Warning::text`.
+    /// Module-qualified: `commands::link::web_links_text`; a method with its type: `<module>::<Type>::<method>`.
     path: String,
     /// Its return type spelled from its tokens (`Option<String>`; a lifetime leaves no token).
     ret: String,
@@ -216,13 +227,17 @@ impl Def {
     }
 }
 
-/// Whether a return type, as `Def::ret` spells it, is owned text.
+/// Whether a return type, as `Def::ret` spells it, is text: owned (`String`, `Option<String>`, `Vec<String>`,
+/// `Result<String, _>`), a tuple holding a `String` (`(String, String)`), or a `Cow<str>` (`Cow<'_, str>` is spelled
+/// `Cow<,str>`: a lifetime leaves no token).
 fn returns_text(ret: &str) -> bool {
     matches!(
         ret,
         "String" | "Option<String>" | "Vec<String>" | "anyhow::Result<String>"
     ) || ret.starts_with("Result<String,")
         || ret.starts_with("Result<String>")
+        || (ret.starts_with('(') && ret[1..ret.len() - 1].split(',').any(|x| x == "String"))
+        || (ret.contains("Cow<") && ret.ends_with("str>"))
 }
 
 /// A call to the hostile helper: the module it is made in and its render argument's tokens.
@@ -230,6 +245,8 @@ fn returns_text(ret: &str) -> bool {
 struct HostileCall {
     module: String,
     render: Vec<Tok>,
+    /// The names bound in the test's body (`let`, closures, parameters): not functions.
+    bound: BTreeSet<String>,
 }
 
 /// A name a `use` brings into a module: `alias` stands for `path` (absolute from the crate root when it starts there),
@@ -384,9 +401,11 @@ fn walk(
                 if punct(t.get(k), '<') {
                     k = past_group(t, k);
                 }
+                let params = k;
                 if punct(t.get(k), '(') {
                     k = past_group(t, k);
                 }
+                let params = params..k;
                 let mut ret = String::new();
                 if punct(t.get(k), '-') && punct(t.get(k + 1), '>') {
                     k += 2;
@@ -406,21 +425,23 @@ fn walk(
                     k += 1;
                 }
                 let local = owner.map_or(name.clone(), |o| format!("{o}::{name}"));
+                let mut bound = param_names(&t[params.clone()]);
                 let body = if punct(t.get(k), '{') {
                     k..past_group(t, k)
                 } else {
                     k..k + 1
                 };
+                bound.extend(bound_names(&t[body.clone()]));
                 out.defs.push(Def {
                     path: join(module, &local),
                     ret,
                     excluded: is_async || test || cfg_test,
                     module: module.to_string(),
                     owner: owner.map(str::to_string),
-                    calls: body_calls(&t[body.clone()]),
+                    calls: body_calls(&t[body.clone()], &bound),
                 });
                 cfg_test = false;
-                hostile_calls(&t[body.clone()], module, out);
+                hostile_calls(&t[body.clone()], module, &bound, out);
                 uses(&t[body.clone()], module, out);
                 i = body.end;
             }
@@ -452,7 +473,7 @@ fn copy(t: &Tok) -> Tok {
 }
 
 /// Every call to the hostile helper in a function body, with its render argument: the last top-level argument.
-fn hostile_calls(body: &[Tok], module: &str, out: &mut Scan) {
+fn hostile_calls(body: &[Tok], module: &str, bound: &BTreeSet<String>, out: &mut Scan) {
     for j in 0..body.len() {
         let Some(w) = word(body.get(j)) else { continue };
         if !HOSTILE.contains(&w) || !punct(body.get(j + 1), '(') {
@@ -478,6 +499,7 @@ fn hostile_calls(body: &[Tok], module: &str, out: &mut Scan) {
             out.calls.push(HostileCall {
                 module: module.to_string(),
                 render,
+                bound: bound.clone(),
             });
         }
     }
@@ -581,20 +603,103 @@ fn path_at(t: &[Tok], mut j: usize) -> (Vec<String>, usize) {
     (segs, j)
 }
 
-/// The paths a render argument calls: each `a::b::f(` not after a `.`, or the whole argument when it is one path
-/// (a function given by name, which the helper calls).
-fn called_paths(render: &[Tok]) -> Vec<Vec<String>> {
+/// The names a parameter list binds, `(a: A, mut b: B, (c, d): (C, D))` or a closure's `a, b: B` between its pipes:
+/// each identifier before a parameter's top-level `:`, but `self`, `mut`, `ref` and capitalised names (types, variants).
+fn param_names(t: &[Tok]) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let (mut depth, mut typed) = (0i32, false);
+    for x in t {
+        match x {
+            Tok::Punct('(' | '[' | '{' | '<') => depth += 1,
+            Tok::Punct(')' | ']' | '}' | '>') => depth -= 1,
+            Tok::Punct(',') if depth <= 1 => typed = false,
+            Tok::Punct(':') if depth <= 1 => typed = true,
+            Tok::Ident(w)
+                if !typed
+                    && !matches!(w.as_str(), "self" | "mut" | "ref")
+                    && !w.starts_with(char::is_uppercase) =>
+            {
+                names.insert(w.clone());
+            }
+            _ => {}
+        }
+    }
+    names
+}
+
+/// Whether the `|` at `j` opens a closure's parameters: it starts an expression.
+fn opens_closure(t: &[Tok], j: usize) -> bool {
+    punct(t.get(j), '|')
+        && (j == 0
+            || matches!(
+                t.get(j - 1),
+                Some(Tok::Punct('(' | ',' | '=' | '{' | ';' | '>'))
+            )
+            || ident(t.get(j - 1), "move")
+            || ident(t.get(j - 1), "return"))
+}
+
+/// The closure parameters opening at the `|` at `j` and the index past the closing `|`.
+fn closure_params(t: &[Tok], j: usize) -> (BTreeSet<String>, usize) {
+    let mut e = j + 1;
+    while e < t.len() && !punct(t.get(e), '|') {
+        e += 1;
+    }
+    (param_names(&t[j + 1..e]), e + 1)
+}
+
+/// Every name a body binds, wherever in it: after `let` up to its `=`, `:` or `;`, and every closure's parameters.
+/// Scope is not tracked: a name bound anywhere in the body is not a function anywhere in it.
+fn bound_names(body: &[Tok]) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for j in 0..body.len() {
+        if ident(body.get(j), "let") {
+            let mut e = j + 1;
+            let mut depth = 0i32;
+            while e < body.len() {
+                match &body[e] {
+                    Tok::Punct('(' | '[' | '{') => depth += 1,
+                    Tok::Punct(')' | ']' | '}') => depth -= 1,
+                    Tok::Punct('=' | ';' | ':') if depth == 0 => break,
+                    _ => {}
+                }
+                e += 1;
+            }
+            names.extend(param_names(&body[j + 1..e]));
+        } else if opens_closure(body, j) {
+            names.extend(closure_params(body, j).0);
+        }
+    }
+    names
+}
+
+/// The paths a render argument calls with the hostile input: the whole argument when it is one path (a function
+/// given by name, which the helper calls), or, in a closure, each `a::b::f(…)` not after a `.` whose arguments name
+/// one of the closure's parameters. A one-segment name in `bound` is a variable or a closure, not a function.
+fn called_paths(render: &[Tok], bound: &BTreeSet<String>) -> Vec<Vec<String>> {
     let (whole, past) = path_at(render, 0);
     if !whole.is_empty() && past == render.len() {
         return vec![whole];
     }
+    let start = usize::from(ident(render.first(), "move"));
+    if !opens_closure(render, start) {
+        return vec![];
+    }
+    let (params, mut j) = closure_params(render, start);
     let mut found = vec![];
-    let mut j = 0;
     while j < render.len() {
-        if word(render.get(j)).is_some() && !(j > 0 && punct(render.get(j - 1), '.')) {
+        if word(render.get(j)).is_some() && !punct(render.get(j.wrapping_sub(1)), '.') {
             let (segs, next) = path_at(render, j);
             if punct(render.get(next), '(') {
-                found.push(segs);
+                let args = &render[next..past_group(render, next)];
+                let takes_input = args.iter().enumerate().any(|(k, x)| {
+                    matches!(x, Tok::Ident(w) if params.contains(w))
+                        && !(k > 0 && punct(args.get(k - 1), '.'))
+                });
+                let shadowed = segs.len() == 1 && bound.contains(&segs[0]);
+                if takes_input && !shadowed {
+                    found.push(segs);
+                }
             }
             j = next;
         } else {
@@ -605,8 +710,9 @@ fn called_paths(render: &[Tok]) -> Vec<Vec<String>> {
 }
 
 /// The paths a function body calls (`f(`, `a::f(`, `self.f(` as `Self::f`) or hands on as a function, a path
-/// standing alone as an argument (`.map(story_row)`). A method call on anything but `self` is not resolved.
-fn body_calls(body: &[Tok]) -> Vec<Vec<String>> {
+/// standing alone as an argument (`.map(story_row)`). A method call on anything but `self` is not resolved, and a
+/// one-segment name in `bound` (a parameter, a `let`, a closure's parameter) is a variable, not a function.
+fn body_calls(body: &[Tok], bound: &BTreeSet<String>) -> Vec<Vec<String>> {
     let mut found = vec![];
     let mut j = 0;
     while j < body.len() {
@@ -617,6 +723,10 @@ fn body_calls(body: &[Tok]) -> Vec<Vec<String>> {
         let after_dot = j > 0 && punct(body.get(j - 1), '.');
         let on_self = after_dot && j > 1 && ident(body.get(j - 2), "self");
         let (mut segs, next) = path_at(body, j);
+        if segs.len() == 1 && bound.contains(&segs[0]) && !on_self {
+            j = next;
+            continue;
+        }
         let opens = j > 0 && (punct(body.get(j - 1), '(') || punct(body.get(j - 1), ','));
         let closes = punct(body.get(next), ')') || punct(body.get(next), ',');
         if on_self && punct(body.get(next), '(') {
@@ -632,8 +742,8 @@ fn body_calls(body: &[Tok]) -> Vec<Vec<String>> {
 
 /// The function a call path in `module` (in an `impl` of `owner`) names, among the scan's definitions, when the tokens
 /// can tell; `None` otherwise. The first segment is looked up as the compiler would for these shapes: `crate`,
-/// `self`, `super` or `Self`; a definition in `module`; a name a `use` in `module` brings in, by name or by glob; a
-/// module at the crate root. Nothing is guessed from a name alone.
+/// `self`, `super` or `Self`; else a definition in `module`, then a name an explicit `use` in `module` brings in
+/// (by name or alias), then a glob's. Nothing is guessed from a name alone.
 fn resolve<'a>(
     segs: &[String],
     module: &str,
@@ -669,18 +779,17 @@ fn resolve_in<'a>(
             let mut local = absolute(&["self".to_string()], module);
             local.extend(segs.iter().cloned());
             tries.push(local);
-            for u in scan.uses.iter().filter(|u| u.module == module) {
+            let here = || scan.uses.iter().filter(|u| u.module == module);
+            for u in here().filter(|u| u.alias == first) {
                 let mut p = u.path.clone();
-                if u.alias == "*" {
-                    p.extend(segs.iter().cloned());
-                } else if u.alias == first {
-                    p.extend(segs[1..].iter().cloned());
-                } else {
-                    continue;
-                }
+                p.extend(segs[1..].iter().cloned());
                 tries.push(p);
             }
-            tries.push(segs.to_vec());
+            for u in here().filter(|u| u.alias == "*") {
+                let mut p = u.path.clone();
+                p.extend(segs.iter().cloned());
+                tries.push(p);
+            }
         }
     }
     if let Some(d) = tries.iter().find_map(|p| exact(p)) {
@@ -701,7 +810,7 @@ fn tested(scan: &Scan) -> BTreeSet<String> {
     let mut reached = BTreeSet::new();
     let mut todo: Vec<&Def> = vec![];
     for call in &scan.calls {
-        for segs in called_paths(&call.render) {
+        for segs in called_paths(&call.render, &call.bound) {
             todo.extend(resolve(&segs, &call.module, None, scan));
         }
     }
@@ -823,6 +932,9 @@ fn the_check_finds_renderers_by_qualified_name() {
         fn maybe(l: &[WebLinkDto]) -> Option<String> where T: X { z }
         fn word(s: DeliveryState) -> &'static str { w }
         fn wire<T: Serialize>(v: T) -> anyhow::Result<String> { v }
+        fn pair(e: &Error) -> (String, String) { p }
+        fn escaped(s: &str) -> Cow<'_, str> { c }
+        fn mixed(s: &str) -> (State, u64) { m }
         async fn fetch(c: &Client) -> anyhow::Result<String> { c }
         struct Row { f: fn(&StoryDto) -> String }
         impl fmt::Display for Row { fn fmt(&self, f: &mut Formatter) -> fmt::Result { f } }
@@ -848,6 +960,8 @@ fn the_check_finds_renderers_by_qualified_name() {
             "commands::story::lines",
             "commands::story::maybe",
             "commands::story::wire",
+            "commands::story::pair",
+            "commands::story::escaped",
             "commands::story::Row::text",
             "commands::story::inner::deep",
         ]
@@ -965,5 +1079,85 @@ fn a_tested_renderers_calls_are_followed() {
     assert_eq!(
         untested(&scan, &[]),
         ["relations::helper", "render::lonely", "render::untested"]
+    );
+}
+
+/// A name resolves as the compiler would: a definition in the module first, then an explicit `use`, then a glob, so an
+/// explicit import beside `use super::*` wins over the parent's renderer of the same name.
+#[test]
+fn a_name_resolves_local_then_explicit_then_glob() {
+    let mut scan = Scan::default();
+    scan_file(
+        Path::new("render.rs"),
+        "
+        pub fn story_row(s: &S) -> String { a }
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+            use crate::relations::story_row;
+            fn t() { let _ = assert_one_line(&s, &p, |s| story_row(s)); }
+        }
+        ",
+        &mut scan,
+    );
+    scan_file(
+        Path::new("relations.rs"),
+        "pub fn story_row(s: &S) -> String { b }",
+        &mut scan,
+    );
+    scan_file(
+        Path::new("commands/story.rs"),
+        "
+        use crate::render::*;
+        fn story_row(s: &S) -> String { c }
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+            fn t() { let _ = assert_one_line(&s, &p, |s| story_row(s)); }
+        }
+        ",
+        &mut scan,
+    );
+    assert_eq!(untested(&scan, &[]), ["render::story_row"]);
+}
+
+/// A name bound in the same body (a `let`, a closure, a parameter) is not a function, so neither a variable nor a
+/// test-local closure named like a renderer earns that renderer credit; and a direct call earns credit only when the
+/// render closure's parameter is among its arguments.
+#[test]
+fn bound_names_and_calls_off_the_hostile_input_earn_nothing() {
+    let mut scan = Scan::default();
+    scan_file(
+        Path::new("render.rs"),
+        "
+        pub fn title(s: &S) -> String { t }
+        pub fn story_row(s: &S) -> String { r }
+        pub fn harmless(s: &str) -> String { h }
+        pub fn plain(s: &S) -> String { p }
+        pub fn web(s: &S) -> String { w }
+        pub fn shown(s: &S, row: &R) -> String { let title = s.t.clone(); join(&s, title) + &row(s) }
+        pub fn row(s: &S) -> String { x }
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+            fn a() { let _ = assert_one_line(&s, &p, |s| shown(s, &r)); }
+            fn b() {
+                let story_row = |s: &S| plain(s);
+                let _ = assert_one_line(&s, &p, |s| story_row(s));
+            }
+            fn c() { let _ = assert_one_line(&v, &p, |v| { harmless(\"plain\"); web(v) }); }
+        }
+        ",
+        &mut scan,
+    );
+    assert_eq!(
+        untested(&scan, &[]),
+        [
+            "render::harmless",
+            "render::plain",
+            "render::row",
+            "render::story_row",
+            "render::title"
+        ]
     );
 }
