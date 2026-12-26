@@ -5119,7 +5119,7 @@ async fn list_epics_orders_ties_by_key_number() {
         .await
         .unwrap();
     let keys: Vec<String> = h
-        .epic_dtos(None, Utc::now())
+        .epic_dtos(None, false, Utc::now())
         .await
         .unwrap()
         .iter()
@@ -7003,11 +7003,11 @@ async fn every_item_dto_carries_its_urgency() {
         sk
     );
     assert_eq!(
-        source_keys(&h.epic_dtos(None, now).await.unwrap()[0].urgent_sources),
+        source_keys(&h.epic_dtos(None, false, now).await.unwrap()[0].urgent_sources),
         sk
     );
     assert_eq!(
-        source_keys(&h.epic_dtos(Some(i.key()), now).await.unwrap()[0].urgent_sources),
+        source_keys(&h.epic_dtos(Some(i.key()), false, now).await.unwrap()[0].urgent_sources),
         sk
     );
     let board = h
@@ -7439,7 +7439,7 @@ async fn every_item_read_is_one_transaction_on_one_connection() {
         (1, vec![sk.clone()]),
         "epic_dto"
     );
-    let urgent = h.epic_dtos(None, now).await.unwrap()[0]
+    let urgent = h.epic_dtos(None, false, now).await.unwrap()[0]
         .urgent_sources
         .clone();
     assert_eq!(
@@ -8010,7 +8010,7 @@ async fn every_item_dto_carries_its_promise() {
     assert_eq!(ctxd.story.promise, a_dto.promise);
     assert_eq!(ctxd.epic.unwrap().promise, Some(ep.clone()));
     assert_eq!(
-        h.epic_dtos(None, now).await.unwrap()[0].promise,
+        h.epic_dtos(None, false, now).await.unwrap()[0].promise,
         Some(ep.clone())
     );
     // The export readers, on one transaction, with the clock computed once on it.
@@ -11290,7 +11290,7 @@ async fn item_links_and_web_links_change_no_readiness_delivery_progress_rank_or_
             .map(|i| (i.key, i.progress, i.version))
             .collect();
         let epics = h
-            .epic_dtos(None, c.now)
+            .epic_dtos(None, false, c.now)
             .await
             .unwrap()
             .into_iter()
@@ -11640,7 +11640,7 @@ async fn single_item_reads_carry_links_and_web_links_and_list_reads_do_not() {
         "left out of the JSON, not sent as null: {row}"
     );
     assert!(
-        h.epic_dtos(None, now)
+        h.epic_dtos(None, false, now)
             .await
             .unwrap()
             .iter()

@@ -1402,3 +1402,41 @@ describe('StoryDrawer promise', () => {
 		expect(d.querySelector('.notice, [role="alert"]')).toBeNull();
 	});
 });
+
+describe('StoryDrawer epic picker and closed epics (GRA-570)', () => {
+	it("offers open epics only, and still shows a closed epic's title on a story in it", async () => {
+		const closed = { at: '2026-12-26T09:00:00Z', by: 'dan@example.com', resolution: 'completed', merged_into: null };
+		net.answers.of = (url, method) => {
+			if (url.pathname === '/api/v1/epics')
+				return url.searchParams.get('include_closed') === 'true'
+					? [
+							{ key: 'RV-2', title: 'Open epic', closed: null },
+							{ key: 'RV-3', title: 'Old epic', closed }
+						]
+					: [{ key: 'RV-2', title: 'Open epic', closed: null }];
+			if (url.pathname === '/api/v1/stories/RV-5') return { ...story, epic: 'RV-3' };
+			return answer(url, method);
+		};
+		app = mount(StoryDrawer, { target: document.body, props: { storyKey: 'RV-5', onclose: () => {} } });
+		const d = await vi.waitFor(() => {
+			flushSync();
+			const el = document.body.querySelector<HTMLElement>('[data-testid="story-drawer"]');
+			expect(el?.querySelector('.epic-link')?.textContent).toContain('Old epic');
+			return el!;
+		});
+		d.querySelector<HTMLButtonElement>('#drawer-epic-edit')!.click();
+		flushSync();
+		await tick();
+		const box = d.querySelector<HTMLInputElement>('input[role="combobox"][aria-label="Epic"]')!;
+		// The closed parent stays the value and is shown as such, but is not offered below.
+		expect(box.value).toBe('RV-3 Old epic (closed)');
+		box.value = '';
+		box.dispatchEvent(new Event('input', { bubbles: true }));
+		box.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+		flushSync();
+		await tick();
+		const options = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].map((o) => o.textContent!.trim());
+		// Every option, by its text: "No epic" and the open epic; the closed parent is not listed even as its bare key.
+		expect(options).toEqual(['No epic', 'RV-2 Open epic']);
+	});
+});

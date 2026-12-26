@@ -290,6 +290,7 @@ Once the endpoint is on, what people read in Reeve can leave the instance throug
 - A person can attach web links to an initiative, an epic or a story: a title and a web address, both free text, which can name a person or point at a page about one. Everyone signed in can read them, and so can an app a person connected, when that person reads the item through it. An app connected with read and change can also add and remove web links, and item links between items, as that person: a title or an address the person gives the app is stored here and in the activity log as described below, after it was sent to the app's provider. Each add and each removal is an entry in the activity log that holds the title and the address, and the entry stays after the web link is removed. An address with a user name or a password in its user-information part (`https://name:password@host/`) is refused. Anything else in an address is stored, a token or another secret in its path, its query or its fragment (the part after `#`) included, and so is any text in a title: it is kept by the activity entries after the web link is removed, and it is sent to the apps a person connected. The title is stored trimmed and the address in its normalised form (the host in lower case, a default port dropped, characters that need it percent-encoded). This part adds no column that holds an email address. The export an admin takes (`reeve export`, and the one `scripts/backup.sh` publishes beside each dump) lists every web link with its title and address.
 - A comment written from a person's local coding agent can carry that agent's session identifier, which the person's own command line sends from inside a herdr pane. Only the comment's author can read it, in every view, the admin export included; everyone else sees only that an agent wrote the comment. Erasing a person blanks `comments.local_agent_session` on their comments, along with the rest of what the erasure covers. The database dump an operator restores from holds it, as it holds the rest of the comment.
 - Comments can name people. A mention or an ask stores the email address of each person named, who must be an allowed user, and an ask keeps who answered or withdrew it and when. Everyone signed in can read them on the item, and `reeve waiting` lists the open asks that wait on a person. New columns that hold an email address: `ask_recipients.email`, `comment_mentions.email`, `asks.withdrawn_by`. Erasing a person (by hand, in the database) replaces each of these with a placeholder unique per person, because the email is part of the primary key of `ask_recipients` and `comment_mentions`, and blanks `asks.withdrawn_by`, as it blanks a comment's author.
+- A closed epic keeps who closed it, by email address, and everyone signed in can read it on the epic, as the activity entry of the closing already did. New column that holds an email address: `epics.closed_by`. Erasing a person replaces it with their placeholder (`UPDATE epics SET closed_by = '<placeholder>' WHERE closed_by = '<email>'`) and never blanks it: a closing is kept whole (who, when and how), and the database refuses a closed epic without its closer. `crates/reeve-planning/tests/epic_closing.rs` (`erasing_a_person_replaces_closed_by_with_a_placeholder`) tests that statement.
 
 Set `[mcp] privacy_url` to the statement's https address: the approval page links it beside the choice a person makes. Unset, the page shows no link.
 
@@ -628,6 +629,21 @@ backups are gone. An image uploaded and never saved with any text is kept for at
 next upload after that.
 
 ### Releases and rollback
+
+Migration 1017 lets an epic be closed (GRA-570): `epics` gains `closed_at`, `closed_by`, `resolution` and `merged_into`.
+The release adds two refusals, `epic_closed` and `epic_has_open_stories`. A `reeve` CLI built before it cannot read
+them: creating, editing or importing a story under a closed epic, or applying a plan that names one, fails with an
+internal error and exit 1 instead of the refusal and exit 2, until `reeve update` (the CLI says so, kb/ADR-0033 R6).
+Either way the refused write changes nothing, but only that write: neither run is undone, and neither need stop at
+the refusal. A Jira import skips the refused story and goes on with the independent items after it (only a refusal
+of the caller or a lost connection ends it), so it keeps what it imported before and after. A plan whose epic closes
+after `reeve apply` checked it keeps the items it created before the refused one, and a replay can create unrelated
+items too (a plan whose epic was already closed is refused before it writes anything). Run either again once the
+epic is reopened or the story points elsewhere; the items already made are recognised and left alone, and the rest
+are created. A CLI from this release on reads any refusal it does not know as such, exit 2, so a
+later release that adds one does not break it. A web tab opened before the deploy needs a reload. A rollback past this
+release restores the pre-release backup (see "Restore after an incident"): every closing since that backup is lost,
+and the stories a merge moved go back to the epic they were in at the backup.
 
 Release 0.10.0 replaces the urgent mark's `expires_at` and `active` with `stale_since`, `stale` and `age_days`
 (kb/ADR-0024): a mark no longer expires, it turns stale. Every answer that holds a marked item changes, so a `reeve`

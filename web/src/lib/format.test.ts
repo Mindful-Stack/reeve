@@ -77,6 +77,16 @@ describe('errorMessage', () => {
 });
 
 describe('actionLabel', () => {
+	it("says how an epic was closed (GRA-570), and leaves a sprint's or a decision's close alone", async () => {
+		const { actionLabel, entryAction } = await import('./format.ts');
+		const { glyph } = await import('./glyphs.ts');
+		expect(actionLabel('closed', { resolution: 'completed' })).toBe('closed as completed');
+		expect(actionLabel('closed', { resolution: 'dropped' })).toBe('closed as dropped');
+		expect(actionLabel('closed', { resolution: 'merged', merged_into: 'ABC-9', moved: ['ABC-7'] })).toBe(`merged into ${glyph('epic')} ABC-9`);
+		expect(actionLabel('closed', { reason: 'x', kind: 'withdrawn' })).toBeNull();
+		expect(actionLabel('closed', { counts: {} })).toBeNull();
+		expect(entryAction('reopened', { was: { resolution: 'completed' } })).toBe('reopened');
+	});
 	it('names the file of an attachment entry', async () => {
 		const { actionLabel } = await import('./format.ts');
 		expect(actionLabel('attachment_added', { attachment_id: 'x', filename: 'shot.png' })).toBe('added attachment shot.png');

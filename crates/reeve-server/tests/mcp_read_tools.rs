@@ -1096,3 +1096,42 @@ async fn the_read_tools_show_an_item_s_links() {
         none_omitted(initiative)
     );
 }
+
+/// `list_epics` answers open epics only, as `reeve epic ls` does (GRA-570); `get_epic` still reads a closed one, with
+/// its `closed`. Catches a tool that lists closed epics, or one that cannot read one by key.
+#[tokio::test]
+async fn list_epics_leaves_closed_epics_out_and_get_epic_reads_one() {
+    let h = mcp_harness().await;
+    let s = seed(&h).await;
+    let bob = mcp_token(&h, BOB).await;
+    let (st, b) = call(
+        &h.app,
+        Some(&h.admin_token),
+        "POST",
+        &format!("/api/v1/epics/{}/close", s.loose_epic),
+        Some(json!({"resolution": "completed"})),
+    )
+    .await;
+    // The loose epic holds an open story: the control that a refusal is what closing it first meets.
+    assert_eq!(st, 422, "{b}");
+    let (st, b) = call(
+        &h.app,
+        Some(&h.admin_token),
+        "POST",
+        &format!("/api/v1/epics/{}/close", s.loose_epic),
+        Some(json!({"resolution": "merged", "merged_into": s.epic, "move_stories": true})),
+    )
+    .await;
+    assert_eq!(st, 200, "{b}");
+    let got = answer(&h, &bob, "list_epics", json!({})).await;
+    let keys: Vec<&str> = got["epics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, vec![s.epic.as_str()], "{got}");
+    let one = answer(&h, &bob, "get_epic", json!({"key": s.loose_epic})).await;
+    assert_eq!(one["closed"]["resolution"], "merged", "{one}");
+    assert_eq!(one["closed"]["merged_into"], s.epic.as_str(), "{one}");
+}

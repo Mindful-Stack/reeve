@@ -248,6 +248,7 @@ mod tests {
             discovery_complete: None,
             external_ref: None,
             version: 1,
+            closed: None,
             urgent_mark: None,
             urgent_sources: vec![],
             promise: None,

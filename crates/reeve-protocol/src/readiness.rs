@@ -62,6 +62,19 @@ pub enum Reason {
     SprintClosed,
     /// Only an interactive user may do this (kb/ADR-0014 R5).
     InteractiveOnly,
+    /// An epic with stories that are not done cannot be closed (GRA-570): finish, drop or move these first.
+    EpicHasOpenStories {
+        stories: Vec<Key>,
+    },
+    /// This epic is closed (GRA-570): it takes no story, cannot be merged into, and is closed another way only after
+    /// it is reopened.
+    EpicClosed {
+        epic: Key,
+    },
+    /// A reason added after this client was built: shown as such, never overridable here (the server's `overridable`
+    /// on a refusal still says what it allows).
+    #[serde(other)]
+    Unknown,
 }
 
 impl Reason {
@@ -87,7 +100,10 @@ impl Reason {
             | Reason::SprintNotActive
             | Reason::SprintNotDraft
             | Reason::SprintClosed
-            | Reason::InteractiveOnly => None,
+            | Reason::InteractiveOnly
+            | Reason::EpicHasOpenStories { .. }
+            | Reason::EpicClosed { .. }
+            | Reason::Unknown => None,
         }
     }
     /// A readiness fact (an interactive override may get past it) rather than a delivery rule (nothing will).
@@ -112,7 +128,10 @@ impl Reason {
             | Reason::SprintNotActive
             | Reason::SprintNotDraft
             | Reason::SprintClosed
-            | Reason::InteractiveOnly => false,
+            | Reason::InteractiveOnly
+            | Reason::EpicHasOpenStories { .. }
+            | Reason::EpicClosed { .. }
+            | Reason::Unknown => false,
         }
     }
 }
@@ -178,6 +197,9 @@ mod tests {
             Reason::SprintNotDraft,
             Reason::SprintClosed,
             Reason::InteractiveOnly,
+            Reason::EpicHasOpenStories { stories: vec![k()] },
+            Reason::EpicClosed { epic: k() },
+            Reason::Unknown,
         ] {
             let named = matches!(
                 r,
@@ -238,6 +260,9 @@ mod tests {
             Reason::SprintNotDraft,
             Reason::SprintClosed,
             Reason::InteractiveOnly,
+            Reason::EpicHasOpenStories { stories: vec![k()] },
+            Reason::EpicClosed { epic: k() },
+            Reason::Unknown,
         ];
         for r in &facts {
             assert!(r.overridable(), "{r:?}");
@@ -272,5 +297,24 @@ mod tests {
         })
         .unwrap();
         assert_eq!(u["reason"], "decision_unchecked");
+    }
+
+    /// A reason a newer server sends decodes as `Unknown` instead of failing the whole answer (a refusal, a story's
+    /// readiness). Catches an older client that cannot read a board once the server adds a reason.
+    #[test]
+    fn an_unknown_reason_decodes_to_unknown() {
+        let r: Reason =
+            serde_json::from_value(serde_json::json!({"reason": "from_the_future", "x": 1}))
+                .unwrap();
+        assert_eq!(r, Reason::Unknown);
+        let known: Reason =
+            serde_json::from_value(serde_json::json!({"reason": "epic_closed", "epic": "ABC-3"}))
+                .unwrap();
+        assert_eq!(
+            known,
+            Reason::EpicClosed {
+                epic: "ABC-3".parse().unwrap()
+            }
+        );
     }
 }

@@ -13,8 +13,8 @@ use crate::{
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, Utc};
 use reeve_protocol::{
-    ClosureKind, Confidence, DeliveryState, GoalVia, ItemType, Key, Kind, PrStatus, Resolution,
-    Reversibility, SprintState, StorySort, TokenKind, Verdict,
+    ClosureKind, Confidence, DeliveryState, EpicResolution, GoalVia, ItemType, Key, Kind, PrStatus,
+    Resolution, Reversibility, SprintState, StorySort, TokenKind, Verdict,
 };
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::{collections::HashMap, sync::Arc};
@@ -233,8 +233,33 @@ fn epic_from(r: &sqlx::postgres::PgRow) -> Epic {
         r.get("brief"),
         mark(r.get("discovery_at"), r.get("discovery_by")),
         r.get("external_ref"),
+        closure(
+            r.get("closed_at"),
+            r.get("closed_by"),
+            r.get("resolution"),
+            r.get("merged_into"),
+        ),
         r.get("version"),
     )
+}
+/// The closing columns as the epic's closure; `None` while it is open. The table's check keeps them whole.
+fn closure(
+    at: Option<DateTime<Utc>>,
+    by: Option<String>,
+    resolution: Option<String>,
+    merged_into: Option<String>,
+) -> Option<EpicClosure> {
+    let resolution = match resolution.as_deref()? {
+        "completed" => EpicResolution::Completed,
+        "dropped" => EpicResolution::Dropped,
+        _ => EpicResolution::Merged,
+    };
+    Some(EpicClosure {
+        at: at?,
+        by: by?,
+        resolution,
+        merged_into: merged_into.as_deref().map(key),
+    })
 }
 fn story_from(r: &sqlx::postgres::PgRow) -> Result<Story, sqlx::Error> {
     let criteria: Vec<reeve_protocol::CriterionDto> =
@@ -326,8 +351,7 @@ fn criteria_json(c: &[Criterion]) -> serde_json::Value {
 }
 
 const INITIATIVE_COLS: &str = "key, title, brief, horizon, target_month, owner, discovery_at, discovery_by, external_ref, version";
-const EPIC_COLS: &str =
-    "key, title, initiative_key, brief, discovery_at, discovery_by, external_ref, version";
+const EPIC_COLS: &str = "key, title, initiative_key, brief, discovery_at, discovery_by, external_ref, closed_at, closed_by, resolution, merged_into, version";
 const STORY_COLS: &str = "key, title, kind, epic_key, description, criteria, owner, labels, rank, delivery, resolution, external_ref, version";
 /// One select for every reader that maps rows with `comment_from` (a thread read and the export): the comment, its
 /// mentions, and its ask or answer. Callers add `WHERE` and `ORDER BY`.

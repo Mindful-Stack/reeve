@@ -19,8 +19,8 @@ pub use domain::{
     },
     item_link::{ItemLink, ItemLinkError},
     items::{
-        Criterion, DiscoveryMark, Epic, Initiative, ItemError, Move, MoveRefused, Moved, Story,
-        named_target_month,
+        CloseError, Criterion, DiscoveryMark, Epic, EpicClosure, Initiative, ItemError, Move,
+        MoveRefused, Moved, Story, check_close, named_target_month,
     },
     progress::progress,
     promise::{

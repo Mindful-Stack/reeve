@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { RequiredDecision } from '#lib/api/types.ts';
-import { decision as decisionDto, withReadiness } from '#lib/test/fixtures.ts';
-import { epicStripDecisions, pollsChecks } from './epic.ts';
+import { decision as decisionDto, epic as epicFixture, withReadiness } from '#lib/test/fixtures.ts';
+import { closedSentence, epicStripDecisions, openEpics, pollsChecks } from './epic.ts';
 
 const decision = (id: number, on: string, extra: Partial<RequiredDecision> = {}) =>
 	decisionDto({ id, on, title: `D${id}`, ...extra });
@@ -49,5 +49,23 @@ describe('pollsChecks', () => {
 		expect(pollsChecks([], [rec(4, 'E2'), rec(5, 'S9')], epic, stories)).toBe(false);
 		expect(pollsChecks([rec(1, 'E1', { closed })], [], epic, stories)).toBe(false);
 		expect(pollsChecks([decision(1, 'E1')], [], epic, stories)).toBe(false);
+	});
+});
+
+describe('closedSentence (GRA-570)', () => {
+	const at = '2026-12-26T09:00:00Z';
+	it('says how the epic was closed, and where a merged one went', () => {
+		expect(closedSentence({ at, by: 'a@example.com', resolution: 'completed', merged_into: null })).toBe('This epic is closed: completed.');
+		expect(closedSentence({ at, by: 'a@example.com', resolution: 'dropped', merged_into: null })).toBe('This epic is closed: dropped.');
+		expect(closedSentence({ at, by: 'a@example.com', resolution: 'merged', merged_into: 'ABC-9' })).toBe(
+			'This epic is closed: merged into ABC-9.'
+		);
+	});
+});
+
+describe('openEpics (GRA-570)', () => {
+	it('leaves closed epics out of what a picker offers', () => {
+		const closed = { at: '2026-12-26T09:00:00Z', by: 'a@example.com', resolution: 'dropped' as const, merged_into: null };
+		expect(openEpics([epicFixture({ key: 'E-1' }), epicFixture({ key: 'E-2', closed })]).map((e) => e.key)).toEqual(['E-1']);
 	});
 });

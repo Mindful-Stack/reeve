@@ -482,6 +482,28 @@ export interface paths {
         patch: operations["epics_key_edit"];
         trace?: never;
     };
+    "/api/v1/epics/{key}/close": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Closes the epic as completed, dropped or merged into another epic (GRA-570). Refused `epic_has_open_stories`,
+         *     naming them, while it has stories that are not done, unless a merge asks to `move_stories` into the epic it names;
+         *     refused `epic_closed` when it is closed another way or the epic it names is closed. Closing it again the same way
+         *     changes nothing.
+         */
+        post: operations["epics_key_close"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/epics/{key}/discovery": {
         parameters: {
             query?: never;
@@ -534,6 +556,23 @@ export interface paths {
          *     cleared the epic's promise; the epic is read after the write.
          */
         delete: operations["epics_key_promise_clear_promise"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/epics/{key}/reopen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reopens a closed epic (GRA-570); reopening an open one changes nothing. Stories a merge moved stay where they went. */
+        post: operations["reopen"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1740,6 +1779,15 @@ export interface components {
             kind: components["schemas"]["ClosureKind"];
             reason: string;
         };
+        /**
+         * @description `POST /epics/{key}/close` (GRA-570). `merged_into` names the epic a `merged` epic went into, and only then;
+         *     `move_stories`, only with `merged`, moves the epic's open stories into it instead of refusing the close.
+         */
+        CloseEpic: {
+            merged_into?: null | components["schemas"]["KeyRef"];
+            move_stories?: boolean;
+            resolution: components["schemas"]["EpicResolution"];
+        };
         /** @description Closes the active sprint; every goal needs a verdict. */
         CloseSprint: {
             verdicts: components["schemas"]["VerdictInput"][];
@@ -2157,8 +2205,25 @@ export interface components {
         };
         /** @description The value of a response that carries nothing; serialises as `{}` and has a real schema component. */
         Empty: Record<string, never>;
+        /**
+         * @description `POST /epics/{key}/close`: the epic as the close left it, and the open stories it moved into the epic it was
+         *     merged into (empty unless the request asked for the move).
+         */
+        EpicClosed: {
+            epic: components["schemas"]["EpicDto"];
+            moved: components["schemas"]["Key"][];
+        };
+        /** @description How and when an epic was closed (GRA-570). `merged_into` is set exactly when `resolution` is `merged`. */
+        EpicClosedDto: {
+            /** Format: date-time */
+            at: string;
+            by: string;
+            merged_into: null | components["schemas"]["Key"];
+            resolution: components["schemas"]["EpicResolution"];
+        };
         EpicDto: {
             brief: string;
+            closed: null | components["schemas"]["EpicClosedDto"];
             discovery_complete?: null | components["schemas"]["DiscoveryMarkDto"];
             external_ref?: string | null;
             initiative?: null | components["schemas"]["Key"];
@@ -2197,6 +2262,12 @@ export interface components {
             fact: components["schemas"]["PromiseFactDto"];
             key: components["schemas"]["Key"];
         };
+        /**
+         * @description Why an epic was closed (GRA-570): its work is finished, it was given up, or its work went into another epic. An
+         *     epic's own word, apart from a story's delivery resolution (kb/ADR-0002 R4), which it does not extend.
+         * @enum {string}
+         */
+        EpicResolution: "completed" | "dropped" | "merged";
         /** @enum {string} */
         ErrorCode: "not_found" | "conflict" | "forbidden" | "unauthenticated" | "validation" | "internal" | "rate_limited";
         /**
@@ -2988,6 +3059,17 @@ export interface components {
         } | {
             /** @enum {string} */
             reason: "interactive_only";
+        } | {
+            /** @enum {string} */
+            reason: "epic_has_open_stories";
+            stories: components["schemas"]["Key"][];
+        } | {
+            epic: components["schemas"]["Key"];
+            /** @enum {string} */
+            reason: "epic_closed";
+        } | {
+            /** @enum {string} */
+            reason: "unknown";
         };
         /** @description The check names the record it checked and the decision version it observed, so an out-of-order check never overwrites a relink; the server refuses a result for a reference that has since changed (kb/ADR-0004 R3). */
         RecordCheckResult: {
@@ -3372,11 +3454,45 @@ export interface components {
             outcome: "error";
         };
         /** @description Every API response body is one of these three shapes. */
+        Response_EpicClosed: {
+            /** @enum {string} */
+            outcome: "ok";
+            /**
+             * @description `POST /epics/{key}/close`: the epic as the close left it, and the open stories it moved into the epic it was
+             *     merged into (empty unless the request asked for the move).
+             */
+            value: {
+                epic: components["schemas"]["EpicDto"];
+                moved: components["schemas"]["Key"][];
+            };
+        } | {
+            /** @enum {string} */
+            outcome: "refused";
+            /**
+             * @description True when there is at least one reason and every one is a readiness fact: an interactive caller may retry
+             *     with an override reason. False when any reason is a delivery rule. Absent (an older server) reads as false.
+             */
+            overridable: boolean;
+            reasons: components["schemas"]["Reason"][];
+        } | {
+            code: components["schemas"]["ErrorCode"];
+            /**
+             * Format: int64
+             * @description On a `conflict`: the row's version now, or -1 for a concurrent update with no version to give (a retried
+             *     serialisation failure, or a goal an opening moved); re-read and retry. Absent otherwise.
+             */
+            current?: number | null;
+            message: string;
+            /** @enum {string} */
+            outcome: "error";
+        };
+        /** @description Every API response body is one of these three shapes. */
         Response_EpicDto: {
             /** @enum {string} */
             outcome: "ok";
             value: {
                 brief: string;
+                closed: null | components["schemas"]["EpicClosedDto"];
                 discovery_complete?: null | components["schemas"]["DiscoveryMarkDto"];
                 external_ref?: string | null;
                 initiative?: null | components["schemas"]["Key"];
@@ -4488,6 +4604,7 @@ export interface components {
             outcome: "ok";
             value: {
                 brief: string;
+                closed: null | components["schemas"]["EpicClosedDto"];
                 discovery_complete?: null | components["schemas"]["DiscoveryMarkDto"];
                 external_ref?: string | null;
                 initiative?: null | components["schemas"]["Key"];
@@ -7815,6 +7932,8 @@ export interface operations {
             query?: {
                 /** @description An initiative key or external reference. A reference that matches nothing yields an empty list, not 404. */
                 initiative?: components["schemas"]["KeyRef"];
+                /** @description Also list closed epics (GRA-570). Left out or false: open epics only. */
+                include_closed?: boolean;
             };
             header?: never;
             path?: never;
@@ -8032,6 +8151,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Response_EpicDto"];
+                };
+            };
+            /** @description validation error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description version conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description refused with reasons */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+        };
+    };
+    epics_key_close: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloseEpic"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_EpicClosed"];
                 };
             };
             /** @description validation error */
@@ -8304,6 +8493,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Response_EpicPromiseCleared"];
+                };
+            };
+            /** @description validation error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description version conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description refused with reasons */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+        };
+    };
+    reopen: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_EpicDto"];
                 };
             };
             /** @description validation error */

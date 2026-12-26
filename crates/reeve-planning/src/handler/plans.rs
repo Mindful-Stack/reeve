@@ -174,6 +174,7 @@ enum Identity {
 impl Handlers {
     pub async fn apply_plan(&self, c: &Ctx, p: ApplyPlan) -> Result<PlanApplied, HandlerError> {
         let refs = self.validate_plan(&p).await?;
+        self.check_plan_epics_open(&p, &refs).await?;
         let id = p.id.trim();
         let idem = |name: &str| plan_key(id, name);
         let mut keys: HashMap<String, Key> = HashMap::new();
@@ -917,6 +918,55 @@ impl Handlers {
             }
         }
         Ok(())
+    }
+
+    /// A closed epic takes no story (GRA-570), and a plan is refused for one before anything is written, with the
+    /// refusal a single create gets (`epic_closed`). Only the stories the plan still has to create are checked: one an
+    /// earlier apply of this plan made (found by its idempotency key) is answered as existing, so a replay resumes
+    /// though its epic has closed since. The epic is the existing one the reference resolved to, or for a plan
+    /// name the epic an earlier apply made under it (a new one is open). The create's own check under a lock
+    /// (`open_epic_in`) stays the guard against a close that lands after this read.
+    async fn check_plan_epics_open(&self, p: &ApplyPlan, refs: &Refs) -> Result<(), HandlerError> {
+        let id = p.id.trim();
+        let mut closed: Vec<Key> = vec![];
+        for s in &p.stories {
+            let Some(r) = &s.epic else { continue };
+            if self
+                .ports
+                .keys
+                .find_by_idempotency(ItemType::Story, &plan_key(id, &s.name))
+                .await?
+                .is_some()
+            {
+                continue;
+            }
+            let epic = match refs.get(r, Some(ItemType::Epic)) {
+                Some(Target::Existing(_, k)) => Some(k),
+                Some(Target::Planned(_)) => {
+                    self.ports
+                        .keys
+                        .find_by_idempotency(ItemType::Epic, &plan_key(id, r))
+                        .await?
+                }
+                None => None,
+            };
+            let Some(epic) = epic else { continue };
+            if !closed.contains(&epic)
+                && self.ports.epics.get_epic(&epic).await?.closure().is_some()
+            {
+                closed.push(epic);
+            }
+        }
+        if closed.is_empty() {
+            Ok(())
+        } else {
+            Err(HandlerError::Refused(
+                closed
+                    .into_iter()
+                    .map(|epic| reeve_protocol::Reason::EpicClosed { epic })
+                    .collect(),
+            ))
+        }
     }
 
     /// The existing item a reference names, of the wanted type (any type for a decision's target), or None.

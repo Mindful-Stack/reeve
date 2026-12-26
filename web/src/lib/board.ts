@@ -90,7 +90,10 @@ export const SHORT = {
 	sprint_not_active: () => 'sprint not active',
 	sprint_not_draft: () => 'sprint not draft',
 	sprint_closed: () => 'sprint closed',
-	interactive_only: () => 'interactive only'
+	interactive_only: () => 'interactive only',
+	epic_has_open_stories: () => 'epic has open stories',
+	epic_closed: (r) => `epic ${r.epic} closed`,
+	unknown: () => 'unknown reason'
 } satisfies Labels;
 
 /** What the blocker is doing and who can unblock it (kb/ADR-0027). */
@@ -126,12 +129,18 @@ export const FULL = {
 	sprint_not_active: () => 'the sprint is not active',
 	sprint_not_draft: () => "only a draft sprint's goals can be removed",
 	sprint_closed: () => 'the sprint is closed',
-	interactive_only: () => 'only an interactive user may do this'
+	interactive_only: () => 'only an interactive user may do this',
+	epic_has_open_stories: (r) =>
+		`the epic has open stories: ${r.stories.join(', ')}; finish or drop them, or merge with --resolution merged --into <EPIC> --move-stories`,
+	epic_closed: (r) => `epic ${r.epic} is closed; reopen it first`,
+	unknown: () => 'a reason this client does not know; reload the page'
 } satisfies Labels;
 
 function render(labels: Labels, r: Reason): string {
-	// The map is keyed by the discriminant, so the entry for r.reason takes exactly r's variant.
-	return (labels[r.reason] as (r: Reason) => string)(r);
+	// The map is keyed by the discriminant, so the entry for r.reason takes exactly r's variant. A newer server's reason
+	// is not in the generated union and has no entry: it reads as `unknown`.
+	const own = Object.hasOwn(labels, r.reason) ? labels[r.reason] : labels.unknown;
+	return (own as (r: Reason) => string)(r);
 }
 
 export const shortLabel = (r: Reason): string => render(SHORT, r);

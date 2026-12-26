@@ -153,6 +153,7 @@ impl Handlers {
             probe.brief().into(),
             self.mark(c, e.discovery_complete),
             Some(r.clone()),
+            None,
             1,
         );
         let inserted = self
@@ -184,6 +185,8 @@ impl Handlers {
                 .filter(|e| !e.is_empty()),
             s.labels,
         )?;
+        // Only that the epic exists, here: a replay of a story already imported is answered as existing below, though
+        // its epic has closed since; a new one is refused under the lock (`open_epic_in`).
         if let Some(ek) = &s.epic {
             self.ports.epics.get_epic(ek).await?;
         }
@@ -191,6 +194,10 @@ impl Handlers {
         if let Some(k) = self.imported_as(&mut tx, ItemType::Story, &r).await? {
             tx.rollback().await?;
             return Ok(existing(k));
+        }
+        // Again under a lock, as a create does: a close in flight is waited for (GRA-570).
+        if let Some(ek) = probe.epic() {
+            self.open_epic_in(&mut tx, ek).await?;
         }
         let key = self
             .ports

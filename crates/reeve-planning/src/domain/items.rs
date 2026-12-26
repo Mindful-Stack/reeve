@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use reeve_protocol::{DeliveryState, Key, Kind, Resolution, TokenKind};
+use reeve_protocol::{DeliveryState, EpicResolution, Key, Kind, Resolution, TokenKind};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DiscoveryMark {
@@ -29,7 +29,51 @@ pub struct Epic {
     brief: String,
     discovery: Option<DiscoveryMark>,
     external_ref: Option<String>,
+    closure: Option<EpicClosure>,
     version: i64,
+}
+
+/// How an epic was closed (GRA-570); `merged_into` is set exactly when the resolution is `Merged`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EpicClosure {
+    pub at: DateTime<Utc>,
+    pub by: String,
+    pub resolution: EpicResolution,
+    pub merged_into: Option<Key>,
+}
+
+/// What a request to close an epic asks for, checked before anything is read: a merge names another epic, nothing
+/// else names one, and only a merge may move open stories.
+pub fn check_close(
+    epic: &Key,
+    resolution: EpicResolution,
+    merged_into: Option<&Key>,
+    move_stories: bool,
+) -> Result<(), CloseError> {
+    match (resolution, merged_into) {
+        (EpicResolution::Merged, None) => return Err(CloseError::MergeNeedsTarget),
+        (EpicResolution::Merged, Some(k)) if k == epic => return Err(CloseError::MergeIntoItself),
+        (EpicResolution::Completed | EpicResolution::Dropped, Some(_)) => {
+            return Err(CloseError::TargetWithoutMerge);
+        }
+        _ => {}
+    }
+    if move_stories && resolution != EpicResolution::Merged {
+        return Err(CloseError::MoveWithoutMerge);
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CloseError {
+    #[error("a merged epic names the epic it was merged into")]
+    MergeNeedsTarget,
+    #[error("an epic cannot be merged into itself")]
+    MergeIntoItself,
+    #[error("only a merged epic names an epic it was merged into")]
+    TargetWithoutMerge,
+    #[error("only a merge moves open stories")]
+    MoveWithoutMerge,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -239,9 +283,11 @@ impl Epic {
             brief: brief.into(),
             discovery: None,
             external_ref: None,
+            closure: None,
             version: 1,
         })
     }
+    #[allow(clippy::too_many_arguments)]
     pub fn from_persisted(
         key: Key,
         title: String,
@@ -249,6 +295,7 @@ impl Epic {
         brief: String,
         discovery: Option<DiscoveryMark>,
         external_ref: Option<String>,
+        closure: Option<EpicClosure>,
         version: i64,
     ) -> Self {
         Self {
@@ -258,8 +305,13 @@ impl Epic {
             brief,
             discovery,
             external_ref,
+            closure,
             version,
         }
+    }
+    /// How the epic was closed; `None` while it is open.
+    pub fn closure(&self) -> Option<&EpicClosure> {
+        self.closure.as_ref()
     }
     pub fn key(&self) -> &Key {
         &self.key

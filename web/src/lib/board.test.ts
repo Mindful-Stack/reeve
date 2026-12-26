@@ -45,6 +45,13 @@ describe('reason labels', () => {
 			'blocked by ABC-12 (in review)'
 		);
 	});
+	it('reads a reason a newer server sends, which this client has no label for, as unknown', () => {
+		// Cast: the generated union has no such variant, which is the point; nothing converts it at runtime.
+		const future = { reason: 'future_rule' } as unknown as Reason;
+		expect(shortLabel(future)).toBe(shortLabel({ reason: 'unknown' }));
+		expect(fullLabel(future)).toBe('a reason this client does not know; reload the page');
+	});
+
 
 	it('says who can unblock a blocker', () => {
 		const b = (delivery: 'todo' | 'in_progress' | 'in_review', owner: string | null) =>

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import Picker from '#lib/ui/Picker.svelte';
 	import { keyed } from '#lib/picker.ts';
+	import { openEpics } from '#lib/epic.ts';
 	import { onMount, tick } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
@@ -187,7 +188,8 @@
 		try {
 			const [stories, list, sprintList] = await Promise.all([
 				unwrap(api.GET('/api/v1/stories', { params: { query: { done: 'recent' } } })),
-				unwrap(api.GET('/api/v1/epics')),
+				// Closed epics too (GRA-570): a done card under one keeps its epic's title; the Epic filter offers open ones.
+				unwrap(api.GET('/api/v1/epics', { params: { query: { include_closed: true } } })),
 				// The sprints are an extra: a failure leaves the board without its Goal select and nudge, never without its cards.
 				unwrap(api.GET('/api/v1/sprints')).catch(() => null)
 			]);
@@ -435,7 +437,7 @@
 		Epic
 		<Picker
 			label="Epic"
-			options={keyed(epics)}
+			options={keyed(openEpics(epics))}
 			value={query.get('epic') ?? ''}
 			empty="any"
 			onchange={(v) => setFilter('epic', v || null)}

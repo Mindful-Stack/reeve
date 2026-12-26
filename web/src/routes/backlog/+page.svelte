@@ -6,6 +6,7 @@
 	import { page } from '$app/state';
 	import { api, ApiError, Conflict, Refused, unwrap } from '#lib/api/client.ts';
 	import { errorMessage } from '#lib/format.ts';
+	import { openEpics } from '#lib/epic.ts';
 	import { storyHref } from '#lib/drawer.ts';
 	import type { Epic, Initiative, Reason, StoryWithReadiness } from '#lib/api/types.ts';
 	import {
@@ -112,6 +113,8 @@
 		groupBacklog(session.config?.horizon_buckets ?? [], initiatives, epics, rows, { filtered: shownFiltered, todo: shownState === 'todo' })
 	);
 	const epicTitle = $derived(new Map(epics.map((e) => [e.key, e.title])));
+	/** The epics a filter or a picker offers: the open ones (GRA-570). */
+	const pickable = $derived(openEpics(epics));
 	/** The count the header shows and the live region reads: "3 of 240" in Todo with filters or text, "3" in plain Todo,
 	 *  "3 stories" in Open and All. */
 	function countOf(a: Applied, rows: number, full: number, spoken: boolean): string {
@@ -183,7 +186,8 @@
 			const [f, r, e, i] = await Promise.all([
 				unwrap(api.GET('/api/v1/stories', { params: { query: { delivery: 'todo' } } })),
 				sq ? unwrap(api.GET('/api/v1/stories', { params: { query: sq } })) : null,
-				unwrap(api.GET('/api/v1/epics')),
+				// Closed epics too (GRA-570): under All a closed epic's done stories are grouped under it, not "Epic not loaded".
+				unwrap(api.GET('/api/v1/epics', { params: { query: { include_closed: true } } })),
 				unwrap(api.GET('/api/v1/initiatives'))
 			]);
 			if (seq !== latest) return f;
@@ -383,7 +387,7 @@
 
 <div class="page">
 	<PageHeader title="Backlog" count={countText}>
-		<BacklogFilters {epics} {initiatives} {labels}>
+		<BacklogFilters epics={pickable} {initiatives} {labels}>
 			<button type="button" onclick={() => open('epic')}>New epic</button>
 			<button type="button" class="primary" onclick={() => open('story')}>New story</button>
 		</BacklogFilters>
@@ -402,7 +406,7 @@
 		{#if notice}<Notice ondismiss={() => (notice = null)}>{notice}</Notice>{/if}
 		{#if rows.length === 0 && (shownFiltered || shownState !== 'todo')}
 			{@render noMatch()}
-		{:else if rows.length === 0 && (view !== 'epic' || (epics.length === 0 && backlog.sections.length === 0))}
+		{:else if rows.length === 0 && (view !== 'epic' || (pickable.length === 0 && backlog.sections.length === 0))}
 			<p class="muted empty">Nothing waiting</p>
 		{:else if view !== 'epic'}
 			{@render list(rows, true)}
@@ -493,7 +497,7 @@
 
 {#if creating?.kind === 'story'}
 	<Dialog title="New story" onclose={() => (creating = null)} closable={!formBusy}>
-		<StoryForm {epics} bind:busy={formBusy} oncreated={created(creating.id)} />
+		<StoryForm epics={pickable} bind:busy={formBusy} oncreated={created(creating.id)} />
 	</Dialog>
 {:else if creating?.kind === 'epic'}
 	<Dialog title="New epic" onclose={() => (creating = null)} closable={!formBusy}>
@@ -528,7 +532,7 @@
 		<form aria-label="Change epic" onsubmit={saveEpic}>
 			<label class="field">
 				Epic
-				<Picker label="Epic" options={keyed(epics)} bind:value={changingEpic.epic} empty="No epic" disabled={busy} />
+				<Picker label="Epic" options={keyed(pickable)} bind:value={changingEpic.epic} empty="No epic" disabled={busy} />
 			</label>
 			<div class="actions">
 				<button type="button" onclick={() => (changingEpic = null)} disabled={busy}>Cancel</button>

@@ -10,6 +10,7 @@ export type EditDecision = S['EditDecision'];
 export type StoryWithReadiness = S['StoryWithReadiness'];
 export type Initiative = S['InitiativeDto'];
 export type Epic = S['EpicDto'];
+export type EpicClosed = S['EpicClosedDto'];
 export type RequiredDecision = S['RequiredDecisionDto'];
 export type Reversibility = S['Reversibility'];
 export type ClosureKind = S['ClosureKind'];

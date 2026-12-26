@@ -1,8 +1,28 @@
 use super::finish;
 use crate::client::Client;
 use crate::glyphs::Level;
-use clap::Subcommand;
+use clap::{Subcommand, ValueEnum};
 use reeve_protocol::*;
+
+/// How an epic is closed (`epic close --resolution`).
+#[derive(Clone, Copy, ValueEnum)]
+pub enum EpicResolutionArg {
+    /// Its work is finished.
+    Completed,
+    /// It was given up.
+    Dropped,
+    /// Its work went into another epic (--into).
+    Merged,
+}
+impl From<EpicResolutionArg> for EpicResolution {
+    fn from(r: EpicResolutionArg) -> Self {
+        match r {
+            EpicResolutionArg::Completed => EpicResolution::Completed,
+            EpicResolutionArg::Dropped => EpicResolution::Dropped,
+            EpicResolutionArg::Merged => EpicResolution::Merged,
+        }
+    }
+}
 
 #[derive(Subcommand)]
 pub enum Epic {
@@ -49,11 +69,35 @@ pub enum Epic {
         /// Epic key.
         key: KeyRef,
     },
-    /// List epics.
+    /// List open epics; a closed one is left out unless --all.
     Ls {
         /// Only epics in this initiative.
         #[arg(long)]
         initiative: Option<KeyRef>,
+        /// Also list closed epics.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Close an epic as completed, dropped or merged into another (--into). It leaves the default `epic ls` (`--all`
+    /// lists it) and the board's epic picker, and keeps its stories and history; `epic show` and search still find it. Refused (exit 2), naming them, while it has stories
+    /// that are not done, unless a merge is given --move-stories. Closing it again the same way changes nothing.
+    Close {
+        /// Epic key.
+        key: KeyRef,
+        /// Why it is closed.
+        #[arg(long, value_enum)]
+        resolution: EpicResolutionArg,
+        /// The epic it was merged into (with --resolution merged, and only then).
+        #[arg(long, value_name = "EPIC", required_if_eq("resolution", "merged"))]
+        into: Option<KeyRef>,
+        /// Move its open stories into the --into epic instead of refusing the close (merged only).
+        #[arg(long, requires = "into")]
+        move_stories: bool,
+    },
+    /// Reopen a closed epic: it is listed again. Stories a merge moved stay where they went.
+    Reopen {
+        /// Epic key.
+        key: KeyRef,
     },
     /// Edit an epic; the --version must be the one you last read.
     Edit {
@@ -217,10 +261,18 @@ pub async fn run(c: &Client, e: Epic, json: bool) -> anyhow::Result<i32> {
                 }
             },
         ),
-        Epic::Ls { initiative } => {
-            let path = match initiative {
-                Some(i) => format!("/epics?initiative={i}"),
-                None => "/epics".into(),
+        Epic::Ls { initiative, all } => {
+            let mut query: Vec<String> = initiative
+                .map(|i| format!("initiative={i}"))
+                .into_iter()
+                .collect();
+            if all {
+                query.push("include_closed=true".into());
+            }
+            let path = if query.is_empty() {
+                "/epics".to_string()
+            } else {
+                format!("/epics?{}", query.join("&"))
             };
             finish(c.get::<Vec<EpicDto>>(&path).await?, json, |xs| {
                 xs.iter()
@@ -258,6 +310,40 @@ pub async fn run(c: &Client, e: Epic, json: bool) -> anyhow::Result<i32> {
                 crate::render::epic,
             )
         }
+        Epic::Close {
+            key,
+            resolution,
+            into,
+            move_stories,
+        } => {
+            let resolution = EpicResolution::from(resolution);
+            // A target or a move given without a merge is a usage error here, before any request, as clap makes a
+            // merge without a target one.
+            if resolution != EpicResolution::Merged && into.is_some() {
+                anyhow::bail!(
+                    "--into names the epic a merged epic went into: use it with --resolution merged"
+                );
+            }
+            finish(
+                c.post::<EpicClosed>(
+                    &format!("/epics/{key}/close"),
+                    serde_json::to_value(CloseEpic {
+                        resolution,
+                        merged_into: into,
+                        move_stories,
+                    })?,
+                )
+                .await?,
+                json,
+                crate::render::epic_closed,
+            )
+        }
+        Epic::Reopen { key } => finish(
+            c.post::<EpicDto>(&format!("/epics/{key}/reopen"), serde_json::json!({}))
+                .await?,
+            json,
+            crate::render::epic,
+        ),
         Epic::Discovery {
             key,
             version,

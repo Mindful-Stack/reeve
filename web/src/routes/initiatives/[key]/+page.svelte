@@ -1,5 +1,6 @@
 <script lang="ts">
 	import DueShortcuts from '#lib/components/DueShortcuts.svelte';
+	import { openEpics } from '#lib/epic.ts';
 	import Glyph from '#lib/components/Glyph.svelte';
 	import GoalLinkButton from '#lib/components/GoalLinkButton.svelte';
 	import { page } from '$app/state';
@@ -102,6 +103,8 @@
 	let decisionId = $state(newDraftKey());
 
 	const epicKeys = $derived(new Set(epics.map((e) => e.key)));
+	const shownEpics = $derived(openEpics(epics));
+	const closedEpics = $derived(epics.filter((e) => !!e.closed));
 	const counts = $derived(epicCounts(stories, epicKeys));
 	const totals = $derived(sumCounts(counts.values()));
 	// Matched against the key the server returned: the URL may name the initiative by an alias (an external reference).
@@ -194,7 +197,8 @@
 		try {
 			const [i, e, d, s] = await Promise.all([
 				unwrap(api.GET('/api/v1/initiatives/{key}', { params: { path: { key: k } } })),
-				unwrap(api.GET('/api/v1/epics', { params: { query: { initiative: k } } })),
+				// Closed epics too (GRA-570): their stories count in the strip, as in the server's progress; the grid shows open ones.
+				unwrap(api.GET('/api/v1/epics', { params: { query: { initiative: k, include_closed: true } } })),
 				unwrap(api.GET('/api/v1/decisions', { params: { query: { initiative: k } } })),
 				// GET /stories has no initiative filter: every story is read and those of this initiative's epics kept.
 				unwrap(api.GET('/api/v1/stories'))
@@ -590,7 +594,7 @@
 
 		<section id="epics" aria-labelledby="epics-h">
 			<div class="section-head">
-				<h2 id="epics-h">Epics <span class="count">{epics.length}</span></h2>
+				<h2 id="epics-h">Epics <span class="count">{shownEpics.length}</span></h2>
 				<button
 					type="button"
 					onclick={() => {
@@ -601,12 +605,24 @@
 			</div>
 			{#if epics.length === 0}
 				<p class="muted">No epics yet</p>
+			{:else if shownEpics.length === 0}
+				<p class="muted">No open epics</p>
 			{:else}
 				<ul class="epic-grid">
-					{#each epics as e (e.key)}
+					{#each shownEpics as e (e.key)}
 						<EpicCard epic={e} counts={counts.get(e.key) ?? sumCounts([])} waiting={waits(e.key)} />
 					{/each}
 				</ul>
+			{/if}
+			{#if closedEpics.length}
+				<details class="closed-epics">
+					<summary>{closedEpics.length} closed {closedEpics.length === 1 ? 'epic' : 'epics'}</summary>
+					<ul class="epic-grid">
+						{#each closedEpics as e (e.key)}
+							<EpicCard epic={e} counts={counts.get(e.key) ?? sumCounts([])} waiting={null} />
+						{/each}
+					</ul>
+				</details>
 			{/if}
 		</section>
 

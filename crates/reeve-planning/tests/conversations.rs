@@ -1266,7 +1266,7 @@ async fn conversation_writes_change_nothing_the_gate_reads() {
             .collect();
         // The split below is written on the epic, so the epic's version is checked too.
         let epics: Vec<_> = h
-            .epic_dtos(None, dan.now)
+            .epic_dtos(None, false, dan.now)
             .await
             .unwrap()
             .into_iter()
