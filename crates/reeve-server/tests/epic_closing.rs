@@ -244,9 +244,13 @@ async fn a_merge_and_an_edit_of_a_story_it_moves_never_deadlock() {
     .expect("neither finished");
     let (_, moved) = closed.expect("the merge succeeds");
     assert_eq!(moved.len(), 2, "{moved:?}, a = {a}");
-    // The edit read version 1 before the merge committed: a conflict to re-read from, never a database error.
+    // Both stories were moved before the edit began, so its version 1 is stale: a conflict naming version 2, never a
+    // database error and never a write over the move.
     match edited {
-        Ok(_) | Err(reeve_planning::HandlerError::Conflict { .. }) => {}
-        Err(e) => panic!("the edit failed with {e:?}"),
+        Err(reeve_planning::HandlerError::Conflict { current: 2 }) => {}
+        other => panic!("the edit answered {other:?}"),
     }
+    let stored = handlers.get_story(&b_k).await.unwrap();
+    assert_eq!(stored.epic().map(ToString::to_string), Some(into.clone()));
+    assert_eq!(stored.title(), "Deadlock b");
 }

@@ -996,3 +996,83 @@ async fn a_merge_locks_its_stories_in_byte_key_order() {
     let (_, moved) = closed.unwrap();
     assert_eq!(moved, vec![three, twelve], "answered in key-number order");
 }
+
+/// A merge and an added blocker between two of the stories it moves (Codex round 4). Adding "ABC-12 blocks ABC-3"
+/// takes a key-share lock on ABC-3 for its foreign-key check, then one on ABC-12. The merge takes ABC-12 first (byte
+/// order), then ABC-3. A merge that locked or wrote its stories so that it conflicts with a key-share lock waits for
+/// ABC-3 while the blocker waits for ABC-12: a deadlock (40P01). The blocker's two steps are run by hand, in the order
+/// `story_blocks`' foreign keys take them.
+#[tokio::test]
+async fn a_merge_and_an_added_blocker_between_its_stories_never_deadlock() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool);
+    let from = epic(&h, "Blocks from").await;
+    let into = epic(&h, "Blocks into").await;
+    let three = story(&h, "three", &from).await;
+    assert_eq!(three.to_string(), "ABC-3");
+    for i in 4..=11 {
+        story(&h, &format!("filler{i}"), &into).await;
+    }
+    let twelve = story(&h, "twelve", &from).await;
+    assert_eq!(twelve.to_string(), "ABC-12");
+    let mut blocker = h.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM stories WHERE key = 'ABC-3' FOR KEY SHARE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let c = ctx();
+    let close = h.close_epic(&c, &from, EpicResolution::Merged, Some(into.clone()), true);
+    let block = async {
+        // Wait for the merge to reach ABC-3 (or, when it never waits there, to finish), then add the edge.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
+            )
+            .fetch_one(&h.pool)
+            .await
+            .unwrap();
+            if waiting > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let added = sqlx::query(
+            "INSERT INTO story_blocks (story_key, blocker_key) VALUES ('ABC-3', 'ABC-12')",
+        )
+        .execute(&mut *blocker)
+        .await;
+        match added {
+            Ok(_) => blocker.commit().await.map(|_| ()),
+            Err(e) => Err(e),
+        }
+    };
+    let (closed, added) = tokio::join!(close, block);
+    added.expect("the blocker is added");
+    let (_, moved) = closed.expect("the merge succeeds");
+    assert_eq!(moved, vec![three, twelve]);
+}
+
+/// A close answers the closing time it stored (Postgres keeps microseconds), so the first answer and a replay agree.
+/// Catches a close that answers its clock's nanoseconds while the row holds them truncated.
+#[tokio::test]
+async fn a_close_and_its_replay_answer_the_same_closing_time() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool);
+    let e = epic(&h, "Replayed").await;
+    let mut c = ctx();
+    c.now += chrono::Duration::nanoseconds(123_456_789);
+    let (first, _) = h
+        .close_epic(&c, &e, EpicResolution::Completed, None, false)
+        .await
+        .unwrap();
+    let (again, _) = h
+        .close_epic(&c, &e, EpicResolution::Completed, None, false)
+        .await
+        .unwrap();
+    assert_eq!(first.closure().unwrap().at, again.closure().unwrap().at);
+    assert_eq!(
+        h.epic_dto(&e, c.now).await.unwrap().closed.unwrap().at,
+        first.closure().unwrap().at
+    );
+}

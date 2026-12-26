@@ -470,21 +470,19 @@ impl Handlers {
         let moved = match (&merged_into, move_stories, open.is_empty()) {
             (_, _, true) => vec![],
             (Some(target), true, false) => {
-                // Locked in byte key order, the order every other write that locks several stories takes them in
-                // (the todo column's re-rank, the bulk urgency writes), so two such writes queue instead of
-                // deadlocking; answered in key-number order.
-                let mut by_bytes = open;
-                by_bytes.sort_by_key(ToString::to_string);
+                // Locked in one statement, FOR NO KEY UPDATE in byte key order: the order every other write that locks
+                // several stories takes them in (the todo column's re-rank, the bulk urgency writes), and a lock an
+                // added blocker's foreign-key check does not wait on, so none of them deadlocks with the merge.
+                // Answered in key-number order.
+                let mut locked = self.ports.stories.lock_stories_in(&mut tx, &open).await?;
+                locked.sort_by_key(|s| s.key().number());
                 let mut moved = vec![];
-                for k in by_bytes {
-                    if let Some(entry) = self.move_into_epic(&mut tx, c, &k, key, target).await? {
+                for s in locked {
+                    if let Some(entry) = self.move_into_epic(&mut tx, c, &s, key, target).await? {
                         entries.push(entry);
-                        moved.push(k);
+                        moved.push(s.key().clone());
                     }
                 }
-                moved.sort_by_key(Key::number);
-                entries
-                    .sort_by_key(|e| e.entity_key.parse::<Key>().map(|k| k.number()).unwrap_or(0));
                 moved
             }
             _ => {
@@ -494,7 +492,8 @@ impl Handlers {
             }
         };
         let closure = EpicClosure {
-            at: c.now,
+            // As the row stores it (microseconds), so this answer and a replay's read of the row agree.
+            at: chrono::SubsecRound::trunc_subsecs(c.now, 6),
             by: c.actor.clone(),
             resolution,
             merged_into,
@@ -560,39 +559,24 @@ impl Handlers {
         Ok(with_closure(&cur, None, version))
     }
 
-    /// Moves one open story from `from` into `to` on the close's transaction, and answers the `edited` entry an epic
-    /// change of the story carries, for the close to record last. The story was listed before its row was locked: one
-    /// that has since left `from` or entered done is left as it is, and answers None.
+    /// Moves one open story, locked by the close, from `from` into `to`, and answers the `edited` entry an epic change of
+    /// the story carries, for the close to record last. The story was listed before its row was locked: one that has
+    /// since left `from` or entered done is left as it is, and answers None.
     async fn move_into_epic(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         c: &Ctx,
-        story: &Key,
+        s: &Story,
         from: &Key,
         to: &Key,
     ) -> Result<Option<ActivityRecord>, HandlerError> {
-        let s = self.ports.stories.get_story_for_update(tx, story).await?;
         if s.epic() != Some(from) || s.delivery() == DeliveryState::Done {
             return Ok(None);
         }
-        let next = Story::from_persisted(
-            s.key().clone(),
-            s.title().into(),
-            s.kind(),
-            Some(to.clone()),
-            s.description().into(),
-            s.criteria().to_vec(),
-            s.owner().map(String::from),
-            s.labels().to_vec(),
-            s.rank(),
-            s.delivery(),
-            s.resolution(),
-            s.external_ref().map(String::from),
-            s.version(),
-        );
+        let story = s.key();
         self.ports
             .stories
-            .update_story(tx, &next, None, s.version(), c.now)
+            .set_story_epic(tx, story, to, s.version(), c.now)
             .await?;
         Ok(Some(self.rec(
             c,
