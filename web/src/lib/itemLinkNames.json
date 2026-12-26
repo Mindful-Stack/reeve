@@ -1,0 +1,20 @@
+[
+  {
+    "type": "follows",
+    "out": "follows",
+    "in": "is followed by",
+    "directed": true
+  },
+  {
+    "type": "duplicates",
+    "out": "duplicates",
+    "in": "is duplicated by",
+    "directed": true
+  },
+  {
+    "type": "relates_to",
+    "out": "relates to",
+    "in": "relates to",
+    "directed": false
+  }
+]

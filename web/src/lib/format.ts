@@ -1,4 +1,4 @@
-import { LINK_TYPES, linkTypeText } from '#lib/relations.ts';
+import { linkWording } from '#lib/relations.ts';
 
 const MINUTE = 60_000;
 const HOUR = 3_600_000;
@@ -84,16 +84,15 @@ function promisedWords(payload: unknown, key: string | undefined): string {
 }
 
 /** An item link entry's words: both items and the name between them, as stored. The same entry is logged on both
- *  items (kb/ADR-0031 R7), so the words name both rather than saying "this". The name is worded by `linkTypeText`,
- *  the one function that words a name; a payload whose `type` is not a name this client knows gets the words
- *  without the link. */
+ *  items (kb/ADR-0031 R7), so the words name both rather than saying "this". The name is worded by the server's table
+ *  (`linkWording`); a payload whose `type` the table does not have, or one read before the table is loaded, gets the
+ *  words without the link. */
 function itemLinkWords(action: string, payload: unknown): string {
 	const verb = action === 'item_link_added' ? 'added' : 'removed';
-	const stored = payloadField(payload, 'type');
-	const type = LINK_TYPES.find((t) => t === stored);
+	const name = linkWording(payloadField(payload, 'type'));
 	const from = nonEmpty(payloadField(payload, 'from'));
 	const to = nonEmpty(payloadField(payload, 'to'));
-	return type === undefined || from == null || to == null ? `${verb} item link` : `${verb} item link: ${from} ${linkTypeText(type)} ${to}`;
+	return name == null || from == null || to == null ? `${verb} item link` : `${verb} item link: ${from} ${name} ${to}`;
 }
 
 /** An `edited` entry's words when the edit moved an epic to another initiative or out of one: the payload names

@@ -63,10 +63,15 @@ async fn a_member_reads_brief_templates_and_only_an_admin_writes_them() {
         ("DELETE", mark.clone(), None),
         ("DELETE", one(&t), None),
     ];
+    // The refusal says why, so a member is not told to sign in again (GRA-914).
     for (method, path, body) in &writes {
         let (st, b) = call(&h.app, member, method, path, body.clone()).await;
         assert_eq!(st, 403, "{method} {path}: {b}");
         assert_eq!(b["code"], "forbidden", "{method} {path}: {b}");
+        assert_eq!(
+            b["message"], "only an admin can change brief templates",
+            "{method} {path}: {b}"
+        );
     }
     assert_eq!(
         api(&h, &h.admin_token, LIST).await,
@@ -142,7 +147,8 @@ async fn a_brief_template_is_created_edited_marked_and_removed() {
         refused(&h, "POST", LIST, body, says).await;
     }
 
-    // An id nobody has is not found, by every route that takes one; a word where the id goes is a validation error.
+    // An id nobody has is not found, by every route that takes one but the removal (below: removing what is not
+    // there answers ok); a word where the id goes is a validation error.
     for (method, path, body) in [
         ("GET", format!("{LIST}/999999"), None),
         (
@@ -150,7 +156,6 @@ async fn a_brief_template_is_created_edited_marked_and_removed() {
             format!("{LIST}/999999"),
             Some(json!({"version": 1, "name": "X"})),
         ),
-        ("DELETE", format!("{LIST}/999999"), None),
         ("POST", format!("{LIST}/999999/default"), None),
         ("DELETE", format!("{LIST}/999999/default"), None),
     ] {
@@ -282,8 +287,12 @@ async fn a_brief_template_is_created_edited_marked_and_removed() {
     assert_eq!(st, 200, "{b}");
     let (st, _) = admin(&h, "GET", &one(&epic), None).await;
     assert_eq!(st, 404);
-    let (st, _) = admin(&h, "DELETE", &one(&epic), None).await;
-    assert_eq!(st, 404);
+    // Removing it again answers ok and logs nothing (the log below has one removal), as removing an item link that is
+    // gone does (GRA-915); so does an id that never was.
+    let (st, b) = admin(&h, "DELETE", &one(&epic), None).await;
+    assert_eq!((st, &b["outcome"]), (200, &json!("ok")), "{b}");
+    let (st, b) = admin(&h, "DELETE", &format!("{LIST}/999999"), None).await;
+    assert_eq!((st, &b["outcome"]), (200, &json!("ok")), "{b}");
 
     // Every change is in the activity log, on the template's id, and no entry holds a body.
     let mut log = api(
@@ -457,6 +466,12 @@ async fn a_new_brief_starts_from_a_template_only_when_the_create_asks() {
                 "nobody",
                 json!({"template": "Nobody"}),
                 format!("no {level} brief template is named"),
+            ),
+            // The lookup trims the name, and so does the refusal's echo of it (GRA-915).
+            (
+                "padded",
+                json!({"template": " Nobody "}),
+                format!("no {level} brief template is named \"Nobody\":"),
             ),
         ] {
             let (st, b) = create(&h, level, &k(n), fields).await;

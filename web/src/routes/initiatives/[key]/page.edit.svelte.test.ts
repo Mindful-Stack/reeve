@@ -1349,7 +1349,7 @@ describe('initiative page: relations', () => {
 	it('lists the item links and web links its read carries, under headings of the page\'s level, with no blocked-by group', async () => {
 		net.ini = {
 			...net.ini,
-			links: [{ type: 'follows', direction: 'in', label: 'is followed by', item: { key: 'ABC-7', level: 'epic', title: 'Dunning' } }],
+			links: [{ type: 'follows', direction: 'in', label: 'is followed by', item: { key: 'ABC-7', level: 'epic', kind: null, title: 'Dunning' } }],
 			web_links: [{ id: 4, title: 'Scenario page', url: 'https://example.com/wiki/scenario' }]
 		};
 		await open();

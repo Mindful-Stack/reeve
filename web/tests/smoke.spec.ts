@@ -315,7 +315,7 @@ test('a web link on the epic page at 360px: a refused URL says why beside the fi
 	// The open form, both fields filled, fits the screen.
 	expect(await rightEdge(web)).toBeLessThanOrEqual(360);
 	await web.getByRole('button', { name: 'Add', exact: true }).click();
-	await expect(web.getByRole('alert')).toContainText('hold no user name or password');
+	await expect(web.getByRole('alert')).toContainText("a web link's URL must not hold a user name or password (the part before the @)");
 	await expect(web.getByLabel('Title')).toHaveValue(title);
 	// So does the form with the server's message in it.
 	expect(await rightEdge(web)).toBeLessThanOrEqual(360);

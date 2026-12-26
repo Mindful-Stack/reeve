@@ -47,8 +47,10 @@ async fn items(h: &Harness) -> Items {
 }
 
 fn link(t: &str, direction: &str, label: &str, key: &str, level: &str, title: &str) -> Value {
+    // Every story here is of kind story; an initiative or an epic has none.
+    let kind = (level == "story").then_some("story");
     json!({"type": t, "direction": direction, "label": label,
-           "item": {"key": key, "level": level, "title": title}})
+           "item": {"key": key, "level": level, "kind": kind, "title": title}})
 }
 
 async fn links_of(h: &Harness, key: &str) -> Value {
@@ -619,16 +621,41 @@ async fn web_link_errors_are_not_found_or_validation() {
         entries(&h, &it.a, "web_link_added").await.is_empty(),
         "no activity entry"
     );
-    let (_, v) = call(
-        &h.app,
-        t,
-        "POST",
-        &on(&it.a),
-        Some(json!({"title": "Page", "url": "https://mia:secret@example.com/wiki"})),
-    )
-    .await;
-    assert_eq!(
-        v["message"],
-        "a web link's URL must start with http:// or https://, be at most 1000 characters and hold no user name or password"
-    );
+    // Each URL fault is told in its own words, the one rule broken (GRA-886).
+    for (url, says) in [
+        (
+            "https://mia:secret@example.com/wiki",
+            "a web link's URL must not hold a user name or password (the part before the @)",
+        ),
+        (
+            "example.com/wiki",
+            "a web link's URL must start with http:// or https://",
+        ),
+        (
+            &format!("https://example.com/{}", "a".repeat(1000)),
+            "a web link's URL must be at most 1000 characters",
+        ),
+        (
+            "https://exa mple.com/x",
+            "a web link's URL is not a valid address: check it for spaces or typos",
+        ),
+        (
+            "https://example.com:99999/",
+            "a web link's URL is not a valid address: check it for spaces or typos",
+        ),
+        (
+            "https://[::1/",
+            "a web link's URL is not a valid address: check it for spaces or typos",
+        ),
+    ] {
+        let (st, v) = call(
+            &h.app,
+            t,
+            "POST",
+            &on(&it.a),
+            Some(json!({"title": "Page", "url": url})),
+        )
+        .await;
+        assert_eq!((st, v["message"].as_str()), (400, Some(says)), "{url}");
+    }
 }

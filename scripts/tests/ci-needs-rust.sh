@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # scripts/tests/ci-needs-rust.sh — scripts/ci-needs-rust.sh says `false` (ci.yml skips lint and test) only when every
-# changed path is one the Rust jobs cannot see: the web client (bar the two files the Rust tests read), docs, lore and
+# changed path is one the Rust jobs cannot see: the web client (bar the files the Rust tests read), docs, lore and
 # top-level markdown. Anything else, a path it does not know, and an empty list say `true`. Also the workflow wiring
 # around it: lint and test still run when `changes` fails.
 set -euo pipefail
@@ -33,10 +33,12 @@ check false web/src/lib/components/DecisionList.svelte
 check false web/src/lib/components/DecisionList.svelte web/tests/smoke.spec.ts docs/specs/x.md
 check false lore/knowledge/adrs/0014-sprints-and-team-goals.md README.md CLAUDE.md
 check false web/package.json web/package-lock.json
-# The Rust tests read these two web files (crates/reeve/src/tui/words.rs, crates/reeve/tests/glyphs_snapshot.rs).
+# The Rust tests read these web files (crates/reeve/src/tui/words.rs, crates/reeve/tests/glyphs_snapshot.rs, the promise
+# tests, crates/reeve-protocol/tests/link_names_snapshot.rs).
 check true web/src/lib/board.ts
 check true web/src/lib/glyphs.json
 check true web/src/lib/promise.fixture.json
+check true web/src/lib/itemLinkNames.json
 check true web/src/app.css web/src/lib/glyphs.json
 check true crates/reeve-server/src/main.rs
 check true Cargo.lock

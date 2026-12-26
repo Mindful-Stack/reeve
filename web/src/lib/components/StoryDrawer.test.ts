@@ -249,7 +249,7 @@ describe('StoryDrawer relations', () => {
 				? storyDto({
 						...story,
 						blocked_by: ['RV-6'],
-						links: [itemLink({ type: 'follows', direction: 'in', label: 'is followed by', item: { key: 'RV-9', level: 'story', title: 'Dunning' } })],
+						links: [itemLink({ type: 'follows', direction: 'in', label: 'is followed by', item: { key: 'RV-9', level: 'story', kind: 'story', title: 'Dunning' } })],
 						web_links: [webLink({ id: 4, title: 'Scenario page', url: 'https://example.com/wiki/scenario' })]
 					})
 				: answer(url, method);

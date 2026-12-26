@@ -10686,6 +10686,65 @@ async fn every_entry_of_a_write_made_through_a_client_names_the_client() {
 /// nothing), is logged on both items with the same payload, reads from each end with that side's wording and the
 /// other item's level and title, and is removed only by its forward form; `relates_to` is one link from either
 /// end. An automation caller may do all of it.
+/// A linked story carries its kind beside its level, so a bug or a chore shows its own glyph in the relations (GRA-884);
+/// an initiative or an epic has none.
+#[tokio::test]
+async fn a_linked_item_carries_a_storys_kind_and_an_epic_none() {
+    use reeve_protocol::ItemLinkType::RelatesTo;
+    let (_c, pool) = common::pg().await;
+    let (h, _sink) = mk(pool.clone());
+    let dan = ctx("dan@example.com", false);
+    let e = h
+        .create_epic(&dan, "e", "Invoices", None, "", None)
+        .await
+        .unwrap()
+        .key()
+        .clone();
+    let mut keys = vec![];
+    for (idem, kind) in [("b", Kind::Bug), ("c", Kind::Chore), ("s", Kind::Story)] {
+        let k = h
+            .create_story(
+                &dan,
+                idem,
+                idem,
+                kind,
+                Some(e.clone()),
+                "",
+                vec![],
+                vec![],
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+            .key()
+            .clone();
+        h.add_item_link(&dan, &e, RelatesTo, &k).await.unwrap();
+        keys.push(k);
+    }
+    let from_epic: Vec<_> = h
+        .link_listing(&e)
+        .await
+        .unwrap()
+        .links
+        .into_iter()
+        .map(|l| (l.item.level, l.item.kind))
+        .collect();
+    assert_eq!(
+        from_epic,
+        [
+            (ItemType::Story, Some(Kind::Bug)),
+            (ItemType::Story, Some(Kind::Chore)),
+            (ItemType::Story, Some(Kind::Story)),
+        ]
+    );
+    let from_bug = h.link_listing(&keys[0]).await.unwrap().links;
+    assert_eq!(
+        (from_bug[0].item.level, from_bug[0].item.kind),
+        (ItemType::Epic, None)
+    );
+}
+
 #[tokio::test]
 async fn item_links_are_added_once_logged_on_both_items_and_read_from_either_end() {
     use reeve_protocol::ItemLinkType::{Duplicates, Follows, RelatesTo};
@@ -10764,12 +10823,12 @@ async fn item_links_are_added_once_logged_on_both_items_and_read_from_either_end
     assert_eq!(
         links(&s).await,
         json!([{"type": "follows", "direction": "out", "label": "follows",
-                "item": {"key": e, "level": "epic", "title": "Invoices"}}])
+                "item": {"key": e, "level": "epic", "kind": null, "title": "Invoices"}}])
     );
     assert_eq!(
         links(&e).await,
         json!([{"type": "follows", "direction": "in", "label": "is followed by",
-                "item": {"key": s, "level": "story", "title": "Template"}}])
+                "item": {"key": s, "level": "story", "kind": "story", "title": "Template"}}])
     );
 
     // The reader behind a write's answer gives the same item links as the listing, and nothing else.
@@ -10791,7 +10850,7 @@ async fn item_links_are_added_once_logged_on_both_items_and_read_from_either_end
     assert_eq!(
         links(&i).await,
         json!([{"type": "relates_to", "direction": "out", "label": "relates to",
-                "item": {"key": s, "level": "story", "title": "Template"}}])
+                "item": {"key": s, "level": "story", "kind": "story", "title": "Template"}}])
     );
     let related = json!({"type": "relates_to", "from": i, "to": s});
     assert_eq!(entries("item_link_added").len(), 4);
@@ -13284,11 +13343,10 @@ async fn brief_template_writes_log_who_changed_what_and_never_the_body() {
         .unwrap();
 
     h.remove_brief_template(&dan, t.id).await.unwrap();
-    // A template that is gone is not found, by every path.
-    assert!(matches!(
-        h.remove_brief_template(&dan, t.id).await,
-        Err(HandlerError::NotFound)
-    ));
+    // Removing it again answers ok, writes nothing and logs nothing (the log below has one removal), as removing an
+    // item link that is gone does: the caller's wish holds (GRA-915).
+    h.remove_brief_template(&dan, t.id).await.unwrap();
+    // Every other path does not find a template that is gone.
     assert!(matches!(
         h.brief_template(t.id).await,
         Err(HandlerError::NotFound)

@@ -1,9 +1,10 @@
 //! `/brief-templates`: named Markdown texts per level from which a new brief can be prefilled. Every member lists
 //! and reads them; only an admin creates, edits, removes and marks the default, with either kind of token (the check
-//! is `users::require_admin`, made before anything is read). No MCP tool shares these routes (kb/ADR-0029 R10), so
-//! they call the planning handlers directly, without an action. Handler names are unique across the API on purpose,
-//! so their operation ids need no path prefix (`routes::unique_operation_ids`).
-use super::users::require_admin;
+//! is `require_admin`, made before anything is read, and its refusal says that only an admin changes them). No MCP
+//! tool shares these routes (kb/ADR-0029 R10), so they call the planning handlers directly, without an action.
+//! Handler names are unique across the API on purpose, so their operation ids need no path prefix
+//! (`routes::unique_operation_ids`).
+use super::users::require_admin_or;
 use crate::{
     auth::Caller,
     error::{AppError, ok},
@@ -14,6 +15,15 @@ use axum::{Json, extract::State};
 use reeve_protocol::*;
 use serde::Deserialize;
 use utoipa_axum::{router::OpenApiRouter, routes};
+
+/// The role check of every writing route here: a member is told that only an admin changes brief templates (the web
+/// client and the CLI show the message as it is), not a bare `forbidden`, whose general advice is to sign in again.
+fn require_admin(c: &Caller) -> Result<(), AppError> {
+    require_admin_or(
+        c,
+        AppError::ForbiddenBecause("only an admin can change brief templates"),
+    )
+}
 
 /// The query of `GET /api/v1/brief-templates`.
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
@@ -77,7 +87,7 @@ async fn edit_brief_template(
 }
 
 /// Removes the template. Briefs already made from it do not change; if it was its level's default, the level has
-/// none.
+/// none. Removing a template that is not there (already removed) answers ok and changes nothing.
 #[utoipa::path(delete, path = "/brief-templates/{id}", params(("id" = i64, Path)),
     responses((status = 200, body = Response<Empty>), (status = 403, description = "admins only")))]
 async fn remove_brief_template(

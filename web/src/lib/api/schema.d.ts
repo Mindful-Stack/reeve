@@ -185,7 +185,7 @@ export interface paths {
         post?: never;
         /**
          * Removes the template. Briefs already made from it do not change; if it was its level's default, the level has
-         *     none.
+         *     none. Removing a template that is not there (already removed) answers ok and changes nothing.
          */
         delete: operations["remove_brief_template"];
         options?: never;
@@ -1565,7 +1565,8 @@ export interface components {
         };
         /**
          * @description `POST /items/{key}/links`: the item in the path follows, duplicates or relates to `to`. Always the forward
-         *     form; there is no way to write the reverse wording. Any other field is refused rather than ignored.
+         *     form: a reverse wording ("A is followed by B") is written with the two items swapped (`POST /items/B/links`,
+         *     `to` A). Any other field is refused rather than ignored.
          */
         AddItemLink: {
             /** @description A key or an external reference of an item of any level. */
@@ -2499,6 +2500,11 @@ export interface components {
             horizon_buckets: string[];
             /** @description `[import] enabled`: the import endpoints answer 404 unless this is true. */
             import_enabled?: boolean;
+            /**
+             * @description The item link names with their wording for each side, in display order (`ItemLinkType::table`): a client words
+             *     no name of its own. Servers always send it; JSON without it (an older server) reads as none.
+             */
+            item_link_names: components["schemas"]["ItemLinkNameDto"][];
             key_prefix: string;
             repos: string[];
             sign_in_configured: boolean;
@@ -2526,6 +2532,20 @@ export interface components {
             item: components["schemas"]["LinkedItemDto"];
             /** @description Display text for this side ("is followed by"), from the name table. */
             label: string;
+            type: components["schemas"]["ItemLinkType"];
+        };
+        /**
+         * @description One row of the name table on the wire (`GET /config`'s `item_link_names`), so a client words no name of its own:
+         *     an Add form offers each side's wording and writes the forward form (`AddItemLink`), with the two items swapped for
+         *     an `in` wording.
+         */
+        ItemLinkNameDto: {
+            /** @description Whether the two items have different roles. False for `relates_to`, which has one wording and is always `out`. */
+            directed: boolean;
+            /** @description Read from the other item (`direction: in`): "is followed by". The same as `out` for a name with no direction. */
+            in: string;
+            /** @description Read from the item that follows, duplicates or relates (`direction: out`): "follows". */
+            out: string;
             type: components["schemas"]["ItemLinkType"];
         };
         /**
@@ -2573,6 +2593,7 @@ export interface components {
          */
         LinkedItemDto: {
             key: components["schemas"]["Key"];
+            kind: null | components["schemas"]["Kind"];
             level: components["schemas"]["ItemType"];
             title: string;
         };
@@ -3687,6 +3708,11 @@ export interface components {
                 horizon_buckets: string[];
                 /** @description `[import] enabled`: the import endpoints answer 404 unless this is true. */
                 import_enabled?: boolean;
+                /**
+                 * @description The item link names with their wording for each side, in display order (`ItemLinkType::table`): a client words
+                 *     no name of its own. Servers always send it; JSON without it (an older server) reads as none.
+                 */
+                item_link_names: components["schemas"]["ItemLinkNameDto"][];
                 key_prefix: string;
                 repos: string[];
                 sign_in_configured: boolean;

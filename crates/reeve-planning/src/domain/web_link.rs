@@ -13,10 +13,21 @@ pub enum WebLinkError {
         "a web link's title must be 1 to 200 characters on one line, with no tab or other control character"
     )]
     Title,
-    #[error(
-        "a web link's URL must start with http:// or https://, be at most 1000 characters and hold no user name or password"
-    )]
-    Url,
+    /// Not an `http` or `https` URL. Each URL fault has its own message naming the one rule broken (GRA-886), and
+    /// only the fault: plan apply and the MCP tool put it in sentences of their own, and the web client and the CLI
+    /// show it unchanged.
+    #[error("a web link's URL must start with http:// or https://")]
+    NotWeb,
+    /// Starts with `http://` or `https://` but does not parse, or has no host: a space, a bad port, a broken
+    /// bracket.
+    #[error("a web link's URL is not a valid address: check it for spaces or typos")]
+    Invalid,
+    /// A user name or a password in it (refused before the length: it is the fault to fix first).
+    #[error("a web link's URL must not hold a user name or password (the part before the @)")]
+    Credentials,
+    /// Over `MAX_URL` characters as stored.
+    #[error("a web link's URL must be at most 1000 characters")]
+    TooLong,
     /// The item already has a web link to this URL under another title, `titled`. Only `WebLink::is_new_among`
     /// makes it.
     #[error(
@@ -89,14 +100,31 @@ impl WebLink {
 /// any other one in a path, a query or a fragment, and refuses one in a host
 /// (`a_stored_url_never_holds_a_raw_control_character`), so there is no check for them here.
 pub fn canonical_url(raw: &str) -> Result<String, WebLinkError> {
-    let parsed = url::Url::parse(raw.trim()).map_err(|_| WebLinkError::Url)?;
-    let web = matches!(parsed.scheme(), "http" | "https")
-        && parsed.host_str().is_some_and(|h| !h.is_empty());
+    let raw = raw.trim();
+    // Whether it says it is a web address: then a fault further on is a typo in it, not the wrong kind of address.
+    let lower = raw.get(..8).unwrap_or(raw).to_ascii_lowercase();
+    let says_web = lower.starts_with("http://") || lower.starts_with("https://");
+    let not_valid = || {
+        if says_web {
+            WebLinkError::Invalid
+        } else {
+            WebLinkError::NotWeb
+        }
+    };
+    let parsed = url::Url::parse(raw).map_err(|_| not_valid())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(WebLinkError::NotWeb);
+    }
+    if !parsed.host_str().is_some_and(|h| !h.is_empty()) {
+        return Err(not_valid());
+    }
     // As `check_client_id` in reeve-identity: any user information is refused, not stripped.
-    let credentials = !parsed.username().is_empty() || parsed.password().is_some();
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(WebLinkError::Credentials);
+    }
     let stored = String::from(parsed);
-    if !web || credentials || stored.chars().count() > MAX_URL {
-        return Err(WebLinkError::Url);
+    if stored.chars().count() > MAX_URL {
+        return Err(WebLinkError::TooLong);
     }
     Ok(stored)
 }
@@ -252,9 +280,18 @@ mod tests {
             "javascript:alert(1)",
             "mailto:mia@example.com",
             "file:///etc/passwd",
-            "http://",
         ] {
-            assert_eq!(canonical_url(bad), Err(WebLinkError::Url), "{bad:?}");
+            assert_eq!(canonical_url(bad), Err(WebLinkError::NotWeb), "{bad:?}");
+        }
+        // An address that starts as a web address and breaks further on is a typo, told as one (GRA-886).
+        for bad in [
+            "http://",
+            "https://exa mple.com/x",
+            "https://example.com:99999/",
+            "https://[::1/",
+            "HTTPS://exa mple.com/",
+        ] {
+            assert_eq!(canonical_url(bad), Err(WebLinkError::Invalid), "{bad:?}");
         }
         let at_the_limit = format!("https://example.com/{}", "a".repeat(980));
         assert_eq!(at_the_limit.chars().count(), MAX_URL, "the control");
@@ -264,11 +301,14 @@ mod tests {
         );
         assert_eq!(
             canonical_url(&format!("{at_the_limit}a")),
-            Err(WebLinkError::Url)
+            Err(WebLinkError::TooLong)
         );
         // The limit is on what is stored: this is 420 characters as typed and 2 420 once percent-encoded.
         let grows = format!("https://example.com/{}", "å".repeat(400));
-        assert_eq!(canonical_url(&grows), Err(WebLinkError::Url));
+        assert_eq!(canonical_url(&grows), Err(WebLinkError::TooLong));
+        // A long address that also holds a user name is told about the user name: that is the fault to fix first.
+        let both = format!("https://mia@example.com/{}", "a".repeat(1000));
+        assert_eq!(canonical_url(&both), Err(WebLinkError::Credentials));
     }
 
     /// A URL with user information is refused whole, never stored with the credential stripped: the person is told,
@@ -286,8 +326,12 @@ mod tests {
             "https://:secret@example.com/wiki",
             "HTTP://Mia:Secret@Example.com",
         ] {
-            assert_eq!(canonical_url(bad), Err(WebLinkError::Url), "{bad}");
-            assert_eq!(WebLink::new("Page", bad), Err(WebLinkError::Url), "{bad}");
+            assert_eq!(canonical_url(bad), Err(WebLinkError::Credentials), "{bad}");
+            assert_eq!(
+                WebLink::new("Page", bad),
+                Err(WebLinkError::Credentials),
+                "{bad}"
+            );
         }
         // An `@` further along is not user information.
         assert_eq!(
@@ -335,16 +379,29 @@ mod tests {
         assert_eq!(repeat.is_new_among(on_the_item.iter().rev()), Ok(false));
     }
 
-    /// The wording a person reads when a title or a URL is refused.
+    /// The wording a person reads when a title or a URL is refused. Each URL fault has its own sentence, naming the
+    /// one rule broken and what to do, so an author who is not technical can tell which applies (GRA-886).
     #[test]
-    fn the_refusals_say_what_a_title_and_a_url_must_be() {
+    fn the_refusals_say_what_a_title_must_be_and_which_rule_a_url_broke() {
         assert_eq!(
             WebLinkError::Title.to_string(),
             "a web link's title must be 1 to 200 characters on one line, with no tab or other control character"
         );
         assert_eq!(
-            WebLinkError::Url.to_string(),
-            "a web link's URL must start with http:// or https://, be at most 1000 characters and hold no user name or password"
+            WebLinkError::NotWeb.to_string(),
+            "a web link's URL must start with http:// or https://"
+        );
+        assert_eq!(
+            WebLinkError::Invalid.to_string(),
+            "a web link's URL is not a valid address: check it for spaces or typos"
+        );
+        assert_eq!(
+            WebLinkError::TooLong.to_string(),
+            "a web link's URL must be at most 1000 characters"
+        );
+        assert_eq!(
+            WebLinkError::Credentials.to_string(),
+            "a web link's URL must not hold a user name or password (the part before the @)"
         );
     }
 }

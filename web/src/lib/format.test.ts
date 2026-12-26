@@ -112,19 +112,38 @@ describe('actionLabel', () => {
 		expect(actionLabel(action, payload)).toBe(plain);
 		expect(actionLabel(action, payload, 'ABC-12')).toBe(keyed);
 	});
-	it('names both items and the name between them for an item link entry, as stored', async () => {
+	it("names both items and the name between them for an item link entry, as stored, in the server's wording", async () => {
 		const { actionLabel } = await import('./format.ts');
+		const { session } = await import('#lib/session.svelte.ts');
+		const { config } = await import('#lib/test/fixtures.ts');
 		const payload = { type: 'follows', from: 'ABC-12', to: 'ABC-7' };
-		expect(actionLabel('item_link_added', payload)).toBe('added item link: ABC-12 follows ABC-7');
-		expect(actionLabel('item_link_removed', payload)).toBe('removed item link: ABC-12 follows ABC-7');
+		// The client words no name of its own (GRA-883): before the server's table is loaded, the words without the link.
+		session.config = null;
+		expect(actionLabel('item_link_added', payload)).toBe('added item link');
+		// The server's wording, not one of the client's own: a distinct forward label shows as sent.
+		session.config = config({
+			item_link_names: [
+				{ type: 'follows', out: 'comes after', in: 'comes before', directed: true },
+				{ type: 'relates_to', out: 'relates to', in: 'relates to', directed: false }
+			]
+		});
+		expect(actionLabel('item_link_added', payload)).toBe('added item link: ABC-12 comes after ABC-7');
+		expect(actionLabel('item_link_removed', payload)).toBe('removed item link: ABC-12 comes after ABC-7');
 		expect(actionLabel('item_link_added', { type: 'relates_to', from: 'ABC-3', to: 'ABC-9' })).toBe('added item link: ABC-3 relates to ABC-9');
 		// The entry is on both items, so the words are the same whichever item the note is about.
-		expect(actionLabel('item_link_added', payload, 'ABC-7')).toBe('added item link: ABC-12 follows ABC-7');
+		expect(actionLabel('item_link_added', payload, 'ABC-7')).toBe('added item link: ABC-12 comes after ABC-7');
+		// A server from before GRA-883 sends no table: the entry keeps both item keys, in the names the client was built with.
+		const older = config();
+		delete (older as Partial<typeof older>).item_link_names;
+		session.config = older;
+		expect(actionLabel('item_link_added', payload)).toBe('added item link: ABC-12 follows ABC-7');
+		session.config = config();
 		// A field missing, or a name this client does not know (it has no wording for it): the words without the link.
 		for (const short of [null, {}, { type: 'follows', from: 'ABC-12' }, { type: 7, from: 'ABC-12', to: 'ABC-7' }, { type: 'blocks', from: 'ABC-12', to: 'ABC-7' }]) {
 			expect(actionLabel('item_link_added', short)).toBe('added item link');
 			expect(actionLabel('item_link_removed', short)).toBe('removed item link');
 		}
+		session.config = null;
 	});
 	it('names the title of a web link entry, and the URL too once the web link is removed', async () => {
 		const { actionLabel } = await import('./format.ts');

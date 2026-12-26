@@ -197,7 +197,7 @@
       },
       "AddItemLink": {
         "additionalProperties": false,
-        "description": "`POST /items/{key}/links`: the item in the path follows, duplicates or relates to `to`. Always the forward\nform; there is no way to write the reverse wording. Any other field is refused rather than ignored.",
+        "description": "`POST /items/{key}/links`: the item in the path follows, duplicates or relates to `to`. Always the forward\nform: a reverse wording (\"A is followed by B\") is written with the two items swapped (`POST /items/B/links`,\n`to` A). Any other field is refused rather than ignored.",
         "properties": {
           "to": {
             "$ref": "#/components/schemas/KeyRef",
@@ -2952,6 +2952,13 @@
             "description": "`[import] enabled`: the import endpoints answer 404 unless this is true.",
             "type": "boolean"
           },
+          "item_link_names": {
+            "description": "The item link names with their wording for each side, in display order (`ItemLinkType::table`): a client words\nno name of its own. Servers always send it; JSON without it (an older server) reads as none.",
+            "items": {
+              "$ref": "#/components/schemas/ItemLinkNameDto"
+            },
+            "type": "array"
+          },
           "key_prefix": {
             "type": "string"
           },
@@ -2969,7 +2976,8 @@
           "key_prefix",
           "horizon_buckets",
           "repos",
-          "sign_in_configured"
+          "sign_in_configured",
+          "item_link_names"
         ],
         "type": "object"
       },
@@ -3041,6 +3049,33 @@
           "direction",
           "label",
           "item"
+        ],
+        "type": "object"
+      },
+      "ItemLinkNameDto": {
+        "description": "One row of the name table on the wire (`GET /config`'s `item_link_names`), so a client words no name of its own:\nan Add form offers each side's wording and writes the forward form (`AddItemLink`), with the two items swapped for\nan `in` wording.",
+        "properties": {
+          "directed": {
+            "description": "Whether the two items have different roles. False for `relates_to`, which has one wording and is always `out`.",
+            "type": "boolean"
+          },
+          "in": {
+            "description": "Read from the other item (`direction: in`): \"is followed by\". The same as `out` for a name with no direction.",
+            "type": "string"
+          },
+          "out": {
+            "description": "Read from the item that follows, duplicates or relates (`direction: out`): \"follows\".",
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/components/schemas/ItemLinkType"
+          }
+        },
+        "required": [
+          "type",
+          "out",
+          "in",
+          "directed"
         ],
         "type": "object"
       },
@@ -3168,6 +3203,17 @@
           "key": {
             "$ref": "#/components/schemas/Key"
           },
+          "kind": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Kind",
+                "description": "A story's kind (story, bug, chore), so it shows its own glyph; null for an initiative or an epic. Servers always\nsend it; JSON without it (an older server) reads as null."
+              }
+            ]
+          },
           "level": {
             "$ref": "#/components/schemas/ItemType"
           },
@@ -3178,6 +3224,7 @@
         "required": [
           "key",
           "level",
+          "kind",
           "title"
         ],
         "type": "object"
@@ -6751,6 +6798,13 @@
                     "description": "`[import] enabled`: the import endpoints answer 404 unless this is true.",
                     "type": "boolean"
                   },
+                  "item_link_names": {
+                    "description": "The item link names with their wording for each side, in display order (`ItemLinkType::table`): a client words\nno name of its own. Servers always send it; JSON without it (an older server) reads as none.",
+                    "items": {
+                      "$ref": "#/components/schemas/ItemLinkNameDto"
+                    },
+                    "type": "array"
+                  },
                   "key_prefix": {
                     "type": "string"
                   },
@@ -6768,7 +6822,8 @@
                   "key_prefix",
                   "horizon_buckets",
                   "repos",
-                  "sign_in_configured"
+                  "sign_in_configured",
+                  "item_link_names"
                 ],
                 "type": "object"
               }
@@ -13198,7 +13253,7 @@
             "bearer": []
           }
         ],
-        "summary": "Removes the template. Briefs already made from it do not change; if it was its level's default, the level has\nnone."
+        "summary": "Removes the template. Briefs already made from it do not change; if it was its level's default, the level has\nnone. Removing a template that is not there (already removed) answers ok and changes nothing."
       },
       "get": {
         "operationId": "get_brief_template",
