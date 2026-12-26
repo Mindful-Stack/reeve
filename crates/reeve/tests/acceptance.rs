@@ -2571,13 +2571,14 @@ async fn brief_templates_from_the_cli() {
     );
     assert_eq!(created("none", &["--no-template"])["brief"], "");
     assert_eq!(created("mine", &["--brief", "Mine"])["brief"], "Mine");
-    // A blank brief, from either flag, counts as none: the default is asked for, as the server's rule has it (GRA-915).
-    assert_eq!(created("empty", &["--brief", ""])["brief"], scenario);
+    // A blank brief, from either flag, is an empty brief by choice: the default is not asked for, and whitespace alone
+    // is stored empty (GRA-915).
+    assert_eq!(created("empty", &["--brief", ""])["brief"], "");
     let blank = dir.path().join("blank.md");
     std::fs::write(&blank, " \n\t\n").unwrap();
     assert_eq!(
         created("blank", &["--brief-file", blank.to_str().unwrap()])["brief"],
-        scenario
+        ""
     );
     failed(
         &admin,

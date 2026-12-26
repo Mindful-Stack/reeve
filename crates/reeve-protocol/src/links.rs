@@ -203,7 +203,8 @@ pub struct ItemLinkDto {
 }
 
 /// `POST /items/{key}/links`: the item in the path follows, duplicates or relates to `to`. Always the forward
-/// form; there is no way to write the reverse wording. Any other field is refused rather than ignored.
+/// form: a reverse wording ("A is followed by B") is written with the two items swapped (`POST /items/B/links`,
+/// `to` A). Any other field is refused rather than ignored.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AddItemLink {

@@ -625,15 +625,27 @@ async fn web_link_errors_are_not_found_or_validation() {
     for (url, says) in [
         (
             "https://mia:secret@example.com/wiki",
-            "This address contains a user name or password (the part before the @). Remove it and add the web link again.",
+            "a web link's URL must not hold a user name or password (the part before the @)",
         ),
         (
             "example.com/wiki",
-            "This is not a web address: it must start with http:// or https://. Copy the full address from the browser and add the web link again.",
+            "a web link's URL must start with http:// or https://",
         ),
         (
             &format!("https://example.com/{}", "a".repeat(1000)),
-            "This address is longer than 1000 characters. Use a shorter address for the page and add the web link again.",
+            "a web link's URL must be at most 1000 characters",
+        ),
+        (
+            "https://exa mple.com/x",
+            "a web link's URL is not a valid address: check it for spaces or typos",
+        ),
+        (
+            "https://example.com:99999/",
+            "a web link's URL is not a valid address: check it for spaces or typos",
+        ),
+        (
+            "https://[::1/",
+            "a web link's URL is not a valid address: check it for spaces or typos",
         ),
     ] {
         let (st, v) = call(

@@ -447,15 +447,15 @@ async fn add_web_link_writes_what_the_route_writes_and_answers_its_id() {
     for (bad, says) in [
         (
             "ftp://example.com/file",
-            "This is not a web address: it must start with http:// or https://. Copy the full address from the browser and add the web link again.",
+            "a web link's URL must start with http:// or https://",
         ),
         (
             "https://dan:secret@example.com/",
-            "This address contains a user name or password (the part before the @). Remove it and add the web link again.",
+            "a web link's URL must not hold a user name or password (the part before the @)",
         ),
         (
             "example.com",
-            "This is not a web address: it must start with http:// or https://. Copy the full address from the browser and add the web link again.",
+            "a web link's URL must start with http:// or https://",
         ),
     ] {
         assert_eq!(
@@ -628,10 +628,7 @@ async fn a_web_link_receipt_carries_the_longest_title_and_url_whole() {
         json!({"key": it.epic, "title": "Too long", "url": format!("{url}a")}),
     )
     .await;
-    assert_eq!(
-        said,
-        "This address is longer than 1000 characters. Use a shorter address for the page and add the web link again."
-    );
+    assert_eq!(said, "a web link's URL must be at most 1000 characters");
     // A repeat answers the same whole URL.
     let repeat = answer(
         h,

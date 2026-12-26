@@ -22,6 +22,15 @@ export function linkChoices(names: readonly ItemLinkName[] = table()): LinkChoic
 	});
 }
 
+/** What an item link states, for the empty section: "An item link says that this story follows, duplicates or relates
+ *  to another item.", in the table's forward wordings; '' before the table is loaded. */
+export function linkSentence(level: ItemType, names: readonly ItemLinkName[] = table()): string {
+	const words = names.map((n) => n.out);
+	if (words.length === 0) return '';
+	const listed = words.length === 1 ? words[0] : `${words.slice(0, -1).join(', ')} or ${words[words.length - 1]}`;
+	return `An item link says that this ${level} ${listed} another item.`;
+}
+
 /** A stored name in its forward wording, from the server's table, for an activity entry's words (format.ts); null for a
  *  name the table does not have, or before it is loaded. */
 export function linkWording(type: unknown, names: readonly ItemLinkName[] = table()): string | null {
@@ -105,14 +114,14 @@ export function webHost(url: string): string | null {
 	}
 }
 
-/** `key`: the story that follows, which the line says is not held back. `by`: the blocker that would hold it back with
- *  "+ Add blocker" above, or null when the story that follows is the other one ("is followed by"), which that control
- *  does not reach. */
-export type FollowsNote = { key: string; by: string | null };
+/** `key`: the story that follows, which the line says is not held back. `by`: the story it follows, its blocker if
+ *  it is to be held back. `here`: whether the "+ Add blocker" above reaches `key` (this story follows); false for "is
+ *  followed by", where `key` is the other story and is held back on its own page. */
+export type FollowsNote = { key: string; by: string; here: boolean };
 
 /** The keys of the informational line, shown after `follows` is added between two stories, from either side: a
  *  `follows` reads like a dependency and holds nothing back (kb/ADR-0031 R3). Null for every other name and level. */
 export function followsNote(type: ItemLinkType, direction: ItemLinkDirection, itemKey: string, level: ItemType, other: { key: string; item: ItemType }): FollowsNote | null {
 	if (type !== 'follows' || level !== 'story' || other.item !== 'story') return null;
-	return direction === 'in' ? { key: other.key, by: null } : { key: itemKey, by: other.key };
+	return direction === 'in' ? { key: other.key, by: itemKey, here: false } : { key: itemKey, by: other.key, here: true };
 }

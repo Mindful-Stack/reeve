@@ -335,10 +335,72 @@ describe('Relations: item links', () => {
 		expect(writes()).toEqual([{ method: 'POST', path: '/api/v1/items/ABC-11/links', body: { type: 'follows', to: 'ABC-10' } }]);
 		expect(net.calls.filter((c) => c.method === 'GET' && c.path.endsWith('/links')).map((c) => c.path)).toEqual(['/api/v1/items/ABC-10/links']);
 		// The story that follows is the other one, and this drawer's "+ Add blocker" would block this one: the line says
-		// only that nothing is held back.
-		expect(note()).toBe('Informational: this does not hold ABC-11 back.');
+		// where to hold it back instead.
+		expect(note()).toBe('Informational: this does not hold ABC-11 back. To hold it back, open ABC-11 and add ABC-10 as its blocker.');
 		expect(form('Add item link')).toBeNull();
 		expect(changed).toHaveBeenCalledTimes(1);
+	});
+
+	it('keeps the list it shows when the read after a reverse add fails: the link is added, and the host refetches', async () => {
+		net.hits = [searchHit({ key: 'ABC-11' })];
+		const kept = itemLink({ type: 'duplicates', direction: 'out', label: 'duplicates', item: to('ABC-7') });
+		const { changed } = render({ links: [kept] });
+		const f = await openForm('Relations', '+ Add item link', 'Add item link');
+		const select = f.querySelector('select')!;
+		select.value = 'follows-in';
+		select.dispatchEvent(new Event('change', { bubbles: true }));
+		flushSync();
+		await pick('ABC-11', 'ABC-11');
+		net.answer = () => [itemLink({ type: 'follows', direction: 'out', label: 'follows', item: to('ABC-10') })];
+		net.read = () => {
+			throw new Error('the read failed');
+		};
+		submit(f);
+		await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+		flushSync();
+		expect(groups()).toEqual([['duplicates', ['/board?story=ABC-7']]]);
+		expect(form('Add item link')).toBeNull();
+	});
+
+	it('puts a reverse add\'s own row, read from its in side, on a newer host list', async () => {
+		net.hits = [searchHit({ key: 'ABC-11' })];
+		const theirs = itemLink({ type: 'relates_to', direction: 'out', label: 'relates to', item: to('ABC-3', 'epic') });
+		const { props } = render();
+		const f = await openForm('Relations', '+ Add item link', 'Add item link');
+		const select = f.querySelector('select')!;
+		select.value = 'duplicates-in';
+		select.dispatchEvent(new Event('change', { bubbles: true }));
+		flushSync();
+		await pick('ABC-11', 'ABC-11');
+		const g = gate();
+		net.answer = () => [itemLink({ type: 'duplicates', direction: 'out', label: 'duplicates', item: to('ABC-10') })];
+		net.read = async () => {
+			await g.opened;
+			return { links: [itemLink({ type: 'duplicates', direction: 'in', label: 'is duplicated by', item: to('ABC-11') })], web_links: [] };
+		};
+		submit(f);
+		await vi.waitFor(() => expect(net.calls.some((c) => c.method === 'GET' && c.path === '/api/v1/items/ABC-10/links')).toBe(true));
+		props.links = [theirs];
+		flushSync();
+		g.release();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(groups()).toEqual([
+				['relates to', ['/epics/ABC-3']],
+				['is duplicated by', ['/board?story=ABC-11']]
+			]);
+		});
+	});
+
+	it('says what an item link is in the server\'s wordings while there are none, and nothing of its own before the table loads', () => {
+		render();
+		expect(section('Relations').querySelector('.empty')!.textContent).toBe('No item links yet. An item link says that this story follows, duplicates or relates to another item.');
+		unmount(app!);
+		app = null;
+		document.body.innerHTML = '';
+		session.config = null;
+		render();
+		expect(section('Relations').querySelector('.empty')!.textContent).toBe('No item links yet.');
 	});
 
 	it('says nothing after any other name, and what the host passes next replaces the list a write showed', async () => {
@@ -886,8 +948,8 @@ describe('Relations: web links', () => {
 		const [title, url] = inputs(f);
 		fill(title, 'Page');
 		for (const [typed, message] of [
-			['ftp://example.com/file', 'This is not a web address: it must start with http:// or https://. Copy the full address from the browser and add the web link again.'],
-			['https://mia:secret@example.com/wiki', 'This address contains a user name or password (the part before the @). Remove it and add the web link again.'],
+			['ftp://example.com/file', "a web link's URL must start with http:// or https://"],
+			['https://mia:secret@example.com/wiki', "a web link's URL must not hold a user name or password (the part before the @)"],
 			['https://example.com/wiki', 'this item already has a web link to that URL, titled "Scenario page": remove it first, then add it with the new title']
 		]) {
 			fill(url, typed);

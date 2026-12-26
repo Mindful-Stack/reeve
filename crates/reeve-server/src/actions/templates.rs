@@ -18,7 +18,8 @@ enum BriefSource<'a> {
     LevelDefault,
 }
 
-/// The rule, without the database. A blank brief counts as none given. A brief that is not blank together with
+/// The rule, without the database. A blank brief counts as none given: with no template asked for it is stored
+/// empty, and it never asks for one itself. A brief that is not blank together with
 /// either request for a template, and the two requests together, are refused: the server never silently drops
 /// something the caller named.
 fn brief_source<'a>(
@@ -41,8 +42,10 @@ fn brief_source<'a>(
         )),
         (None, Some(name), false) => Ok(BriefSource::Named(name)),
         (None, None, true) => Ok(BriefSource::LevelDefault),
-        // Nothing asked for: the brief as it was sent, blank or not, exactly what the action passed on before.
-        (_, None, false) => Ok(BriefSource::AsSent(brief.unwrap_or(""))),
+        // Nothing asked for: the brief as it was sent, or empty when it is blank. A blank brief is an empty brief by
+        // choice, never a request for the default: a caller whose brief came out blank gets an empty brief, which
+        // the `empty_brief` finding reports.
+        (written, None, false) => Ok(BriefSource::AsSent(written.unwrap_or(""))),
     }
 }
 
@@ -120,10 +123,11 @@ mod tests {
     fn a_template_is_applied_only_when_the_caller_asks() {
         use BriefSource::*;
         let ok = |b, t, d| brief_source(b, t, d).unwrap();
-        // Nothing asked for: what was sent, as sent, also when it is blank or absent.
+        // Nothing asked for: what was sent, as sent, or absent. A blank brief is an empty brief by choice (GRA-915): it
+        // gets no default, and whitespace alone is stored as empty.
         assert_eq!(ok(Some("Mine"), None, false), AsSent("Mine"));
         assert_eq!(ok(Some("  Mine\n"), None, false), AsSent("  Mine\n"));
-        assert_eq!(ok(Some(" \n"), None, false), AsSent(" \n"));
+        assert_eq!(ok(Some(" \n"), None, false), AsSent(""));
         assert_eq!(ok(Some(""), None, false), AsSent(""));
         assert_eq!(ok(None, None, false), AsSent(""));
         // Asked for, with no brief said in each way.

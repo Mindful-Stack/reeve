@@ -7038,8 +7038,8 @@ fn template_commands_refuse_bad_arguments_before_any_request() {
 }
 
 /// What a create tells the server about templates. With no brief flag, no `--template` and no `--no-template`
-/// the CLI asks for the level's default (`default_template: true`), and a blank brief counts as none; `--template`
-/// names one; `--no-template` and a brief flag that holds text each send neither field. `--no-template` exists on the command line only: nothing called
+/// the CLI asks for the level's default (`default_template: true`); `--template` names one; `--no-template` and a
+/// brief flag each send neither field. `--no-template` exists on the command line only: nothing called
 /// `no_template` is ever on the wire.
 #[test]
 fn a_create_asks_for_the_default_template_unless_told_otherwise() {
@@ -7088,22 +7088,16 @@ fn a_create_asks_for_the_default_template_unless_told_otherwise() {
             "{none}"
         );
 
-        // A blank brief, empty or whitespace only, from either flag, is no brief given, as the server's rule has it
-        // (GRA-915): nothing is sent as the brief and the level's default is asked for.
-        for given in [
-            vec!["--brief", ""],
-            vec!["--brief", " \n\t"],
-            vec!["--brief-file", file.to_str().unwrap()],
-            vec!["--brief-file", blank.to_str().unwrap()],
-        ] {
-            let mine = body(&given);
-            assert!(mine["brief"].is_null(), "{given:?}: {mine}");
-            assert_eq!(mine["default_template"], true, "{given:?}: {mine}");
-        }
-
-        // A brief flag that holds text is a brief given: it asks for no default.
+        // A brief flag is a brief given, whatever it holds: an empty or whitespace-only --brief or file asks for no
+        // default, and is sent as it is (the server stores a blank one empty). A blank brief on create is an empty brief
+        // by choice (GRA-915): a skill whose brief write failed gets an empty brief the `empty_brief` finding reports,
+        // never the admin's default.
         for (given, brief) in [
             (vec!["--brief", "Mine"], "Mine"),
+            (vec!["--brief", ""], ""),
+            (vec!["--brief", " \n\t"], " \n\t"),
+            (vec!["--brief-file", file.to_str().unwrap()], ""),
+            (vec!["--brief-file", blank.to_str().unwrap()], "  \n\n\t\n"),
             (vec!["--brief", "Mine", "--no-template"], "Mine"),
         ] {
             let mine = body(&given);

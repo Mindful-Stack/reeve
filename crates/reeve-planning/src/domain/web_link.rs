@@ -13,21 +13,20 @@ pub enum WebLinkError {
         "a web link's title must be 1 to 200 characters on one line, with no tab or other control character"
     )]
     Title,
-    /// Not an absolute `http` or `https` URL with a host. Each URL fault has its own sentence, in plain words: the
-    /// web client and the CLI show it unchanged to an author who may not know what a scheme is.
-    #[error(
-        "This is not a web address: it must start with http:// or https://. Copy the full address from the browser and add the web link again."
-    )]
+    /// Not an `http` or `https` URL. Each URL fault has its own message naming the one rule broken (GRA-886), and
+    /// only the fault: plan apply and the MCP tool put it in sentences of their own, and the web client and the CLI
+    /// show it unchanged.
+    #[error("a web link's URL must start with http:// or https://")]
     NotWeb,
+    /// Starts with `http://` or `https://` but does not parse, or has no host: a space, a bad port, a broken
+    /// bracket.
+    #[error("a web link's URL is not a valid address: check it for spaces or typos")]
+    Invalid,
     /// A user name or a password in it (refused before the length: it is the fault to fix first).
-    #[error(
-        "This address contains a user name or password (the part before the @). Remove it and add the web link again."
-    )]
+    #[error("a web link's URL must not hold a user name or password (the part before the @)")]
     Credentials,
     /// Over `MAX_URL` characters as stored.
-    #[error(
-        "This address is longer than 1000 characters. Use a shorter address for the page and add the web link again."
-    )]
+    #[error("a web link's URL must be at most 1000 characters")]
     TooLong,
     /// The item already has a web link to this URL under another title, `titled`. Only `WebLink::is_new_among`
     /// makes it.
@@ -101,11 +100,23 @@ impl WebLink {
 /// any other one in a path, a query or a fragment, and refuses one in a host
 /// (`a_stored_url_never_holds_a_raw_control_character`), so there is no check for them here.
 pub fn canonical_url(raw: &str) -> Result<String, WebLinkError> {
-    let parsed = url::Url::parse(raw.trim()).map_err(|_| WebLinkError::NotWeb)?;
-    let web = matches!(parsed.scheme(), "http" | "https")
-        && parsed.host_str().is_some_and(|h| !h.is_empty());
-    if !web {
+    let raw = raw.trim();
+    // Whether it says it is a web address: then a fault further on is a typo in it, not the wrong kind of address.
+    let lower = raw.get(..8).unwrap_or(raw).to_ascii_lowercase();
+    let says_web = lower.starts_with("http://") || lower.starts_with("https://");
+    let not_valid = || {
+        if says_web {
+            WebLinkError::Invalid
+        } else {
+            WebLinkError::NotWeb
+        }
+    };
+    let parsed = url::Url::parse(raw).map_err(|_| not_valid())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
         return Err(WebLinkError::NotWeb);
+    }
+    if !parsed.host_str().is_some_and(|h| !h.is_empty()) {
+        return Err(not_valid());
     }
     // As `check_client_id` in reeve-identity: any user information is refused, not stripped.
     if !parsed.username().is_empty() || parsed.password().is_some() {
@@ -269,9 +280,18 @@ mod tests {
             "javascript:alert(1)",
             "mailto:mia@example.com",
             "file:///etc/passwd",
-            "http://",
         ] {
             assert_eq!(canonical_url(bad), Err(WebLinkError::NotWeb), "{bad:?}");
+        }
+        // An address that starts as a web address and breaks further on is a typo, told as one (GRA-886).
+        for bad in [
+            "http://",
+            "https://exa mple.com/x",
+            "https://example.com:99999/",
+            "https://[::1/",
+            "HTTPS://exa mple.com/",
+        ] {
+            assert_eq!(canonical_url(bad), Err(WebLinkError::Invalid), "{bad:?}");
         }
         let at_the_limit = format!("https://example.com/{}", "a".repeat(980));
         assert_eq!(at_the_limit.chars().count(), MAX_URL, "the control");
@@ -369,15 +389,19 @@ mod tests {
         );
         assert_eq!(
             WebLinkError::NotWeb.to_string(),
-            "This is not a web address: it must start with http:// or https://. Copy the full address from the browser and add the web link again."
+            "a web link's URL must start with http:// or https://"
+        );
+        assert_eq!(
+            WebLinkError::Invalid.to_string(),
+            "a web link's URL is not a valid address: check it for spaces or typos"
         );
         assert_eq!(
             WebLinkError::TooLong.to_string(),
-            "This address is longer than 1000 characters. Use a shorter address for the page and add the web link again."
+            "a web link's URL must be at most 1000 characters"
         );
         assert_eq!(
             WebLinkError::Credentials.to_string(),
-            "This address contains a user name or password (the part before the @). Remove it and add the web link again."
+            "a web link's URL must not hold a user name or password (the part before the @)"
         );
     }
 }

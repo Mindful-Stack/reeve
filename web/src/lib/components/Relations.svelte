@@ -17,7 +17,7 @@
 	import { focusIsFree } from '#lib/focus.ts';
 	import { errorMessage } from '#lib/format.ts';
 	import { PICKER_INPUT } from '#lib/picker.ts';
-	import { addition, followsNote, groupLinks, linkChoices, linkedHref, linkedLevel, linkHint, removal, webHost, type FollowsNote } from '#lib/relations.ts';
+	import { addition, followsNote, groupLinks, linkChoices, linkedHref, linkedLevel, linkHint, linkSentence, removal, webHost, type FollowsNote } from '#lib/relations.ts';
 
 	let {
 		itemKey,
@@ -56,6 +56,8 @@
 	let shownLinks = $derived(hostLinks);
 	let shownWeb = $derived(hostWeb);
 	const groups = $derived(groupLinks(shownLinks));
+	/** What an item link states, in the server's wordings, for the empty section. */
+	const sentence = $derived(linkSentence(level));
 
 	/** One write at a time, in both sections: a late answer can then never undo a newer write's. */
 	let busy = $state(false);
@@ -319,15 +321,17 @@
 			</ul>
 		</div>
 	{/each}
-	{#if shownLinks.length === 0}<p class="muted empty">No item links yet. An item link says that this {level} follows, duplicates or relates to another item.</p>{/if}
+	{#if shownLinks.length === 0}<p class="muted empty">No item links yet.{sentence ? ` ${sentence}` : ''}</p>{/if}
 	<!-- Always shown, and plain text (no live region): it is not news, it is what the section is. -->
 	<p class="muted standing">{level === 'story' ? 'Item links are informational and never hold a story back. Of the relations listed here, only a blocker can.' : 'Item links are informational. They never hold work back.'}</p>
 	{#if listError}<p class="error" role="alert">{listError}</p>{/if}
 	<!-- Always present, so a screen reader hears the line arrive; a live region inserted with its text is skipped. Only
 	     ever set in the story drawer (`followsNote`), where "+ Add blocker" is in the "blocked by" group above. -->
 	<p class="informational" class:idle={!note} role="status">
-		<!-- Only for this story's own `follows`: "+ Add blocker" above blocks this story, not the other one. -->
-		{#if note}Informational: this does not hold {note.key} back.{note.by ? ` To hold it back, add ${note.by} with "+ Add blocker" above.` : ''}{/if}
+		<!-- "+ Add blocker" above blocks this story only: for "is followed by" the story to hold back is the other one. -->
+		{#if note}Informational: this does not hold {note.key} back. {note.here
+				? `To hold it back, add ${note.by} with "+ Add blocker" above.`
+				: `To hold it back, open ${note.key} and add ${note.by} as its blocker.`}{/if}
 	</p>
 	{#if addingLink}
 		<!-- A named form is a landmark, which the linter calls non-interactive; the listener only catches Escape from the

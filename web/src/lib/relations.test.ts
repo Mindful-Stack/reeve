@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { LinkedItem } from '#lib/api/types.ts';
 import { session } from '#lib/session.svelte.ts';
 import { config, itemLink, linkNames } from '#lib/test/fixtures.ts';
-import { addition, followsNote, groupLinks, linkChoices, linkedHref, linkedLevel, linkHint, linkWording, removal, webHost } from './relations.ts';
+import { addition, followsNote, groupLinks, linkChoices, linkedHref, linkedLevel, linkHint, linkSentence, linkWording, removal, webHost } from './relations.ts';
 
 const to = (key: string, level: 'initiative' | 'epic' | 'story' = 'story') => ({ key, level, kind: level === 'story' ? ('story' as const) : null, title: `title of ${key}` });
 
@@ -40,6 +40,20 @@ describe('linkWording', () => {
 		expect(linkWording('follows', linkNames())).toBe('follows');
 		expect(linkWording('blocks', linkNames())).toBeNull();
 		expect(linkWording('follows', [])).toBeNull();
+	});
+});
+
+describe('linkSentence', () => {
+	it("says what an item link states in the table's forward wordings, in the words of the item's level", () => {
+		expect(linkSentence('epic', linkNames())).toBe('An item link says that this epic follows, duplicates or relates to another item.');
+		const table = [
+			{ type: 'follows' as const, out: 'comes after', in: 'comes before', directed: true },
+			{ type: 'relates_to' as const, out: 'touches', in: 'touches', directed: false }
+		];
+		expect(linkSentence('story', table)).toBe('An item link says that this story comes after or touches another item.');
+	});
+	it('says nothing before the table is loaded', () => {
+		expect(linkSentence('story', [])).toBe('');
 	});
 });
 
@@ -135,11 +149,11 @@ describe('webHost', () => {
 });
 
 describe('followsNote', () => {
-	it('names both stories for a follows between two stories', () => {
-		expect(followsNote('follows', 'out', 'ABC-10', 'story', { key: 'ABC-11', item: 'story' })).toEqual({ key: 'ABC-10', by: 'ABC-11' });
+	it('names both stories for a follows between two stories, and the blocker control above holds this one', () => {
+		expect(followsNote('follows', 'out', 'ABC-10', 'story', { key: 'ABC-11', item: 'story' })).toEqual({ key: 'ABC-10', by: 'ABC-11', here: true });
 	});
-	it('names the other story, and no blocker to add here, for "is followed by": the story that follows is the other one', () => {
-		expect(followsNote('follows', 'in', 'ABC-10', 'story', { key: 'ABC-11', item: 'story' })).toEqual({ key: 'ABC-11', by: null });
+	it('names the other story for "is followed by": it is the one that follows, and is held back on its own page', () => {
+		expect(followsNote('follows', 'in', 'ABC-10', 'story', { key: 'ABC-11', item: 'story' })).toEqual({ key: 'ABC-11', by: 'ABC-10', here: false });
 	});
 	it('is null for any other name and for any end that is not a story', () => {
 		expect(followsNote('duplicates', 'out', 'ABC-10', 'story', { key: 'ABC-11', item: 'story' })).toBeNull();
