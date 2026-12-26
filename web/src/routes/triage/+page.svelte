@@ -274,16 +274,22 @@
 	}
 
 	/** Posts the duplicate comment and checks the thread then holds it, live and as written. Its key makes a retry
-	 *  safe, but it also replays a comment its author has since edited or removed (GRA-1054); then one more is posted
-	 *  under a key of its own, so the drop never goes ahead without the comment that says why. */
+	 *  safe, but it also replays a comment its author has since edited or removed (GRA-1054); then the next replacement
+	 *  key is tried, `…:again:1`, `…:again:2`, so two tabs retrying the same drop send the same keys and leave one
+	 *  comment. The drop never goes ahead without the comment that says why. */
+	/** How many replacements of a removed or edited duplicate comment a drop posts before it gives up. */
+	const DUPLICATE_REPLACEMENTS = 10;
+
 	async function commentDuplicate(key: string, dup: string): Promise<boolean> {
 		const text = duplicateText(dup);
 		const send = (idempotency_key: string) =>
 			unwrap(api.POST('/api/v1/stories/{key}/comments', { params: { path: { key } }, body: { body: text, idempotency_key } }));
 		const holds = (thread: Comment[]) => thread.some((c) => !c.removed_at && c.body === text);
 		try {
-			if (holds(await send(duplicateCommentKey(key, dup)))) return true;
-			if (holds(await send(`${duplicateCommentKey(key, dup)}:again:${crypto.randomUUID()}`))) return true;
+			for (let n = 0; n <= DUPLICATE_REPLACEMENTS; n++) {
+				const base = duplicateCommentKey(key, dup);
+				if (holds(await send(n === 0 ? base : `${base}:again:${n}`))) return true;
+			}
 			notice = { text: `${key} was not dropped: the duplicate comment is not in its thread.` };
 			return false;
 		} catch (e) {

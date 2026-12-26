@@ -45,6 +45,8 @@
 	let editing = $state<{ id: number; revision?: number } | null>(null);
 	let editBody = $state('');
 	let editError = $state<string | null>(null);
+	/** After a conflict: the comment's current text, shown beside the draft. */
+	let current = $state<string | null>(null);
 	let changing = $state(false);
 
 	// A live reload can remove the comment, make it no longer editable or take it away: the editor closes, so neither its
@@ -58,6 +60,7 @@
 		editing = { id: c.id, revision: c.revision };
 		editBody = c.body;
 		editError = null;
+		current = null;
 		error = null;
 	}
 
@@ -73,14 +76,32 @@
 				editing = null;
 				onposted(thread);
 			})
-			.catch((err: unknown) => {
-				if (err instanceof Conflict) {
-					// The draft stays; saving again overwrites the newer text on purpose.
-					editing = { id: at.id, revision: err.current };
-					editError = 'This comment changed since you opened it. Your text is kept: save again to replace the newer one.';
-				} else editError = err instanceof ApiError ? err.message : errorMessage(err);
+			.catch(async (err: unknown) => {
+				if (err instanceof Conflict) await reloadAfterConflict(at.id);
+				else editError = err instanceof ApiError ? err.message : errorMessage(err);
 			})
 			.finally(() => (changing = false));
+	}
+
+	/** A stale edit (409): the thread is reloaded and handed to the drawer, the draft stays, and the editor shows the
+	 *  wording it would replace; saving again replaces that revision on purpose (lore/knowledge/general/architecture.md:
+	 *  a 409 reloads, says so and keeps the user's text). A comment removed meanwhile closes the editor. */
+	async function reloadAfterConflict(id: number) {
+		try {
+			const thread = await unwrap(api.GET('/api/v1/items/{key}/comments', { params: { path: { key: itemKey } } }));
+			onposted(thread);
+			const now = thread.find((c) => c.id === id);
+			if (!now || now.removed_at) {
+				editing = null;
+				error = 'The comment was removed while you edited it; your text was not saved.';
+				return;
+			}
+			editing = { id, revision: now.revision };
+			current = now.body;
+			editError = 'This comment changed since you opened it. Your text is kept; it now reads as shown. Save again to replace it.';
+		} catch (e) {
+			editError = `This comment changed since you opened it, and reloading it failed: ${errorMessage(e)}`;
+		}
 	}
 
 	function remove(c: Comment) {
@@ -141,6 +162,9 @@
 				<form class="edit" onsubmit={saveEdit}>
 					<textarea rows="3" bind:value={editBody} disabled={changing} aria-label="edit comment {c.id}"></textarea>
 					<p class="muted note">The earlier text stays in the activity history.</p>
+					{#if current !== null}
+						<div class="current"><span class="muted">It now reads:</span><CommentBody markdown={current} /></div>
+					{/if}
 					{#if editError}<p class="error" role="alert">{editError}</p>{/if}
 					<div class="actions">
 						<button type="button" disabled={changing} onclick={() => (editing = null)}>Cancel</button>
@@ -206,6 +230,10 @@
 		display: flex;
 		gap: 0.5rem;
 		justify-content: flex-end;
+	}
+	.current {
+		border-left: 2px solid var(--muted);
+		padding-left: 0.5rem;
 	}
 	.note {
 		margin: 0;

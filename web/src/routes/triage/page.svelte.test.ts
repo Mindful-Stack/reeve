@@ -1034,9 +1034,26 @@ describe('similar and duplicates', () => {
 		press(t.list(), 'd');
 		await vi.waitFor(() => expect(t.current()).toBe('GRA-12'));
 		const posts = net.s.writes.filter((w) => w.path.endsWith('/comments'));
-		expect(posts.map((w) => w.body.idempotency_key)).toEqual(['triage-dup:GRA-9:GRA-3', expect.stringMatching(/^triage-dup:GRA-9:GRA-3:again:/)]);
+		expect(posts.map((w) => w.body.idempotency_key)).toEqual(['triage-dup:GRA-9:GRA-3', 'triage-dup:GRA-9:GRA-3:again:1']);
 		expect(net.s.comments['GRA-9'].filter((c) => !c.removed)).toEqual([{ body: 'Duplicate of GRA-3.', key: posts[1].body.idempotency_key }]);
 		expect(net.s.writes.at(-1)!.path).toBe('/api/v1/stories/GRA-9/move');
+	});
+	it('replacement keys are deterministic: a removed replacement is followed by the next one, never a random key', async () => {
+		// r124 round 2: two tabs retrying the same drop compute the same keys, so the server's idempotency column leaves one
+		// replacement (lore/knowledge/general/architecture.md, the deterministic duplicate key).
+		net.s.comments['GRA-9'] = [
+			{ body: 'Duplicate of GRA-3.', key: 'triage-dup:GRA-9:GRA-3', removed: true },
+			{ body: 'Duplicate of GRA-3.', key: 'triage-dup:GRA-9:GRA-3:again:1', removed: true }
+		];
+		const t = await open();
+		await vi.waitFor(() => expect(hits()).toHaveLength(2));
+		press(t.list(), '1');
+		press(t.list(), 'd');
+		press(t.list(), 'd');
+		await vi.waitFor(() => expect(t.current()).toBe('GRA-12'));
+		const keys = net.s.writes.filter((w) => w.path.endsWith('/comments')).map((w) => w.body.idempotency_key);
+		expect(keys).toEqual(['triage-dup:GRA-9:GRA-3', 'triage-dup:GRA-9:GRA-3:again:1', 'triage-dup:GRA-9:GRA-3:again:2']);
+		expect(net.s.comments['GRA-9'].filter((c) => !c.removed)).toHaveLength(1);
 	});
 	it('Inspect links the hit into the drawer over this page; with the drawer open the item and its draft stay', async () => {
 		const t = await open();

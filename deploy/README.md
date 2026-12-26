@@ -326,8 +326,10 @@ its date changes with it (kb/ADR-0019 R1).
   removed it, and when; the removal's own activity entry holds no text. The text the comment had before its last edit,
   and every earlier one, stays in the activity log as described above. So it stays in every JSON export an admin
   takes (`reeve export`, and the one `scripts/backup.sh` publishes beside each dump) and in every database dump,
-  including those taken after the removal, because both hold the whole activity log. The comment's last text before
-  the removal is in no activity entry, but every dump and export taken before the removal holds it.
+  including those taken after the removal, because both hold the whole activity log. A removal makes no further copy
+  of the text, but any wording the comment ever had may already be in one of those entries (an edit back to an earlier
+  wording leaves that wording in the entry of the edit away from it), and every dump and export keeps the versions it
+  captured when it was taken.
 - Erasing a comment's text is therefore done by hand, as the rest of an erasure is: empty the comment's row as a
   removal does, and replace `previous_body` in each of its `comment_edited` activity entries (their `payload` names the
   comment by `comment_id`). It is complete only once every dump and export taken before that erasure has been rotated
