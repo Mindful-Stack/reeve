@@ -1,4 +1,16 @@
 use super::*;
+use crate::domain::promise::Promise;
+
+/// What a move left on the story's row beside the aggregate, under the row lock it holds: the `done_at` it stamped,
+/// the story's own urgent mark and its own promise, from the update itself (`RETURNING`), or from the row it locked
+/// when the move changes nothing (`delivery_row_in`). A move reads them for its answer only, after it was decided:
+/// delivery validation never depends on urgency or promises (kb/ADR-0024 R7, kb/ADR-0025 R7).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DeliveryWritten {
+    pub done_at: Option<DateTime<Utc>>,
+    pub mark: Option<UrgentMark>,
+    pub promise: Option<Promise>,
+}
 
 /// The story rows, their ranks and their blocking edges. Mutations take the caller's transaction.
 #[async_trait]
@@ -16,6 +28,13 @@ pub trait StoryRepo: Send + Sync {
         tx: &mut Transaction<'_, Postgres>,
         key: &Key,
     ) -> Result<Story, RepoError>;
+    /// The `done_at`, own urgent mark and own promise on a story's row, read on the caller's transaction: for the
+    /// answer of a move that changes nothing, which holds the row from `get_story_for_update`. Never for a rule.
+    async fn delivery_row_in(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        key: &Key,
+    ) -> Result<DeliveryWritten, RepoError>;
     /// The stories matching `f` (every field but `goal` and `urgent`), on the caller's transaction: by delivery
     /// column, then rank, then key number; under `StorySort::Relevance` first by tier (the key `f.text` names, an
     /// external reference equal to the text in any case, a title match, the rest). `done` keeps every done story, those
@@ -57,13 +76,14 @@ pub trait StoryRepo: Send + Sync {
     /// this method. The version is a
     /// separate argument, not `story.version()`: it is the version the caller observed and checked, and the UPDATE
     /// matches the row only at that version, so a write that raced the caller is a conflict rather than overwritten.
+    /// Answers what the update left on the row beside the story (`RETURNING`, `DeliveryWritten`).
     async fn set_delivery(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         story: &Story,
         expected_version: i64,
         now: DateTime<Utc>,
-    ) -> Result<(), RepoError>;
+    ) -> Result<DeliveryWritten, RepoError>;
     /// The todo column in rank order (rank, then shorter key, then key), every row locked FOR UPDATE in byte key order so
     /// two concurrent re-ranks queue instead of deadlocking.
     async fn todo_column_for_update(

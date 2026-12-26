@@ -8233,7 +8233,7 @@ fn promise_body(
     }
 }
 
-fn validation_text(r: Result<(), HandlerError>) -> String {
+fn validation_text<T: std::fmt::Debug>(r: Result<T, HandlerError>) -> String {
     match r {
         Err(HandlerError::Validation(m)) => m,
         other => panic!("expected a validation error, got {other:?}"),
@@ -8291,7 +8291,7 @@ async fn promises_are_set_changed_and_cleared_by_people_only() {
             ),
             format!("{k} is done: a done story cannot be promised")
         );
-        assert!(!h.clear_promise(&c, ItemType::Story, k).await.unwrap());
+        assert!(!h.clear_promise(&c, ItemType::Story, k).await.unwrap().0);
         assert_eq!(stored(&pool, ItemType::Story, k).await, None);
         assert!(promise_entries(&pool, k).await.is_empty());
     }
@@ -8304,7 +8304,7 @@ async fn promises_are_set_changed_and_cleared_by_people_only() {
         &Promise::from_persisted(nov(20), "pm@x".into(), c.now, None),
     )
     .await;
-    assert!(h.clear_promise(&c, ItemType::Story, &done).await.unwrap());
+    assert!(h.clear_promise(&c, ItemType::Story, &done).await.unwrap().0);
     assert_eq!(stored(&pool, ItemType::Story, &done).await, None);
     assert_eq!(
         promise_entries(&pool, &done).await,
@@ -8552,12 +8552,12 @@ async fn promises_are_set_changed_and_cleared_by_people_only() {
         ));
         assert!(stored(&pool, item, &k).await.is_some(), "{name}");
         assert!(
-            h.clear_promise(&c, item, &k).await.unwrap(),
+            h.clear_promise(&c, item, &k).await.unwrap().0,
             "{name}: cleared"
         );
         assert_eq!(stored(&pool, item, &k).await, None);
         assert!(
-            !h.clear_promise(&c, item, &k).await.unwrap(),
+            !h.clear_promise(&c, item, &k).await.unwrap().0,
             "{name}: nothing left to clear"
         );
 
@@ -9262,6 +9262,7 @@ async fn a_set_waits_for_a_concurrent_writer_and_logs_its_promise_as_previous() 
             if set {
                 hh.set_promise(&cc, item, &kk, promise_body(Some(nov(27)), None, None))
                     .await
+                    .map(|_| ())
             } else {
                 hh.clear_promise(&cc, item, &kk).await.map(|_| ())
             }
@@ -9878,6 +9879,210 @@ async fn mk_gated(pool: sqlx::PgPool) -> (Handlers, Arc<GateSink>) {
     (h, gate)
 }
 
+/// The real urgency port, except that once armed, the next `clear_urgent_mark` pauses after it returns (inside the
+/// clear's transaction, before the clear reads the item for its answer) until the test releases it.
+struct GateUrgency {
+    inner: Arc<dyn UrgencyRepo>,
+    gate: GateSink,
+}
+#[async_trait]
+impl UrgencyRepo for GateUrgency {
+    async fn urgent_marks_in(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ) -> Result<Vec<MarkFact>, RepoError> {
+        self.inner.urgent_marks_in(tx).await
+    }
+    async fn urgent_mark_of_in(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        item: ItemType,
+        key: &Key,
+    ) -> Result<Option<UrgentMark>, RepoError> {
+        self.inner.urgent_mark_of_in(tx, item, key).await
+    }
+    async fn set_urgent_mark(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        item: ItemType,
+        key: &Key,
+        mark: &UrgentMark,
+    ) -> Result<bool, RepoError> {
+        self.inner.set_urgent_mark(tx, item, key, mark).await
+    }
+    async fn renew_urgent_mark(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        item: ItemType,
+        key: &Key,
+        at: chrono::DateTime<Utc>,
+        by: &str,
+    ) -> Result<Option<Option<String>>, RepoError> {
+        self.inner.renew_urgent_mark(tx, item, key, at, by).await
+    }
+    async fn clear_urgent_mark(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        item: ItemType,
+        key: &Key,
+    ) -> Result<bool, RepoError> {
+        let cleared = self.inner.clear_urgent_mark(tx, item, key).await?;
+        if self
+            .gate
+            .armed
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            self.gate.entered.notify_one();
+            self.gate.release.notified().await;
+        }
+        Ok(cleared)
+    }
+}
+
+/// GRA-969: clearing an item that carries no mark answers the item as the clear left it, even when another caller
+/// marks it meanwhile. The clear pauses after its update, inside its transaction; a mark is started then. The clear
+/// must hold the row by then, so the mark waits for it; a clear that took no lock lets the mark commit first and
+/// answers that caller's mark as its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_clear_of_an_unmarked_item_answers_no_mark_whatever_a_concurrent_mark_does() {
+    let (_c, pool) = common::pg().await;
+    let base = mk_db(pool.clone()).await;
+    let gate = Arc::new(GateUrgency {
+        inner: base.ports.urgency.clone(),
+        gate: GateSink::default(),
+    });
+    let h = Handlers {
+        ports: PlanningPorts {
+            urgency: gate.clone(),
+            ..base.ports.clone()
+        },
+        ..base
+    };
+    let c = promise_ctx();
+    let s = plain_story(&h, &c, "s", "S", None).await;
+    gate.gate.arm();
+    let (hh, cc, kk) = (h.clone(), c.clone(), s.clone());
+    let clear = tokio::spawn(async move { hh.clear_urgent(&cc, ItemType::Story, &kk).await });
+    gate.gate.paused().await;
+    let (hh, cc, kk) = (h.clone(), c.clone(), s.clone());
+    let mark = tokio::spawn(async move {
+        hh.mark_urgent(&cc, ItemType::Story, &kk, Some("theirs".into()))
+            .await
+    });
+    // The mark either waits on the clear's row or, when the clear holds none, commits.
+    tokio::time::timeout(PAUSE, async {
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if waiting == 1 || mark.is_finished() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the mark neither waited nor finished");
+    gate.gate.open();
+    let cleared = tokio::time::timeout(PAUSE, clear)
+        .await
+        .expect("the clear never finished")
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(PAUSE, mark)
+        .await
+        .expect("the mark never finished")
+        .unwrap()
+        .unwrap();
+    let dto = h
+        .story_dto_written(&cleared.story().unwrap(), c.now)
+        .await
+        .unwrap();
+    assert_eq!(
+        dto.urgent_mark, None,
+        "the clear answers no mark, not the one another caller set: {dto:?}"
+    );
+    assert!(dto.urgent_sources.is_empty(), "{dto:?}");
+    // The mark came after the clear, so it is what the row now holds.
+    assert_eq!(
+        h.story_dto(&s, c.now)
+            .await
+            .unwrap()
+            .urgent_mark
+            .map(|m| m.reason),
+        Some(Some("theirs".into()))
+    );
+}
+
+/// GRA-969: a move that changes nothing (done to done) answers the story's own mark and promise as the locked row
+/// held them, and its urgency from the delivery it read. Another caller then reopens the story, replaces its mark and
+/// clears its promise before the answer is built. Catches an unchanged move whose answer reads them after the commit:
+/// it would say `delivery: done` beside `urgent_mark.done: false`, list the story as its own urgent source, and carry
+/// the other caller's mark and no promise.
+#[tokio::test]
+async fn an_unchanged_move_answers_the_mark_and_promise_its_row_held() {
+    let (_c, pool) = common::pg().await;
+    let h = mk_db(pool.clone()).await;
+    let c = promise_ctx();
+    let s = plain_story(&h, &c, "s", "S", None).await;
+    set_promise(
+        &h,
+        ItemType::Story,
+        &s,
+        &Promise::from_persisted(nov(20), "pm@x".into(), c.now, None),
+    )
+    .await;
+    h.mark_urgent(&c, ItemType::Story, &s, Some("mine".into()))
+        .await
+        .unwrap();
+    let done = h
+        .move_story(
+            &c,
+            &s,
+            1,
+            DeliveryState::Done,
+            Some(Resolution::Dropped),
+            Some("not needed".into()),
+        )
+        .await
+        .unwrap();
+    let unchanged = h
+        .move_story_reporting(&c, &s, done.version(), DeliveryState::Done, None, None)
+        .await
+        .unwrap();
+    assert_eq!(unchanged.item.version(), done.version(), "nothing changed");
+    sqlx::query(
+        "UPDATE stories SET delivery = 'in_progress', resolution = NULL, done_at = NULL, version = version + 1, \
+         urgent_at = now(), urgent_by = 'them@example.com', urgent_reason = 'theirs', \
+         promised_on = NULL, promised_by = NULL, promised_at = NULL, promised_to = NULL WHERE key = $1",
+    )
+    .bind(s.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let dto = h.story_dto_written(&unchanged, c.now).await.unwrap();
+    assert_eq!(dto.delivery, DeliveryState::Done, "{dto:?}");
+    assert_eq!(
+        dto.urgent_mark
+            .as_ref()
+            .map(|m| (m.reason.as_deref(), m.done)),
+        Some((Some("mine"), true)),
+        "the mark as the row held it, on a done story: {dto:?}"
+    );
+    assert!(
+        dto.urgent_sources.is_empty(),
+        "a mark on a done story makes nothing urgent: {dto:?}"
+    );
+    assert_eq!(
+        dto.promise.as_ref().map(|p| p.on),
+        Some(nov(20)),
+        "the promise as the row held it: {dto:?}"
+    );
+}
+
 /// Two real promise writes on one row (a set then a set, a set then a clear, on a story and an epic): the first pauses
 /// in its entry while it holds the row, the second is started and seen blocked on that row, then the first is released.
 /// Both commit, each logs the promise the other left as its `previous`, and the stored promise is what the last entry
@@ -9928,6 +10133,7 @@ async fn queued_promise_writes_chain_their_entries() {
                 promise_body(Some(nov(27)), None, Some("Bolt")),
             )
             .await
+            .map(|_| ())
         });
         gate.paused().await;
         let (hh, cc, kk) = (h.clone(), c.clone(), k.clone());
@@ -9935,6 +10141,7 @@ async fn queued_promise_writes_chain_their_entries() {
             if second_sets {
                 hh.set_promise(&cc, item, &kk, promise_body(Some(nov(30)), None, None))
                     .await
+                    .map(|_| ())
             } else {
                 hh.clear_promise(&cc, item, &kk).await.map(|_| ())
             }

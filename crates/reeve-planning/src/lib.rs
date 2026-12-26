@@ -41,8 +41,8 @@ pub use domain::{
 pub use handler::*;
 pub use ports::{
     ActivityRecord, ActivitySink, AttachmentRepo, BriefTemplateRepo, ClaimOutcome, CommentRepo,
-    DecisionRepo, DoneWindow, EpicRepo, GoalFilter, InitiativeRepo, ItemHead, ItemLinkRepo,
-    KeyRepo, PlanningPorts, PlanningReads, PromiseFacts, PromiseRepo, PromiseTarget,
+    DecisionRepo, DeliveryWritten, DoneWindow, EpicRepo, GoalFilter, InitiativeRepo, ItemHead,
+    ItemLinkRepo, KeyRepo, PlanningPorts, PlanningReads, PromiseFacts, PromiseRepo, PromiseTarget,
     PromisedStoryRow, PullRequestRepo, RepoError, SearchRow, SprintRepo, StoredBriefTemplate,
     StoredWebLink, StoryCounts, StoryFilter, StoryPromiseRow, StoryRepo, StoryText, UrgencyRepo,
     WebLinkRepo,

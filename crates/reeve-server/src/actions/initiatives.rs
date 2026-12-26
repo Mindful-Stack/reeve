@@ -42,7 +42,7 @@ pub(crate) async fn create_initiative(
     // The brief the caller sent, or the template it asked for (`template`, `default_template`). A caller that asks
     // for neither, an MCP tool among them, gets exactly what it sent. A retry whose named template is gone since
     // is answered the item its key made (`Start::Made`), as the handler answers every other retry.
-    let (key, created) = match starting_brief(
+    let (made, created) = match starting_brief(
         state,
         BriefTemplateLevel::Initiative,
         &idem,
@@ -53,7 +53,7 @@ pub(crate) async fn create_initiative(
     )
     .await?
     {
-        Start::Made(key) => (key, false),
+        Start::Made(key) => (Err(key), false),
         Start::Brief(brief) => {
             let (initiative, created) = state
                 .handlers
@@ -69,13 +69,21 @@ pub(crate) async fn create_initiative(
                     &b.attachments,
                 )
                 .await?;
-            (initiative.key().clone(), created)
+            (Ok(initiative), created)
         }
     };
-    Ok((
-        state.handlers.initiative_dto(&key, who.ctx.now).await?,
-        created,
-    ))
+    // As `create_epic` answers: the initiative the handler answered, or on a replay answered before the handler, a
+    // read of the one its key made.
+    let dto = match made {
+        Ok(i) => {
+            state
+                .handlers
+                .initiative_dto_as_written(&i, who.ctx.now)
+                .await?
+        }
+        Err(key) => state.handlers.initiative_dto(&key, who.ctx.now).await?,
+    };
+    Ok((dto, created))
 }
 
 /// `reeve initiative edit <KEY>`. Shared by `PATCH /api/v1/initiatives/{key}` and the MCP tool

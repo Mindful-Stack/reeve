@@ -191,8 +191,12 @@ pub(crate) async fn create_story(
             &b.attachments,
         )
         .await?;
+    // A fresh create answers the story its insert wrote; a replay answers the story its key made, as read then.
     Ok((
-        state.handlers.story_dto(story.key(), who.ctx.now).await?,
+        state
+            .handlers
+            .story_dto_as_written(&story, who.ctx.now)
+            .await?,
         created,
     ))
 }
@@ -273,7 +277,7 @@ pub(crate) async fn move_story(
     let key = state.handlers.resolve_ref(key, ItemType::Story).await?;
     let story = state
         .handlers
-        .move_story(
+        .move_story_reporting(
             &who.ctx,
             &key,
             b.version,
@@ -282,7 +286,12 @@ pub(crate) async fn move_story(
             b.override_reason,
         )
         .await?;
-    Ok(state.handlers.story_dto(story.key(), who.ctx.now).await?)
+    // What the story carries, and the `done_at` its move stamped, are as this move left it (the handler's answer);
+    // the rest is read after the commit.
+    Ok(state
+        .handlers
+        .story_dto_written(&story, who.ctx.now)
+        .await?)
 }
 
 #[cfg(test)]

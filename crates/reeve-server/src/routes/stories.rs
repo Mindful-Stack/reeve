@@ -80,7 +80,11 @@ async fn rank(
                 .as_ref(),
         )
         .await?;
-    Ok(ok(s.handlers.story_dto(st.key(), c.ctx().now).await?))
+    // What the story carries is as this rerank left it; the rest is read after the commit.
+    Ok(ok(s
+        .handlers
+        .story_dto_as_written(&st, c.ctx().now)
+        .await?))
 }
 #[utoipa::path(get, path = "/stories/{key}/ready", params(("key" = String, Path)), responses((status = 200, body = Response<Readiness>)))]
 async fn ready(
@@ -142,13 +146,15 @@ async fn set_promise(
 ) -> Result<Json<Response<StoryDto>>, AppError> {
     let key = s.handlers.resolve_ref(&key, ItemType::Story).await?;
     let ctx = c.ctx();
-    s.handlers
+    let written = s
+        .handlers
         .set_promise(&ctx, ItemType::Story, &key, b)
-        .await?;
-    Ok(ok(s.handlers.story_dto(&key, ctx.now).await?))
+        .await?
+        .story()?;
+    Ok(ok(s.handlers.story_dto_written(&written, ctx.now).await?))
 }
 /// Clears the promise (R2); clearing none changes nothing. Interactive only. `cleared` says whether this request
-/// cleared the story's own promise; the story is read after the write.
+/// cleared the story's own promise; the story is as the clear left it.
 #[utoipa::path(delete, path = "/stories/{key}/promise", params(("key" = String, Path)), responses((status = 200, body = Response<StoryPromiseCleared>)))]
 async fn clear_promise(
     State(s): State<AppState>,
@@ -157,13 +163,16 @@ async fn clear_promise(
 ) -> Result<Json<Response<StoryPromiseCleared>>, AppError> {
     let key = s.handlers.resolve_ref(&key, ItemType::Story).await?;
     let ctx = c.ctx();
-    let cleared = s
+    let (cleared, written) = s
         .handlers
         .clear_promise(&ctx, ItemType::Story, &key)
         .await?;
     Ok(ok(StoryPromiseCleared {
         cleared,
-        story: s.handlers.story_dto(&key, ctx.now).await?,
+        story: s
+            .handlers
+            .story_dto_written(&written.story()?, ctx.now)
+            .await?,
     }))
 }
 #[utoipa::path(post, path = "/stories/{key}/urgent", params(("key" = String, Path)), request_body = MarkUrgent, responses((status = 200, body = Response<StoryDto>)))]
@@ -175,10 +184,12 @@ async fn mark_urgent(
 ) -> Result<Json<Response<StoryDto>>, AppError> {
     let key = s.handlers.resolve_ref(&key, ItemType::Story).await?;
     let ctx = c.ctx();
-    s.handlers
+    let written = s
+        .handlers
         .mark_urgent(&ctx, ItemType::Story, &key, b.reason)
-        .await?;
-    Ok(ok(s.handlers.story_dto(&key, ctx.now).await?))
+        .await?
+        .story()?;
+    Ok(ok(s.handlers.story_dto_written(&written, ctx.now).await?))
 }
 #[utoipa::path(delete, path = "/stories/{key}/urgent", params(("key" = String, Path)), responses((status = 200, body = Response<StoryDto>)))]
 async fn clear_urgent(
@@ -188,8 +199,12 @@ async fn clear_urgent(
 ) -> Result<Json<Response<StoryDto>>, AppError> {
     let key = s.handlers.resolve_ref(&key, ItemType::Story).await?;
     let ctx = c.ctx();
-    s.handlers.clear_urgent(&ctx, ItemType::Story, &key).await?;
-    Ok(ok(s.handlers.story_dto(&key, ctx.now).await?))
+    let written = s
+        .handlers
+        .clear_urgent(&ctx, ItemType::Story, &key)
+        .await?
+        .story()?;
+    Ok(ok(s.handlers.story_dto_written(&written, ctx.now).await?))
 }
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]

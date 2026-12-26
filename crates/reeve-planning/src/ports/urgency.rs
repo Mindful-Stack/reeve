@@ -9,6 +9,14 @@ pub trait UrgencyRepo: Send + Sync {
         &self,
         tx: &mut Transaction<'_, Postgres>,
     ) -> Result<Vec<MarkFact>, RepoError>;
+    /// One item's own mark, on the caller's transaction (None: no mark, or no item of that type has the key). One
+    /// statement, by key.
+    async fn urgent_mark_of_in(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        item: ItemType,
+        key: &Key,
+    ) -> Result<Option<UrgentMark>, RepoError>;
     /// Writes the mark on one item, replacing any; touches no other column (not `version`, not `updated_at`).
     /// Ok(false) when no item of that type has the key.
     async fn set_urgent_mark(
@@ -29,7 +37,9 @@ pub trait UrgencyRepo: Send + Sync {
         at: DateTime<Utc>,
         by: &str,
     ) -> Result<Option<Option<String>>, RepoError>;
-    /// Clears the mark; Ok(false) when the item carried none (or does not exist). Touches no other column.
+    /// Clears the mark; Ok(false) when the item carried none (or does not exist). Touches no other column. Locks the
+    /// row first whether or not it carries a mark, so the caller's later reads of it on `tx` see no other writer's
+    /// change until it commits.
     async fn clear_urgent_mark(
         &self,
         tx: &mut Transaction<'_, Postgres>,

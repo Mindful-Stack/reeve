@@ -34,19 +34,20 @@ impl Handlers {
 
     /// Sets, changes or replaces the promise on a story or an epic (kb/ADR-0025 R2). Interactive only; takes and
     /// changes no version; logged as `promised` with the promise it replaced. An unchanged date and recipient writes and
-    /// logs nothing (`change` returns None).
+    /// logs nothing (`change` returns None). Answers the item as it was when the promise was written, read on the
+    /// write's transaction under its row lock (`WrittenItem`).
     pub async fn set_promise(
         &self,
         c: &Ctx,
         item: ItemType,
         key: &Key,
         body: SetPromise,
-    ) -> Result<(), HandlerError> {
+    ) -> Result<WrittenItem, HandlerError> {
         interactive(c)?;
         let mut tx = self.pool.begin().await?;
-        self.set_promise_in(&mut tx, c, item, key, body).await?;
+        let written = self.set_promise_in(&mut tx, c, item, key, body).await?;
         tx.commit().await?;
-        Ok(())
+        Ok(written)
     }
 
     /// Turns the urgent mark on a story or an epic into a promise (kb/ADR-0024 R4) in one transaction: the promise is
@@ -117,8 +118,9 @@ impl Handlers {
         Ok(())
     }
 
-    /// Inside the caller's transaction: lock the row, apply the rules, write, and record the entry last. `previous` is
-    /// the promise read under the row lock. An unchanged date and recipient writes and logs nothing.
+    /// Inside the caller's transaction: lock the row, apply the rules, write, read the item as written, and record the
+    /// entry last. `previous` is the promise read under the row lock. An unchanged date and recipient writes and logs
+    /// nothing.
     pub(super) async fn set_promise_in(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -126,15 +128,16 @@ impl Handlers {
         item: ItemType,
         key: &Key,
         body: SetPromise,
-    ) -> Result<(), HandlerError> {
+    ) -> Result<WrittenItem, HandlerError> {
         let (target, which) = self.lock_promise_target(tx, item, key).await?;
-        if let Some(rec) = self
+        let rec = self
             .write_promise_locked(tx, c, item, key.clone(), which, target, body, None)
-            .await?
-        {
+            .await?;
+        let written = self.written_in(tx, item, key).await?;
+        if let Some(rec) = rec {
             self.activity.record(tx, rec).await?;
         }
-        Ok(())
+        Ok(written)
     }
 
     /// Locks the item's row and reads what a promise write needs (kb/ADR-0025 R1: never an initiative). Interactive
@@ -212,12 +215,14 @@ impl Handlers {
     /// Clears the promise on a story or an epic (R2), logged as `promise_cleared`. Interactive only; allowed on a done
     /// story (R2 refuses only setting). Answers whether it cleared one: false, with no entry, when the item had no
     /// promise of its own (a story may still inherit its epic's); NotFound when no item of that type has the key.
+    /// Beside it, the item as it was when the promise was cleared, read on the write's transaction under its row
+    /// lock (`WrittenItem`).
     pub async fn clear_promise(
         &self,
         c: &Ctx,
         item: ItemType,
         key: &Key,
-    ) -> Result<bool, HandlerError> {
+    ) -> Result<(bool, WrittenItem), HandlerError> {
         interactive(c)?;
         let mut tx = self.pool.begin().await?;
         let cleared = self.clear_promise_in(&mut tx, c, item, key).await?;
@@ -225,16 +230,16 @@ impl Handlers {
         Ok(cleared)
     }
 
-    /// Inside the caller's transaction: lock the row, clear, and record the entry last, with the promise read under the
-    /// lock as `previous`. Whether it cleared is decided under the row lock. GRA-632 composes it with an urgent mark's
-    /// actions.
+    /// Inside the caller's transaction: lock the row, clear, read the item as written, and record the entry last, with
+    /// the promise read under the lock as `previous`. Whether it cleared is decided under the row lock. GRA-632
+    /// composes it with an urgent mark's actions.
     pub(super) async fn clear_promise_in(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         c: &Ctx,
         item: ItemType,
         key: &Key,
-    ) -> Result<bool, HandlerError> {
+    ) -> Result<(bool, WrittenItem), HandlerError> {
         interactive(c)?;
         let which = promisable(item)?;
         let target = self
@@ -244,9 +249,10 @@ impl Handlers {
             .await?
             .ok_or(HandlerError::NotFound)?;
         let Some(prev) = target.promise else {
-            return Ok(false);
+            return Ok((false, self.written_in(tx, item, key).await?));
         };
         self.ports.promises.clear_promise(tx, which, key).await?;
+        let written = self.written_in(tx, item, key).await?;
         let name = item_name(item);
         self.activity
             .record(
@@ -260,6 +266,6 @@ impl Handlers {
                 ),
             )
             .await?;
-        Ok(true)
+        Ok((true, written))
     }
 }
