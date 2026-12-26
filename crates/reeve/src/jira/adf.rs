@@ -16,22 +16,43 @@ pub fn to_markdown(doc: &Value, issue_url: &str) -> String {
     Renderer::markdown(issue_url).blocks(children(doc), 0)
 }
 
+/// Text as the server takes a title or a criterion: one line, trimmed. A line break (a hard break, a nested list), a
+/// tab, any other control character and the line and paragraph separators become a space, and a run of spaces that
+/// holds one of them becomes a single space; ordinary runs of spaces are kept. The bidirectional controls (U+061C,
+/// U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) have no width, so they are deleted, not spaced.
+pub fn one_line(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    // A run of spaces and breaks that holds a break, not yet written: it is written as one space.
+    let (mut pending_spaces, mut broke) = (String::new(), false);
+    for c in text.chars() {
+        let direction = matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        if direction {
+            continue;
+        }
+        if c == ' ' {
+            pending_spaces.push(' ');
+        } else if reeve_protocol::is_off_the_line(c) {
+            broke = true;
+        } else {
+            if broke {
+                out.push(' ');
+            } else {
+                out.push_str(&pending_spaces);
+            }
+            pending_spaces.clear();
+            broke = false;
+            out.push(c);
+        }
+    }
+    out.trim().to_string()
+}
+
 /// Stories only: the body without the lifted items, and the criteria. Lifts every `taskItem` anywhere (checked →
 /// done) and the list items under the heading whose text equals `heading` (case-insensitive, a trailing colon
 /// ignored) up to the next heading. The heading and its lists are found inside block containers too (`panel`,
 /// `expand`, `layoutSection`/`layoutColumn`, `blockquote`, ...): a section opened inside a container ends with it,
 /// a section open around a container reaches into it, and a heading inside a container ends the section around it.
 /// A container left empty by the lifting is dropped.
-/// Text as the server takes a title or a criterion: one line. Every character the server refuses
-/// (`reeve_protocol::is_off_the_line`: a line break from a hard break or a nested list, a tab, a line separator, a
-/// bidirectional control) becomes a space, runs of spaces become one and the ends are trimmed.
-pub fn one_line(text: &str) -> String {
-    text.split(|c: char| c == ' ' || reeve_protocol::is_off_the_line(c))
-        .filter(|w| !w.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 pub fn split_criteria(doc: &Value, heading: &str, issue_url: &str) -> (String, Vec<CriterionDto>) {
     let mut split = Split {
         text: Renderer::plain(issue_url),
@@ -602,8 +623,23 @@ mod tests {
         ]});
         let (_, criteria) = split_criteria(&doc, "acceptance criteria", "https://x/browse/A-1");
         let texts: Vec<&str> = criteria.iter().map(|c| c.text.as_str()).collect();
-        assert_eq!(texts, ["First second line - nested one", "a b"]);
-        assert_eq!(one_line("a\u{2028}b\t\u{200e}c  d"), "a b c d");
+        assert_eq!(texts, ["First second line - nestedone", "a b"]);
+        // Breaks, tabs and other controls become a space; a run holding one is one space.
+        assert_eq!(one_line("a\nb"), "a b");
+        assert_eq!(one_line("a\tb"), "a b");
+        assert_eq!(one_line("a\u{1b}b"), "a b");
+        assert_eq!(one_line("a\u{2028}b"), "a b");
+        assert_eq!(one_line("a\u{2029}b"), "a b");
+        assert_eq!(one_line("a  \n  b"), "a b");
+        // Ordinary spaces are kept as they are; the ends are trimmed.
+        assert_eq!(one_line(" a  b "), "a  b");
+        // Each bidirectional control is deleted, not spaced.
+        for c in [
+            '\u{061c}', '\u{200e}', '\u{200f}', '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}',
+            '\u{202e}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+        ] {
+            assert_eq!(one_line(&format!("a{c}b")), "ab", "{c:?}");
+        }
     }
 
     #[test]
