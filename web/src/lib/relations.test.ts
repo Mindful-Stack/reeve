@@ -32,6 +32,22 @@ describe('linkChoices', () => {
 		session.config = config();
 		expect(linkChoices().map((c) => c.text)).toContain('is followed by');
 	});
+	it('falls back to the three names it was built with when the server sends no table (a server from before GRA-883)', () => {
+		const older = config();
+		delete (older as Partial<typeof older>).item_link_names;
+		session.config = older;
+		expect(linkChoices().map((c) => [c.text, c.type, c.direction])).toEqual([
+			['follows', 'follows', 'out'],
+			['is followed by', 'follows', 'in'],
+			['duplicates', 'duplicates', 'out'],
+			['is duplicated by', 'duplicates', 'in'],
+			['relates to', 'relates_to', 'out']
+		]);
+		expect(linkWording('duplicates')).toBe('duplicates');
+		// A server table, when present, is the one used.
+		session.config = config({ item_link_names: [{ type: 'follows', out: 'comes after', in: 'comes before', directed: true }] });
+		expect(linkChoices().map((c) => c.text)).toEqual(['comes after', 'comes before']);
+	});
 });
 
 describe('linkWording', () => {
@@ -81,6 +97,11 @@ describe('linkHint', () => {
 	});
 	it('has no hint for relates_to: it reads the same from both sides', () => {
 		expect(linkHint(relates, 'epic')).toBe('');
+	});
+	it('has no hint for a name a newer server added that this client has no hint for, rather than throwing', () => {
+		const [blocks, blockedBy] = linkChoices([{ type: 'blocks' as never, out: 'blocks', in: 'is blocked by', directed: true }]);
+		expect(linkHint(blocks, 'story')).toBe('');
+		expect(linkHint(blockedBy, 'story')).toBe('');
 	});
 });
 

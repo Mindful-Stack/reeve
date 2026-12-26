@@ -1,13 +1,21 @@
 // web/src/lib/relations.ts: the rules behind components/Relations.svelte (kb/ADR-0031). How a link reads is the
 // server's: `label` on a link, and the name table (`GET /config`'s `item_link_names`) for the Add form and an activity
-// entry. Everything decided here depends on `type` and `direction` only, never on that text.
+// entry, or the names this client was built with for a server that sends no table. Everything decided here depends on
+// `type` and `direction` only, never on that text.
 import type { ItemLink, ItemLinkDirection, ItemLinkName, ItemLinkType, ItemType, LinkedItem } from '#lib/api/types.ts';
 import { storyHref } from '#lib/drawer.ts';
 import { levelOfItem, levelOfKind, type Level } from '#lib/glyphs.ts';
 import { session } from '#lib/session.svelte.ts';
+import builtIn from './itemLinkNames.json';
 
-/** The server's name table, as the session holds it; none before it is loaded. */
-const table = (): readonly ItemLinkName[] => session.config?.item_link_names ?? [];
+/** The names this client was built with, generated from the protocol's table (`ItemLinkType::table`) and kept in step
+ *  by a Rust test (crates/reeve-protocol/tests/link_names_snapshot.rs). Used only for a server from before GRA-883,
+ *  whose config has no `item_link_names`. */
+const BUILT_IN = builtIn as readonly ItemLinkName[];
+
+/** The server's name table, as the session holds it; the built-in names for a server that sends none; none before the
+ *  config is loaded. */
+const table = (): readonly ItemLinkName[] => (session.config ? (session.config.item_link_names ?? BUILT_IN) : []);
 
 /** One choice of the Add form's select: a name read from one side, worded by the server. `id` is the option's value. */
 export type LinkChoice = { id: string; type: ItemLinkType; direction: ItemLinkDirection; text: string };
@@ -60,9 +68,11 @@ const HINTS = {
 	} satisfies Record<ItemLinkType, string>
 };
 
-/** What the Add form says above its controls once `choice` is chosen, in the words of the item's level; '' for none. */
+/** What the Add form says above its controls once `choice` is chosen, in the words of the item's level; '' for none,
+ *  and for a name a newer server added that this client has no hint for. */
 export function linkHint(choice: LinkChoice, level: ItemType): string {
-	return HINTS[choice.direction][choice.type].replaceAll('{level}', level);
+	const hints: Partial<Record<string, string>> = HINTS[choice.direction];
+	return (hints[choice.type] ?? '').replaceAll('{level}', level);
 }
 
 export type LinkGroup = { id: string; label: string; links: ItemLink[] };

@@ -159,11 +159,15 @@
 			return;
 		}
 		if (key !== itemKey) {
+			const beforeRead = hostLinks;
 			try {
 				answer = (await unwrap(api.GET('/api/v1/items/{key}/links', { params: { path: { key: itemKey } } }))).links;
 			} catch {
 				answer = null;
 			}
+			// A host list passed during this read was read after the add landed: it stays as it is, even without this
+			// add's row (someone may have removed the link since), and the refetch below confirms it.
+			if (hostLinks !== beforeRead) answer = null;
 		}
 		busy = false;
 		if (answer && hostLinks === under) shownLinks = answer;

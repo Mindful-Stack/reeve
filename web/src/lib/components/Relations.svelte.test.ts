@@ -372,14 +372,15 @@ describe('Relations: item links', () => {
 		select.dispatchEvent(new Event('change', { bubbles: true }));
 		flushSync();
 		await pick('ABC-11', 'ABC-11');
+		// The host passes a newer list while the POST is out; the read after it then brings this add's own row.
 		const g = gate();
-		net.answer = () => [itemLink({ type: 'duplicates', direction: 'out', label: 'duplicates', item: to('ABC-10') })];
-		net.read = async () => {
+		net.answer = async () => {
 			await g.opened;
-			return { links: [itemLink({ type: 'duplicates', direction: 'in', label: 'is duplicated by', item: to('ABC-11') })], web_links: [] };
+			return [itemLink({ type: 'duplicates', direction: 'out', label: 'duplicates', item: to('ABC-10') })];
 		};
+		net.read = () => ({ links: [itemLink({ type: 'duplicates', direction: 'in', label: 'is duplicated by', item: to('ABC-11') })], web_links: [] });
 		submit(f);
-		await vi.waitFor(() => expect(net.calls.some((c) => c.method === 'GET' && c.path === '/api/v1/items/ABC-10/links')).toBe(true));
+		await vi.waitFor(() => expect(writes()).toHaveLength(1));
 		props.links = [theirs];
 		flushSync();
 		g.release();
@@ -390,6 +391,67 @@ describe('Relations: item links', () => {
 				['is duplicated by', ['/board?story=ABC-11']]
 			]);
 		});
+	});
+
+	it('keeps a host list passed during the read after a reverse add: a link deleted meanwhile is not put back', async () => {
+		net.hits = [searchHit({ key: 'ABC-11' })];
+		const theirs = itemLink({ type: 'relates_to', direction: 'out', label: 'relates to', item: to('ABC-3', 'epic') });
+		const { props, changed } = render();
+		const f = await openForm('Relations', '+ Add item link', 'Add item link');
+		const select = f.querySelector('select')!;
+		select.value = 'duplicates-in';
+		select.dispatchEvent(new Event('change', { bubbles: true }));
+		flushSync();
+		await pick('ABC-11', 'ABC-11');
+		const g = gate();
+		net.answer = () => [itemLink({ type: 'duplicates', direction: 'out', label: 'duplicates', item: to('ABC-10') })];
+		// The read sees the new link; someone deletes it, and the host's reload, which sees the deletion, arrives
+		// before this read's answer does.
+		net.read = async () => {
+			await g.opened;
+			return { links: [itemLink({ type: 'duplicates', direction: 'in', label: 'is duplicated by', item: to('ABC-11') })], web_links: [] };
+		};
+		submit(f);
+		await vi.waitFor(() => expect(net.calls.some((c) => c.method === 'GET' && c.path === '/api/v1/items/ABC-10/links')).toBe(true));
+		props.links = [theirs];
+		flushSync();
+		g.release();
+		await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+		await settle();
+		flushSync();
+		expect(groups()).toEqual([['relates to', ['/epics/ABC-3']]]);
+	});
+
+	it('offers and adds the three names it was built with when the server sends no name table (a server from before GRA-883)', async () => {
+		const older = config();
+		delete (older as Partial<typeof older>).item_link_names;
+		session.config = older;
+		net.hits = [searchHit({ key: 'ABC-11' })];
+		render();
+		const f = await openForm('Relations', '+ Add item link', 'Add item link');
+		const select = f.querySelector('select')!;
+		expect([...select.options].map((o) => o.value)).toEqual(['follows-out', 'follows-in', 'duplicates-out', 'duplicates-in', 'relates_to-out']);
+		await pick('ABC-11', 'ABC-11');
+		net.answer = () => [itemLink({ type: 'follows', direction: 'out', label: 'follows', item: to('ABC-11') })];
+		submit(f);
+		await vi.waitFor(() => {
+			flushSync();
+			expect(groups()).toEqual([['follows', ['/board?story=ABC-11']]]);
+		});
+		expect(writes()).toEqual([{ method: 'POST', path: '/api/v1/items/ABC-10/links', body: { type: 'follows', to: 'ABC-11' } }]);
+	});
+
+	it('offers a name a newer server added and shows no hint for it once selected', async () => {
+		session.config = config({ item_link_names: [...config().item_link_names, { type: 'blocks' as never, out: 'blocks', in: 'is blocked by', directed: true }] });
+		render();
+		const f = await openForm('Relations', '+ Add item link', 'Add item link');
+		const select = f.querySelector('select')!;
+		select.value = 'blocks-in';
+		select.dispatchEvent(new Event('change', { bubbles: true }));
+		flushSync();
+		expect(select.value).toBe('blocks-in');
+		expect(f.querySelector('.hint')).toBeNull();
+		expect(select.hasAttribute('aria-describedby')).toBe(false);
 	});
 
 	it('says what an item link is in the server\'s wordings while there are none, and nothing of its own before the table loads', () => {
