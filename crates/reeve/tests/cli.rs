@@ -7153,6 +7153,49 @@ fn a_create_refuses_a_template_beside_a_brief() {
     }
 }
 
+/// `initiative edit` and `epic edit` take `--template` (GRA-917) and send it as the edit's `template`, with no brief:
+/// the server fills the brief from it only while the stored one is blank. Beside a brief flag it is a usage error,
+/// before any request, as on a create.
+#[test]
+fn an_edit_sends_the_template_it_names_and_refuses_it_beside_a_brief() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("brief.md");
+    std::fs::write(&file, "x").unwrap();
+    for base in [
+        &["initiative", "edit", "TST-1", "--version", "3"][..],
+        &["epic", "edit", "TST-2", "--version", "3"][..],
+    ] {
+        let (line, body) = capture(&[base, &["--template", "Tech debt"]].concat());
+        assert!(line.starts_with("PATCH /api/v1/"), "{line}");
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({"version": 3, "template": "Tech debt"}),
+            "{base:?}"
+        );
+        for extra in [
+            vec!["--template", "S", "--brief", "Mine"],
+            vec!["--template", "S", "--brief-file", file.to_str().unwrap()],
+        ] {
+            let cfg = tempfile::tempdir().unwrap();
+            let out = reeve_cmd()
+                .env("REEVE_URL", "http://127.0.0.1:9")
+                .env("REEVE_TOKEN", "reeve_test")
+                .env("REEVE_CONFIG_DIR", cfg.path())
+                .args([base, &extra[..]].concat())
+                .timeout(Duration::from_secs(30))
+                .output()
+                .unwrap();
+            let err = String::from_utf8_lossy(&out.stderr).to_string();
+            assert_eq!(out.status.code(), Some(1), "{base:?} {extra:?}: {err}");
+            assert!(
+                err.contains("cannot be used with"),
+                "{base:?} {extra:?}: {err}"
+            );
+        }
+    }
+}
+
 /// What stored text must not be able to do to a terminal: clear the screen, start a line of its own, reorder what
 /// follows.
 const HOSTILE: &str = "a\u{1b}[2Jb\r\nc\u{202e}d";

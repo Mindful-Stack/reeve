@@ -71,6 +71,11 @@ pub enum Epic {
         /// Read the brief from this file, unchanged (no shell quoting in between); `-` reads stdin.
         #[arg(long, conflicts_with = "brief", value_name = "PATH")]
         brief_file: Option<std::path::PathBuf>,
+        /// Fill a blank brief from the epic brief template with this name (`reeve template ls --level epic`),
+        /// compared without regard to case. Refused when the brief is not blank (empty after trimming): a template
+        /// never replaces a brief.
+        #[arg(long, conflicts_with_all = ["brief", "brief_file"], value_name = "NAME")]
+        template: Option<String>,
         /// Move the epic to this initiative.
         #[arg(long, conflicts_with = "no_initiative")]
         initiative: Option<KeyRef>,
@@ -235,6 +240,7 @@ pub async fn run(c: &Client, e: Epic, json: bool) -> anyhow::Result<i32> {
             title,
             brief,
             brief_file,
+            template,
             initiative,
             no_initiative,
             external_ref,
@@ -243,6 +249,7 @@ pub async fn run(c: &Client, e: Epic, json: bool) -> anyhow::Result<i32> {
                 version,
                 title,
                 brief: super::text_arg(brief, brief_file)?,
+                template,
                 initiative: if no_initiative {
                     Some(None)
                 } else {

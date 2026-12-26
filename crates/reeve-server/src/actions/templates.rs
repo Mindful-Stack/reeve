@@ -97,12 +97,7 @@ pub(super) async fn starting_brief(
             };
             match state.handlers.made_under(item, idem, attachments).await? {
                 Some(k) => Ok(Start::Made(k)),
-                None => Err(AppError::Validation(format!(
-                    "no {level} brief template is named {:?}: `reeve template ls --level {level}` lists them",
-                    // As the lookup compares it: trimmed.
-                    crate::text::echo(name.trim()),
-                    level = level.wire()
-                ))),
+                None => Err(no_such_template(level, name)),
             }
         }
         BriefSource::LevelDefault => Ok(Start::Brief(
@@ -113,6 +108,57 @@ pub(super) async fn starting_brief(
                 .unwrap_or_default(),
         )),
     }
+}
+
+/// The brief an edit of an initiative or epic writes (GRA-917): `brief` as sent when the edit names no template;
+/// with `template`, the body of the level's template of that name, and only while the stored brief is blank after
+/// trimming. The create's rule holds: a brief that is not blank beside a template is refused, and a blank one counts
+/// as none given. A template never replaces a brief, so a stored brief that is not blank refuses the edit before
+/// anything is written. Read outside the edit's transaction, which is safe: a brief written in between bumps the
+/// version, and the edit the caller's version names is refused with Conflict.
+pub(super) async fn edited_brief(
+    state: &AppState,
+    level: BriefTemplateLevel,
+    key: &Key,
+    now: chrono::DateTime<chrono::Utc>,
+    brief: Option<String>,
+    template: Option<&str>,
+) -> Result<Option<String>, AppError> {
+    let Some(name) = template else {
+        return Ok(brief);
+    };
+    if brief.as_deref().is_some_and(|b| !b.trim().is_empty()) {
+        return Err(AppError::Validation(
+            "give a brief or a template, not both: a template only fills a brief that was not given".into(),
+        ));
+    }
+    let stored = match level {
+        BriefTemplateLevel::Initiative => state.handlers.initiative_dto(key, now).await?.brief,
+        BriefTemplateLevel::Epic => state.handlers.epic_dto(key, now).await?.brief,
+    };
+    if !stored.trim().is_empty() {
+        return Err(AppError::Validation(format!(
+            "the brief of {key} is not blank: a template only fills a blank brief; edit the brief itself, or empty it first"
+        )));
+    }
+    match state
+        .handlers
+        .brief_template_body(level, Some(name))
+        .await?
+    {
+        Some(body) => Ok(Some(body)),
+        None => Err(no_such_template(level, name)),
+    }
+}
+
+/// The refusal of a name the level has no template of, on a create and an edit alike.
+fn no_such_template(level: BriefTemplateLevel, name: &str) -> AppError {
+    AppError::Validation(format!(
+        "no {level} brief template is named {:?}: `reeve template ls --level {level}` lists them",
+        // As the lookup compares it: trimmed.
+        crate::text::echo(name.trim()),
+        level = level.wire()
+    ))
 }
 
 #[cfg(test)]
