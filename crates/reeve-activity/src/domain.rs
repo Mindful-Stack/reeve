@@ -68,6 +68,8 @@ pub struct ActivityFilter {
     pub limit: Option<i64>,
     /// Only entries with a greater id, oldest first (a stream replays in order); `None` lists newest first.
     pub after_id: Option<i64>,
+    /// Only entries with an id at most this (a stream's batch stops at the newest id it read before the policy).
+    pub up_to_id: Option<i64>,
     /// Which account entries the reader may see (kb/ADR-0019 R6); the default is none.
     pub accounts: AccountEntries,
 }

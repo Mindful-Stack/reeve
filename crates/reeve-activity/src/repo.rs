@@ -184,7 +184,7 @@ impl ActivityReader for PgActivityStore {
             "SELECT id, at, actor, via, entity_type, entity_key, action, payload FROM activity
              WHERE ($1::text IS NULL OR entity_type = $1) AND ($2::text IS NULL OR entity_key = $2)
                AND ($3::text IS NULL OR action = $3) AND ($4::timestamptz IS NULL OR at >= $4)
-               AND ($6::bigint IS NULL OR id > $6)
+               AND ($6::bigint IS NULL OR id > $6) AND ($10::bigint IS NULL OR id <= $10)
                AND (entity_type <> $7 OR $8::bool OR entity_key = $9)
              ORDER BY id {order} LIMIT $5"
         );
@@ -198,6 +198,7 @@ impl ActivityReader for PgActivityStore {
             .bind(ACCOUNT_ENTITY_TYPE)
             .bind(all_accounts)
             .bind(own_account)
+            .bind(f.up_to_id)
             .fetch_all(&self.pool)
             .await?;
         entries(rows)

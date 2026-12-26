@@ -22,7 +22,8 @@ pub struct ActivityQuery {
     pub limit: Option<i64>,
 }
 
-#[utoipa::path(get, path = "/activity", params(ActivityQuery), responses((status = 200, body = Response<Vec<ActivityEntryDto>>)))]
+#[utoipa::path(get, path = "/activity", params(ActivityQuery), responses((status = 200, body = Response<Vec<ActivityEntryDto>>)),
+    description = "Account entries (entity type `user`) are listed only to admins and to the account the entry is about.")]
 async fn list(
     State(s): State<AppState>,
     c: Caller,
@@ -44,6 +45,7 @@ async fn list(
             since: q.since,
             limit: q.limit,
             after_id: None,
+            up_to_id: None,
             accounts: account_entries_for(&c.0),
         })
         .await

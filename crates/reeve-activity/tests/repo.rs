@@ -186,15 +186,19 @@ async fn account_entries_are_listed_by_their_subject_and_hidden_by_default() {
     .await
     .unwrap();
     tx.commit().await.unwrap();
-    let list = |accounts: AccountEntries| {
+    // `None` leaves `accounts` to `Default`, so a default that showed account entries would fail the first assert.
+    let list = |accounts: Option<AccountEntries>| {
         let store = store.clone();
         async move {
+            let mut filter = ActivityFilter {
+                limit: Some(1),
+                ..Default::default()
+            };
+            if let Some(accounts) = accounts {
+                filter.accounts = accounts;
+            }
             store
-                .list(ActivityFilter {
-                    accounts,
-                    limit: Some(1),
-                    ..Default::default()
-                })
+                .list(filter)
                 .await
                 .unwrap()
                 .into_iter()
@@ -202,17 +206,17 @@ async fn account_entries_are_listed_by_their_subject_and_hidden_by_default() {
                 .collect::<Vec<_>>()
         }
     };
-    assert_eq!(list(AccountEntries::Hidden).await, ["created"]);
+    assert_eq!(list(None).await, ["created"]);
     assert_eq!(
-        list(AccountEntries::About("dan@example.com".into())).await,
+        list(Some(AccountEntries::About("dan@example.com".into()))).await,
         ["created"],
         "the actor is not the account the entry is about"
     );
     assert_eq!(
-        list(AccountEntries::About("carol@example.com".into())).await,
+        list(Some(AccountEntries::About("carol@example.com".into()))).await,
         ["user_disabled"]
     );
-    assert_eq!(list(AccountEntries::All).await, ["user_disabled"]);
+    assert_eq!(list(Some(AccountEntries::All)).await, ["user_disabled"]);
 }
 
 fn entry(action: &str) -> ActivityEntry {

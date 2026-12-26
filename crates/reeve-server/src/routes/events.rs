@@ -29,7 +29,7 @@ pub struct EventsQuery {
 }
 
 #[utoipa::path(get, path = "/events", params(EventsQuery),
-    responses((status = 200, description = "text/event-stream: first an `event: cursor` frame carrying the start id, then `event: activity` frames whose `id` is the entry id and whose data is ActivityEntryDto JSON", content_type = "text/event-stream")))]
+    responses((status = 200, description = "text/event-stream: first an `event: cursor` frame carrying the start id, then `event: activity` frames whose `id` is the entry id and whose data is ActivityEntryDto JSON. Account entries (entity type `user`) reach only admins and the account the entry is about.", content_type = "text/event-stream")))]
 async fn events(
     State(s): State<AppState>,
     c: Caller,
@@ -60,6 +60,9 @@ async fn events(
             if !catch_up {
                 tokio::time::sleep(poll).await;
             }
+            // Read before the policy, and the batch is bounded by it: every entry sent was committed before the role
+            // was read, so an entry written after a demotion never reaches the demoted reader (ids commit in order).
+            let ceiling = s.activity.max_id().await.ok()?;
             // The browser's EventSource reconnects, gets 401 and goes to sign-in.
             // Every batch re-reads the policy (kb/ADR-0015 R5): a removal or a load failure ends the stream.
             let policy = match s.access.load(&s.identity).await {
@@ -80,6 +83,7 @@ async fn events(
                 .activity
                 .list(ActivityFilter {
                     after_id: Some(last),
+                    up_to_id: Some(ceiling),
                     limit: Some(BATCH),
                     accounts: super::activity::account_entries_for(&viewer),
                     ..Default::default()
@@ -90,6 +94,7 @@ async fn events(
             let mut events: Vec<Result<Event, Infallible>> = Vec::with_capacity(rows.len());
             for r in rows {
                 let dto = super::activity::to_dto(r);
+                // Deliberately only over rows sent: advancing over hidden rows would show when account entries were written.
                 last = last.max(dto.id);
                 events.push(Ok(Event::default()
                     .event("activity")

@@ -78,6 +78,7 @@ We decided that the repository carries the statement of what personal data Reeve
 
 ## Later observations
 <!-- append-only, accepted records only; newest last -->
+- 2026-12-26 (GRA-1368, https://github.com/Mindful-Stack/reeve/pull/116): R6 is implemented. `GET /activity` and `GET /events` filter account entries in the activity query, before its `LIMIT` (`ActivityFilter::accounts`, hidden when unset). Account entries are entity type `user`, which is every entry the identity context writes: sign-ins, token issues and revocations, connection approvals and revocations, access and admin grants, disabling and enabling. An admin gets every one; anyone else gets only those whose subject (`entity_key`) is their own normalised email, never judged by the actor. The stream takes the role from the policy it re-reads for every batch. F6 and the Context's "Every signed-in member can list every activity entry, sign-ins included" describe the code before this change. A member still sees every other entry, including its actor's email and the app an item change was made through, and still sees entry ids, which all entries share: a gap in the ids, or the id in the stream's `cursor` frame, shows that some account entry was written at that point, but not whose. Entries about a domain reach admins only. No trigger fired; the decision holds.
 
 ## See also
 - kb/ADR-0015 (guests outside the domain; access removal keeps records; the policy re-read that R6 filters with).

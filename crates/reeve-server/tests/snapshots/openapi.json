@@ -12452,6 +12452,7 @@
     },
     "/api/v1/activity": {
       "get": {
+        "description": "Account entries (entity type `user`) are listed only to admins and to the account the entry is about.",
         "operationId": "activity_list",
         "parameters": [
           {
@@ -15981,7 +15982,7 @@
             "content": {
               "text/event-stream": {}
             },
-            "description": "text/event-stream: first an `event: cursor` frame carrying the start id, then `event: activity` frames whose `id` is the entry id and whose data is ActivityEntryDto JSON"
+            "description": "text/event-stream: first an `event: cursor` frame carrying the start id, then `event: activity` frames whose `id` is the entry id and whose data is ActivityEntryDto JSON. Account entries (entity type `user`) reach only admins and the account the entry is about."
           },
           "400": {
             "content": {
