@@ -566,7 +566,17 @@ fn valid_record_path(path: &str) -> Result<(), String> {
 /// compare, so its path alone identifies it. A front-matter `id` that differs from the linked record id (or is missing) means
 /// the path points at some other record: not accepted, with status `id mismatch`, whatever that record's own status is.
 fn record_result(r: crate::git::RecordStatus, record_id: &str) -> CheckResult {
-    if r.has_front_matter && r.id.as_deref() != Some(record_id.trim()) {
+    // Front matter names the record. A legacy record has no id, so the numbers of its file name and title are compared
+    // with the linked id's instead; with no number in either, the path alone is the identity.
+    let link_number = crate::git::id_number(record_id);
+    let wrong_record = if r.has_front_matter {
+        r.id.as_deref() != Some(record_id.trim())
+    } else {
+        r.file_numbers
+            .iter()
+            .any(|n| Some(n) != link_number.as_ref())
+    };
+    if wrong_record {
         return CheckResult::NotAccepted {
             status: "id mismatch".into(),
             superseded_by: None,
@@ -608,6 +618,12 @@ fn check_from_read(
         Ok(r) => record_result(r, record_id),
         Err(RecordReadError::NotFound) if has_pr => CheckResult::ProposedPrOpen,
         Err(RecordReadError::NotFound) => CheckResult::NotFound,
+        Err(RecordReadError::NoStatusAt { commit, .. }) => CheckResult::NotAccepted {
+            status: "no status section".into(),
+            superseded_by: None,
+            commit,
+            reversibility: None,
+        },
         Err(RecordReadError::Unparsable { commit, .. }) => CheckResult::NotAccepted {
             status: "unparsable front matter".into(),
             superseded_by: None,
@@ -789,6 +805,23 @@ mod tests {
     /// Distinguishes a checker that fails open on a broken record (posting nothing, leaving it accepted) from one that
     /// posts not-accepted; a fetch failure must still post nothing.
     #[test]
+    fn a_file_with_no_status_at_all_is_posted_as_not_accepted() {
+        use crate::git::RecordReadError;
+        let posted = check_from_read(
+            Err(RecordReadError::NoStatusAt {
+                path: "p".into(),
+                commit: "c".into(),
+            }),
+            "ADR-1",
+            false,
+        )
+        .unwrap();
+        assert!(
+            matches!(posted, CheckResult::NotAccepted { status, .. } if status == "no status section")
+        );
+    }
+
+    #[test]
     fn unparsable_front_matter_is_posted_as_not_accepted_but_checkout_errors_are_not() {
         let unparsable = check_from_read(
             Err(RecordReadError::Unparsable {
@@ -833,6 +866,7 @@ mod tests {
             superseded_by: None,
             reversibility: Some(reeve_protocol::Reversibility::OneWay),
             has_front_matter: true,
+            file_numbers: vec![],
             commit: "c".into(),
         };
         assert_eq!(
@@ -871,6 +905,7 @@ mod tests {
             superseded_by: None,
             reversibility: None,
             has_front_matter: false,
+            file_numbers: vec![],
             commit: "c".into(),
         };
         assert_eq!(
@@ -888,6 +923,37 @@ mod tests {
         }
     }
 
+    /// S4: a legacy record is checked against the linked id by number: the file name's and the title's. A different
+    /// number is `id mismatch`; no number to compare leaves the path as the identity. Catches a link to the wrong file.
+    #[test]
+    fn a_legacy_record_with_another_number_is_an_id_mismatch() {
+        let rec = |nums: &[&str]| crate::git::RecordStatus {
+            id: None,
+            status: "accepted".into(),
+            superseded_by: None,
+            reversibility: None,
+            has_front_matter: false,
+            file_numbers: nums.iter().map(|s| s.to_string()).collect(),
+            commit: "c".into(),
+        };
+        let accepted = CheckResult::Accepted {
+            commit: "c".into(),
+            reversibility: None,
+        };
+        let mismatch = CheckResult::NotAccepted {
+            status: "id mismatch".into(),
+            superseded_by: None,
+            commit: "c".into(),
+            reversibility: None,
+        };
+        assert_eq!(record_result(rec(&["4", "4"]), "ADR-0004"), accepted);
+        assert_eq!(record_result(rec(&["4"]), "ADR 4"), accepted);
+        assert_eq!(record_result(rec(&[]), "ADR-0004"), accepted);
+        assert_eq!(record_result(rec(&["5", "4"]), "ADR-0004"), mismatch);
+        assert_eq!(record_result(rec(&["5"]), "ADR-0004"), mismatch);
+        assert_eq!(record_result(rec(&["4"]), "no-number"), mismatch);
+    }
+
     /// R2: the record's own reversibility rides along on the result, accepted or not.
     #[test]
     fn the_result_carries_the_records_reversibility() {
@@ -898,6 +964,7 @@ mod tests {
             superseded_by: None,
             reversibility: Some(OneWay),
             has_front_matter: true,
+            file_numbers: vec![],
             commit: "c".into(),
         };
         assert_eq!(
