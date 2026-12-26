@@ -555,7 +555,7 @@ impl Handlers {
             // names no earlier item and is not looked up (it may hold a NUL, which PostgreSQL refuses).
             if let Some(o) = i.owner.as_deref().filter(|o| !o.trim().is_empty())
                 && let Some(why) = refuse_owner(o)
-                && (refs.planned.get(&i.name) != Some(&ItemType::Initiative)
+                && (!refs.planned.contains_key(&i.name)
                     || self
                         .ports
                         .keys

@@ -1417,6 +1417,57 @@ async fn a_replay_resumes_after_an_initiative_owners_grant_is_removed() {
     );
 }
 
+/// A replay that also names an epic `ada` reports the duplicate name and the level clash alone: the initiative `ada` was made by the
+/// earlier apply, so its owner (whose grant was removed) is not judged and no owner refusal is added. Catches: the
+/// duplicate overwriting the initiative's level in the plan's names, so the replay lookup was skipped and a
+/// spurious "not an allowed user" joined the real problems.
+#[tokio::test]
+async fn a_duplicate_name_on_a_replay_does_not_add_an_owner_refusal() {
+    let h = harness().await;
+    let (st, b) = post(
+        &h,
+        "/api/v1/access/entries",
+        json!({"kind": "email", "value": "ada@partner.org"}),
+    )
+    .await;
+    assert_eq!(st, 200, "{b}");
+    let (st, b) = post(
+        &h,
+        "/api/v1/plans",
+        json!({
+            "id": "o-dup",
+            "initiatives": [{"name": "ada", "title": "Ada's", "horizon": "Now", "owner": "ada@partner.org"}]
+        }),
+    )
+    .await;
+    assert_eq!(st, 200, "{b}");
+    let (st, b) = call(
+        &h.app,
+        Some(&h.admin_token),
+        "DELETE",
+        "/api/v1/access/entries/email/ada@partner.org",
+        None,
+    )
+    .await;
+    assert_eq!(st, 200, "{b}");
+
+    let (st, b) = post(
+        &h,
+        "/api/v1/plans",
+        json!({
+            "id": "o-dup",
+            "initiatives": [{"name": "ada", "title": "Ada's", "horizon": "Now", "owner": "ada@partner.org"}],
+            "epics": [{"name": "ada", "title": "Also ada"}]
+        }),
+    )
+    .await;
+    assert_eq!(st, 400, "{b}");
+    assert_eq!(
+        b["message"],
+        "\"ada\" is used twice; every name in a plan names one item; \"ada\" was an initiative (TST-1) in an earlier apply of this plan; a name keeps its level"
+    );
+}
+
 /// A name the plan already refuses is not looked up for a replay: its owner is still judged, and both problems are
 /// reported. Catches: the replay lookup binding a NUL-bearing idempotency key, which PostgreSQL refuses with a 500
 /// in place of the plan's two validation problems.
