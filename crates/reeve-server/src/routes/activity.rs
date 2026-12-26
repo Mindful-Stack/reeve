@@ -5,7 +5,7 @@ use crate::{
     state::AppState,
 };
 use axum::{Json, extract::State};
-use reeve_activity::{ActivityEntry, ActivityFilter};
+use reeve_activity::{AccountEntries, ActivityEntry, ActivityFilter};
 use reeve_protocol::{ActivityEntryDto, Me, Response};
 use serde::Deserialize;
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -25,7 +25,7 @@ pub struct ActivityQuery {
 #[utoipa::path(get, path = "/activity", params(ActivityQuery), responses((status = 200, body = Response<Vec<ActivityEntryDto>>)))]
 async fn list(
     State(s): State<AppState>,
-    _c: Caller,
+    c: Caller,
     ApiQuery(q): ApiQuery<ActivityQuery>,
 ) -> Result<Json<Response<Vec<ActivityEntryDto>>>, AppError> {
     if let Some(l) = q.limit
@@ -44,10 +44,20 @@ async fn list(
             since: q.since,
             limit: q.limit,
             after_id: None,
+            accounts: account_entries_for(&c.0),
         })
         .await
         .map_err(|e| AppError::Internal(e.into()))?;
     Ok(ok(rows.into_iter().map(to_dto).collect()))
+}
+
+/// Which account entries `p` may read (kb/ADR-0019 R6): an admin every one, anyone else those about itself. Shared
+/// by the list and the event stream, which passes the principal it re-authenticated for each batch.
+pub(crate) fn account_entries_for(p: &reeve_identity::Principal) -> AccountEntries {
+    match p.role {
+        reeve_protocol::Role::Admin => AccountEntries::All,
+        reeve_protocol::Role::Member => AccountEntries::About(p.email.clone()),
+    }
 }
 
 /// The wire form of a stored entry; shared by the list and the event stream.

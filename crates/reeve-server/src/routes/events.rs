@@ -69,18 +69,19 @@ async fn events(
                     return None;
                 }
             };
-            if reeve_identity::authenticate_api(&*s.tokens, &policy, &secret, Utc::now())
-                .await
-                .is_err()
-            {
+            // The principal carries the role this policy gives now, so a grant or a revoke applies from the next batch.
+            let Ok(viewer) =
+                reeve_identity::authenticate_api(&*s.tokens, &policy, &secret, Utc::now()).await
+            else {
                 return None;
-            }
+            };
             // Any read error ends the stream too; the client reconnects with Last-Event-ID and misses nothing.
             let rows = s
                 .activity
                 .list(ActivityFilter {
                     after_id: Some(last),
                     limit: Some(BATCH),
+                    accounts: super::activity::account_entries_for(&viewer),
                     ..Default::default()
                 })
                 .await
