@@ -34,19 +34,21 @@ impl Handlers {
 
     /// Sets, changes or replaces the promise on a story or an epic (kb/ADR-0025 R2). Interactive only; takes and
     /// changes no version; logged as `promised` with the promise it replaced. An unchanged date and recipient writes and
-    /// logs nothing (`change` returns None).
+    /// logs nothing (`change` returns None). Answers the item as it was when the promise was written, read on the
+    /// write's transaction under its row lock (`WrittenItem`).
     pub async fn set_promise(
         &self,
         c: &Ctx,
         item: ItemType,
         key: &Key,
         body: SetPromise,
-    ) -> Result<(), HandlerError> {
+    ) -> Result<WrittenItem, HandlerError> {
         interactive(c)?;
         let mut tx = self.pool.begin().await?;
         self.set_promise_in(&mut tx, c, item, key, body).await?;
+        let written = self.written_in(&mut tx, item, key).await?;
         tx.commit().await?;
-        Ok(())
+        Ok(written)
     }
 
     /// Turns the urgent mark on a story or an epic into a promise (kb/ADR-0024 R4) in one transaction: the promise is
@@ -218,11 +220,25 @@ impl Handlers {
         item: ItemType,
         key: &Key,
     ) -> Result<bool, HandlerError> {
+        self.clear_promise_reporting(c, item, key)
+            .await
+            .map(|(cleared, _)| cleared)
+    }
+
+    /// `clear_promise`, and the item as it was when the promise was cleared, read on the write's transaction under
+    /// its row lock (`WrittenItem`).
+    pub async fn clear_promise_reporting(
+        &self,
+        c: &Ctx,
+        item: ItemType,
+        key: &Key,
+    ) -> Result<(bool, WrittenItem), HandlerError> {
         interactive(c)?;
         let mut tx = self.pool.begin().await?;
         let cleared = self.clear_promise_in(&mut tx, c, item, key).await?;
+        let written = self.written_in(&mut tx, item, key).await?;
         tx.commit().await?;
-        Ok(cleared)
+        Ok((cleared, written))
     }
 
     /// Inside the caller's transaction: lock the row, clear, and record the entry last, with the promise read under the

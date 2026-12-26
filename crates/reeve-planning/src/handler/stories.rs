@@ -651,7 +651,8 @@ impl Handlers {
     /// Places a todo story before `before` (another todo story), or at the end of the todo column. One transaction at the
     /// caller's version: the whole column is locked and renumbered 0..n-1 in one statement, only the moved story's version
     /// is bumped (rank is ordering metadata, so a neighbour's open editor keeps its base), and one `reranked` entry with the
-    /// story's old and new 0-based positions is written last. A placement that changes nothing writes nothing.
+    /// story's old and new 0-based positions is written last. A placement that changes nothing writes nothing. Answers
+    /// the story as this rerank left it, read on its transaction.
     pub async fn rank_story(
         &self,
         c: &Ctx,
@@ -732,8 +733,10 @@ impl Handlers {
                 ),
             )
             .await?;
+        // The story as this rerank left it, read on its own transaction, not after the commit.
+        let written = self.written_story_in(&mut tx, key).await?;
         tx.commit().await?;
-        Ok(self.ports.stories.get_story(key).await?)
+        Ok(written)
     }
 
     pub async fn add_block(&self, c: &Ctx, story: &Key, blocker: &Key) -> Result<(), HandlerError> {

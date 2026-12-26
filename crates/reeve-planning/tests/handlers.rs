@@ -8233,7 +8233,7 @@ fn promise_body(
     }
 }
 
-fn validation_text(r: Result<(), HandlerError>) -> String {
+fn validation_text<T: std::fmt::Debug>(r: Result<T, HandlerError>) -> String {
     match r {
         Err(HandlerError::Validation(m)) => m,
         other => panic!("expected a validation error, got {other:?}"),
@@ -9262,6 +9262,7 @@ async fn a_set_waits_for_a_concurrent_writer_and_logs_its_promise_as_previous() 
             if set {
                 hh.set_promise(&cc, item, &kk, promise_body(Some(nov(27)), None, None))
                     .await
+                    .map(|_| ())
             } else {
                 hh.clear_promise(&cc, item, &kk).await.map(|_| ())
             }
@@ -9928,6 +9929,7 @@ async fn queued_promise_writes_chain_their_entries() {
                 promise_body(Some(nov(27)), None, Some("Bolt")),
             )
             .await
+            .map(|_| ())
         });
         gate.paused().await;
         let (hh, cc, kk) = (h.clone(), c.clone(), k.clone());
@@ -9935,6 +9937,7 @@ async fn queued_promise_writes_chain_their_entries() {
             if second_sets {
                 hh.set_promise(&cc, item, &kk, promise_body(Some(nov(30)), None, None))
                     .await
+                    .map(|_| ())
             } else {
                 hh.clear_promise(&cc, item, &kk).await.map(|_| ())
             }

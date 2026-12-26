@@ -59,7 +59,7 @@ pub(crate) async fn create_epic(
     // The brief the caller sent, or the template it asked for (`template`, `default_template`). A caller that asks
     // for neither, an MCP tool among them, gets exactly what it sent. A retry whose named template is gone since
     // is answered the item its key made (`Start::Made`), as the handler answers every other retry.
-    let (key, created) = match starting_brief(
+    let (made, created) = match starting_brief(
         state,
         BriefTemplateLevel::Epic,
         &idem,
@@ -70,7 +70,7 @@ pub(crate) async fn create_epic(
     )
     .await?
     {
-        Start::Made(key) => (key, false),
+        Start::Made(key) => (Err(key), false),
         Start::Brief(brief) => {
             let (epic, created) = state
                 .handlers
@@ -84,10 +84,21 @@ pub(crate) async fn create_epic(
                     &b.attachments,
                 )
                 .await?;
-            (epic.key().clone(), created)
+            (Ok(epic), created)
         }
     };
-    Ok((state.handlers.epic_dto(&key, who.ctx.now).await?, created))
+    // A create answers the epic the handler answered: the one its insert wrote, or on a replay the one its key made,
+    // as read then. A replay answered before the handler (a template gone since) reads the epic its key made.
+    let dto = match made {
+        Ok(epic) => {
+            state
+                .handlers
+                .epic_dto_as_written(&epic, who.ctx.now)
+                .await?
+        }
+        Err(key) => state.handlers.epic_dto(&key, who.ctx.now).await?,
+    };
+    Ok((dto, created))
 }
 
 /// `reeve epic edit <KEY>`. Shared by `PATCH /api/v1/epics/{key}` and the MCP tool `edit_epic`. `key` and `b` are

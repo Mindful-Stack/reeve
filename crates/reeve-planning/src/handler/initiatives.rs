@@ -548,7 +548,8 @@ impl Handlers {
         }))
     }
 
-    /// Discovery mark on an initiative or an epic; clearing it is logged like setting it.
+    /// Discovery mark on an initiative or an epic; clearing it is logged like setting it. Answers the item as this
+    /// mark left it, read on its transaction (the row it read, when the mark would not change).
     pub async fn mark_discovery(
         &self,
         c: &Ctx,
@@ -556,7 +557,7 @@ impl Handlers {
         key: &Key,
         version: i64,
         complete: bool,
-    ) -> Result<(), HandlerError> {
+    ) -> Result<WrittenItem, HandlerError> {
         // Reads and validation happen before the transaction so no connection is held while the pool is used.
         enum Cur {
             I(Initiative),
@@ -583,7 +584,11 @@ impl Handlers {
             return Err(HandlerError::Conflict { current });
         }
         if complete == already {
-            return Ok(()); // the first mark stands; reopening an unmarked item is a no-op
+            // The first mark stands; reopening an unmarked item is a no-op.
+            return Ok(match cur {
+                Cur::I(i) => WrittenItem::Initiative(i),
+                Cur::E(e) => WrittenItem::Epic(e),
+            });
         }
         let mark = if complete {
             Some(DiscoveryMark {
@@ -644,7 +649,9 @@ impl Handlers {
                 ),
             )
             .await?;
+        // The item as this mark left it, read on its own transaction (the mark's time as stored), not after the commit.
+        let written = self.written_in(&mut tx, item, key).await?;
         tx.commit().await?;
-        Ok(())
+        Ok(written)
     }
 }

@@ -74,20 +74,22 @@ impl Handlers {
     }
 
     /// Marks one item, replacing any mark it had (its age restarts); the reason is optional. Interactive only
-    /// (kb/ADR-0024 R2, R6).
+    /// (kb/ADR-0024 R2, R6). Answers the item as it was when marked, read on the write's transaction under the row
+    /// lock its update took (`WrittenItem`).
     pub async fn mark_urgent(
         &self,
         c: &Ctx,
         item: ItemType,
         key: &Key,
         reason: Option<String>,
-    ) -> Result<(), HandlerError> {
+    ) -> Result<WrittenItem, HandlerError> {
         interactive(c)?;
         let reason = clean_reason(reason)?;
         let mut tx = self.pool.begin().await?;
         self.mark_in(&mut tx, c, item, key, reason).await?;
+        let written = self.written_in(&mut tx, item, key).await?;
         tx.commit().await?;
-        Ok(())
+        Ok(written)
     }
 
     async fn mark_in(
@@ -141,20 +143,22 @@ impl Handlers {
     }
 
     /// Clears one item's mark; no entry when it carried none. NotFound when no item of that type has the key.
+    /// Answers the item as it was when cleared, read on the write's transaction (`WrittenItem`).
     pub async fn clear_urgent(
         &self,
         c: &Ctx,
         item: ItemType,
         key: &Key,
-    ) -> Result<(), HandlerError> {
+    ) -> Result<WrittenItem, HandlerError> {
         interactive(c)?;
         if !self.ports.keys.key_exists(item, key).await? {
             return Err(HandlerError::NotFound);
         }
         let mut tx = self.pool.begin().await?;
         self.clear_in(&mut tx, c, item, key).await?;
+        let written = self.written_in(&mut tx, item, key).await?;
         tx.commit().await?;
-        Ok(())
+        Ok(written)
     }
 
     /// Clears one item's mark inside the caller's transaction and answers whether it cleared one; no entry when it

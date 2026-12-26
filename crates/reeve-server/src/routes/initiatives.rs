@@ -54,10 +54,15 @@ async fn discovery(
     ApiJson(b): ApiJson<DiscoveryMark>,
 ) -> Result<Json<Response<InitiativeDto>>, AppError> {
     let key = s.handlers.resolve_ref(&key, ItemType::Initiative).await?;
-    s.handlers
+    let written = s
+        .handlers
         .mark_discovery(&c.ctx(), ItemType::Initiative, &key, b.version, b.complete)
-        .await?;
-    Ok(ok(s.handlers.initiative_dto(&key, c.ctx().now).await?))
+        .await?
+        .initiative();
+    Ok(ok(s
+        .handlers
+        .initiative_dto_as_written(&written, c.ctx().now)
+        .await?))
 }
 
 /// Advisory findings: computed on read, never stored, never consulted by a move.
@@ -80,10 +85,15 @@ async fn mark_urgent(
 ) -> Result<Json<Response<InitiativeDto>>, AppError> {
     let key = s.handlers.resolve_ref(&key, ItemType::Initiative).await?;
     let ctx = c.ctx();
-    s.handlers
+    let written = s
+        .handlers
         .mark_urgent(&ctx, ItemType::Initiative, &key, b.reason)
-        .await?;
-    Ok(ok(s.handlers.initiative_dto(&key, ctx.now).await?))
+        .await?
+        .initiative();
+    Ok(ok(s
+        .handlers
+        .initiative_dto_as_written(&written, ctx.now)
+        .await?))
 }
 #[utoipa::path(delete, path = "/initiatives/{key}/urgent", params(("key" = String, Path)), responses((status = 200, body = Response<InitiativeDto>)))]
 async fn clear_urgent(
@@ -93,10 +103,15 @@ async fn clear_urgent(
 ) -> Result<Json<Response<InitiativeDto>>, AppError> {
     let key = s.handlers.resolve_ref(&key, ItemType::Initiative).await?;
     let ctx = c.ctx();
-    s.handlers
+    let written = s
+        .handlers
         .clear_urgent(&ctx, ItemType::Initiative, &key)
-        .await?;
-    Ok(ok(s.handlers.initiative_dto(&key, ctx.now).await?))
+        .await?
+        .initiative();
+    Ok(ok(s
+        .handlers
+        .initiative_dto_as_written(&written, ctx.now)
+        .await?))
 }
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()

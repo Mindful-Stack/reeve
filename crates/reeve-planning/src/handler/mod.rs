@@ -19,6 +19,7 @@ mod sprints;
 mod stories;
 mod urgent;
 mod web_links;
+use crate::domain::items::{Epic, Initiative, Story};
 use crate::ports::*;
 use attachments::attachment_ids;
 pub use attachments::{MAX_CLAIM, MAX_UNCLAIMED_BYTES};
@@ -140,7 +141,73 @@ impl From<crate::domain::decision::DecisionError> for HandlerError {
     }
 }
 
+/// An item as a write left it: read on the write's own transaction before it commits, so it is this write's row
+/// whatever commits afterwards. The writes that serve more than one level (the urgent mark, the promise, the
+/// discovery mark) answer it, and their routes build the answer from it (`story_dto_as_written` and its epic and
+/// initiative forms). It is always of the level the write was given.
+#[derive(Debug, Clone)]
+pub enum WrittenItem {
+    Story(Story),
+    Epic(Epic),
+    Initiative(Initiative),
+}
+
+impl WrittenItem {
+    /// The story a write given `ItemType::Story` wrote.
+    pub fn story(self) -> Story {
+        match self {
+            Self::Story(s) => s,
+            other => unreachable!("a story's write answers a story, not {other:?}"),
+        }
+    }
+    /// The epic a write given `ItemType::Epic` wrote.
+    pub fn epic(self) -> Epic {
+        match self {
+            Self::Epic(e) => e,
+            other => unreachable!("an epic's write answers an epic, not {other:?}"),
+        }
+    }
+    /// The initiative a write given `ItemType::Initiative` wrote.
+    pub fn initiative(self) -> Initiative {
+        match self {
+            Self::Initiative(i) => i,
+            other => unreachable!("an initiative's write answers an initiative, not {other:?}"),
+        }
+    }
+}
+
 impl Handlers {
+    /// The item of `item`'s level as the caller's write transaction sees it: its own write included, and the row
+    /// held by that write's lock, so no other writer has changed it.
+    pub(crate) async fn written_in(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        item: ItemType,
+        key: &Key,
+    ) -> Result<WrittenItem, HandlerError> {
+        Ok(match item {
+            ItemType::Story => WrittenItem::Story(self.written_story_in(tx, key).await?),
+            ItemType::Epic => WrittenItem::Epic(self.ports.epics.get_epic_in(tx, key).await?),
+            ItemType::Initiative => {
+                WrittenItem::Initiative(self.ports.initiatives.get_initiative_in(tx, key).await?)
+            }
+        })
+    }
+
+    /// `written_in` for a story.
+    pub(crate) async fn written_story_in(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        key: &Key,
+    ) -> Result<Story, HandlerError> {
+        self.ports
+            .reads
+            .stories_by_keys(tx, std::slice::from_ref(key))
+            .await?
+            .pop()
+            .ok_or(HandlerError::NotFound)
+    }
+
     pub(crate) fn rec(
         &self,
         c: &Ctx,
