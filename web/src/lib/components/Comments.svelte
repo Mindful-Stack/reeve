@@ -89,8 +89,12 @@
 	async function reloadAfterConflict(id: number) {
 		try {
 			const thread = await unwrap(api.GET('/api/v1/items/{key}/comments', { params: { path: { key: itemKey } } }));
-			onposted(thread);
 			const now = thread.find((c) => c.id === id);
+			// A live refresh may have answered first (r124): when the editor has closed meanwhile, or the thread already
+			// holds a newer revision of the comment, this answer is older than what is shown and is dropped.
+			const shown = comments.find((c) => c.id === id);
+			if (editing?.id !== id || (shown && now && (shown.revision ?? 0) > (now.revision ?? 0))) return;
+			onposted(thread);
 			if (!now || now.removed_at) {
 				editing = null;
 				error = 'The comment was removed while you edited it; your text was not saved.';

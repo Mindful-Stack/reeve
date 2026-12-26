@@ -277,21 +277,24 @@
 	 *  safe, but it also replays a comment its author has since edited or removed (GRA-1054); then the next replacement
 	 *  key is tried, `…:again:1`, `…:again:2`, so two tabs retrying the same drop send the same keys and leave one
 	 *  comment. The drop never goes ahead without the comment that says why. */
-	/** How many replacements of a removed or edited duplicate comment a drop posts before it gives up. */
-	const DUPLICATE_REPLACEMENTS = 10;
-
 	async function commentDuplicate(key: string, dup: string): Promise<boolean> {
 		const text = duplicateText(dup);
 		const send = (idempotency_key: string) =>
 			unwrap(api.POST('/api/v1/stories/{key}/comments', { params: { path: { key } }, body: { body: text, idempotency_key } }));
 		const holds = (thread: Comment[]) => thread.some((c) => !c.removed_at && c.body === text);
 		try {
-			for (let n = 0; n <= DUPLICATE_REPLACEMENTS; n++) {
-				const base = duplicateCommentKey(key, dup);
-				if (holds(await send(n === 0 ? base : `${base}:again:${n}`))) return true;
+			// Each key that replays names a comment of this story, so a drop needs at most one try more than the story has
+			// comments: a bound per drop that grows with the story, never a lifetime limit (r124).
+			const base = duplicateCommentKey(key, dup);
+			let thread = await send(base);
+			for (let n = 1; !holds(thread); n++) {
+				if (n > thread.length + 1) {
+					notice = { text: `${key} was not dropped: the duplicate comment is not in its thread.` };
+					return false;
+				}
+				thread = await send(`${base}:again:${n}`);
 			}
-			notice = { text: `${key} was not dropped: the duplicate comment is not in its thread.` };
-			return false;
+			return true;
 		} catch (e) {
 			notice = { text: `${key} was not dropped: the comment failed: ${errorMessage(e)}` };
 			return false;

@@ -1055,6 +1055,22 @@ describe('similar and duplicates', () => {
 		expect(keys).toEqual(['triage-dup:GRA-9:GRA-3', 'triage-dup:GRA-9:GRA-3:again:1', 'triage-dup:GRA-9:GRA-3:again:2']);
 		expect(net.s.comments['GRA-9'].filter((c) => !c.removed)).toHaveLength(1);
 	});
+	it('replacement keys never run out: with the original and ten replacements removed, the eleventh is posted', async () => {
+		// r124 round 5: the bound is per drop, from the thread's size, not a lifetime limit on the story.
+		net.s.comments['GRA-9'] = [
+			{ body: 'Duplicate of GRA-3.', key: 'triage-dup:GRA-9:GRA-3', removed: true },
+			...Array.from({ length: 10 }, (_, i) => ({ body: 'Duplicate of GRA-3.', key: `triage-dup:GRA-9:GRA-3:again:${i + 1}`, removed: true }))
+		];
+		const t = await open();
+		await vi.waitFor(() => expect(hits()).toHaveLength(2));
+		press(t.list(), '1');
+		press(t.list(), 'd');
+		press(t.list(), 'd');
+		await vi.waitFor(() => expect(t.current()).toBe('GRA-12'));
+		const keys = net.s.writes.filter((w) => w.path.endsWith('/comments')).map((w) => w.body.idempotency_key);
+		expect(keys.at(-1)).toBe('triage-dup:GRA-9:GRA-3:again:11');
+		expect(net.s.comments['GRA-9'].filter((c) => !c.removed)).toHaveLength(1);
+	});
 	it('Inspect links the hit into the drawer over this page; with the drawer open the item and its draft stay', async () => {
 		const t = await open();
 		type(criteria(), 'Kept');
