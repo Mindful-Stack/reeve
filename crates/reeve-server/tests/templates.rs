@@ -796,3 +796,239 @@ async fn the_export_holds_every_brief_template_in_list_order() {
         api(&h, &h.admin_token, LIST).await
     );
 }
+
+/// An edit that names a template (GRA-917) fills a blank brief from it, by the create's rule: a brief the item has
+/// is never replaced, a brief the edit gives beside a template is refused, a name no template of the level has is
+/// refused, and a story, which has no template, refuses the field. Catches an edit that drops `template` without a
+/// word (the brief stays empty and the call answers ok), one that overwrites a brief the author wrote, and one that
+/// writes anything (a new version, the title it carried, an activity entry) before it refuses.
+#[tokio::test]
+async fn an_edit_fills_a_blank_brief_from_a_template_and_never_replaces_one() {
+    let h = harness().await;
+    for (level, other) in [("initiative", "epic"), ("epic", "initiative")] {
+        template(&h, level, "Tech debt", DEBT).await;
+        let elsewhere = format!("Only for {other}s");
+        template(&h, other, &elsewhere, "OTHER").await;
+        let path = |made: &Value| format!("/api/v1/{level}s/{}", key(made));
+        let made = |n: &str| {
+            let h = &h;
+            let n = format!("{level}-edit-{n}");
+            async move {
+                let (st, b) = create(h, level, &n, json!({})).await;
+                assert_eq!(st, 200, "{b}");
+                b["value"].clone()
+            }
+        };
+
+        // A blank brief takes the template, named as names compare, together with the other fields of the edit.
+        let blank = made("blank").await;
+        let (st, b) = admin(
+            &h,
+            "PATCH",
+            &path(&blank),
+            Some(
+                json!({"version": blank["version"], "title": "Renamed", "template": " tech DEBT"}),
+            ),
+        )
+        .await;
+        assert_eq!(st, 200, "{level}: {b}");
+        assert_eq!(b["value"]["brief"], DEBT, "{level}: {b}");
+        assert_eq!(b["value"]["title"], "Renamed", "{level}: {b}");
+
+        // A brief that is blank only after trimming (stored before GRA-883 kept it empty) is blank, and a blank
+        // brief sent beside the template is none given, as on a create.
+        let spaces = made("spaces").await;
+        sqlx::query(&format!("UPDATE {level}s SET brief = ' \n' WHERE key = $1"))
+            .bind(key(&spaces))
+            .execute(&h.state.pool)
+            .await
+            .unwrap();
+        let (st, b) = admin(
+            &h,
+            "PATCH",
+            &path(&spaces),
+            Some(json!({"version": spaces["version"], "brief": "  ", "template": "Tech debt"})),
+        )
+        .await;
+        assert_eq!(
+            (st, &b["value"]["brief"]),
+            (200, &json!(DEBT)),
+            "{level}: {b}"
+        );
+
+        // What is refused, and that a refusal writes nothing: not the title it carried, not a version, no entry.
+        let mine = made("mine").await;
+        let (st, b) = admin(
+            &h,
+            "PATCH",
+            &path(&mine),
+            Some(json!({"version": mine["version"], "brief": "Mine"})),
+        )
+        .await;
+        assert_eq!(st, 200, "{b}");
+        let mine = b["value"].clone();
+        let fresh = made("fresh").await;
+        for (item, fields, says) in [
+            (
+                &blank,
+                json!({"template": "Tech debt"}),
+                format!(
+                    "the brief of {} is not blank: a template only fills a blank brief",
+                    key(&blank)
+                ),
+            ),
+            (
+                &mine,
+                json!({"template": "Tech debt"}),
+                format!(
+                    "the brief of {} is not blank: a template only fills a blank brief",
+                    key(&mine)
+                ),
+            ),
+            (
+                &fresh,
+                json!({"brief": "Mine", "template": "Tech debt"}),
+                "give a brief or a template, not both".to_string(),
+            ),
+            (
+                &fresh,
+                json!({"template": elsewhere}),
+                format!("no {level} brief template is named"),
+            ),
+            (
+                &fresh,
+                json!({"template": " Nobody "}),
+                format!("no {level} brief template is named \"Nobody\":"),
+            ),
+        ] {
+            let now = api(&h, &h.admin_token, &path(item)).await;
+            let before = entries(&h, &key(item)).await.len();
+            let mut body = json!({"version": now["version"], "title": "Not written"});
+            body.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            let (st, b) = admin(&h, "PATCH", &path(item), Some(body.clone())).await;
+            assert_eq!(
+                (st, &b["code"]),
+                (400, &json!("validation")),
+                "{level} {body}: {b}"
+            );
+            assert!(
+                b["message"].as_str().unwrap().contains(&says),
+                "{level} {body}: wanted {says:?} in {b}"
+            );
+            let after = api(&h, &h.admin_token, &path(item)).await;
+            assert_eq!(
+                (&after["version"], &after["title"], &after["brief"]),
+                (&now["version"], &now["title"], &now["brief"]),
+                "{level} {body}: a refused edit wrote nothing"
+            );
+            assert_eq!(
+                entries(&h, &key(item)).await.len(),
+                before,
+                "{level} {body}"
+            );
+        }
+    }
+
+    // A story has no brief template, so an edit of one that names a template is refused, not ignored.
+    let epic = ready_epic(&h, "story-home").await;
+    let story = post(
+        &h,
+        "/api/v1/stories",
+        json!({"idempotency_key": "story-t", "title": "S", "epic": epic, "kind": "story", "criteria": [], "labels": []}),
+    )
+    .await;
+    let (st, b) = admin(
+        &h,
+        "PATCH",
+        &format!("/api/v1/stories/{}", key(&story)),
+        Some(json!({"version": story["version"], "template": "Tech debt"})),
+    )
+    .await;
+    assert_eq!((st, &b["code"]), (400, &json!("validation")), "{b}");
+    assert!(
+        b["message"]
+            .as_str()
+            .unwrap()
+            .contains("a story has no brief template"),
+        "{b}"
+    );
+}
+
+/// A blank brief at version 1. An edit names a template under version 2, which the item does not have yet: the
+/// action reads the blank brief at version 1, and while it looks the template up (held on a lock the test takes on
+/// `brief_templates`), another writer saves a brief, which makes version 2. The edit must not then fill the brief
+/// from the template over that writer's text: the blank brief it judged was not the version it names, so it is
+/// refused with Conflict at its read. Goes red if `edited_brief` stops comparing the version it read with the one
+/// the edit names: the handler then rereads version 2, finds it is the edit's version and writes the template.
+#[tokio::test]
+async fn a_template_never_fills_over_a_brief_written_after_it_judged_the_brief_blank() {
+    let h = harness().await;
+    for level in ["initiative", "epic"] {
+        template(&h, level, "Tech debt", DEBT).await;
+        let (st, made) = create(&h, level, &format!("{level}-race"), json!({})).await;
+        assert_eq!(st, 200, "{made}");
+        let made = made["value"].clone();
+        let (path, version) = (
+            format!("/api/v1/{level}s/{}", key(&made)),
+            made["version"].as_i64().unwrap(),
+        );
+        let mut hold = h.state.pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE brief_templates IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *hold)
+            .await
+            .unwrap();
+        let edit = tokio::spawn({
+            let (app, token, path) = (h.app.clone(), h.admin_token.clone(), path.clone());
+            async move {
+                call(
+                    &app,
+                    Some(&token),
+                    "PATCH",
+                    &path,
+                    Some(json!({"version": version + 1, "template": "Tech debt"})),
+                )
+                .await
+            }
+        });
+        // The edit has answered (refused at its read) or waits on the lock, past its read of the brief.
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let waiting: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()",
+                )
+                .fetch_one(&h.state.pool)
+                .await
+                .unwrap();
+                if edit.is_finished() || waiting == 1 {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the edit neither answered nor waited on the lock");
+        // The other writer's brief, as an edit writes it.
+        sqlx::query(&format!(
+            "UPDATE {level}s SET brief = 'Theirs', version = version + 1 WHERE key = $1 AND version = $2"
+        ))
+        .bind(key(&made))
+        .bind(version)
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+        hold.commit().await.unwrap();
+        let (st, b) = edit.await.unwrap();
+        let after = api(&h, &h.admin_token, &path).await;
+        assert_eq!(
+            after["brief"], "Theirs",
+            "{level}: the template overwrote it: {b}"
+        );
+        assert_eq!(
+            (st, &b["code"], &b["current"]),
+            (409, &json!("conflict"), &json!(version)),
+            "{level}: {b}"
+        );
+    }
+}

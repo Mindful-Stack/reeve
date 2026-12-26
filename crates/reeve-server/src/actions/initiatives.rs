@@ -1,4 +1,4 @@
-use super::templates::{Start, starting_brief};
+use super::templates::{Start, edited_brief, starting_brief};
 use super::{Acting, Edited, allowed_owner};
 use crate::{error::AppError, state::AppState};
 use reeve_planning::{HandlerError, Initiative, named_target_month};
@@ -104,6 +104,17 @@ pub(crate) async fn edit_initiative(
         Some(Some(m)) => Some(named_target_month(Some(m)).map_err(HandlerError::from)?),
         other => other,
     };
+    // A named template fills a blank brief and nothing else (`templates::edited_brief`).
+    let brief = edited_brief(
+        state,
+        BriefTemplateLevel::Initiative,
+        &key,
+        who.ctx.now,
+        b.version,
+        b.brief,
+        b.template.as_deref(),
+    )
+    .await?;
     let written = state
         .handlers
         .edit_initiative_attaching(
@@ -111,7 +122,7 @@ pub(crate) async fn edit_initiative(
             &key,
             b.version,
             b.title,
-            b.brief,
+            brief,
             b.horizon,
             target_month,
             owner,

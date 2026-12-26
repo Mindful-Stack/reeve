@@ -1894,6 +1894,13 @@
               "null"
             ]
           },
+          "template": {
+            "description": "An initiative or an epic only: fill its brief from the level's brief template with this name, compared as\ntemplate names are. Refused when the stored brief is not blank (a template never replaces a brief), together\nwith a brief that is not blank, and on a story, which has none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "title": {
             "type": [
               "string",

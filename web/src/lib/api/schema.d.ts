@@ -2152,6 +2152,12 @@ export interface components {
             rank?: number | null;
             /** @description Some(None) clears the target month; None leaves it alone. */
             target_month?: string | null;
+            /**
+             * @description An initiative or an epic only: fill its brief from the level's brief template with this name, compared as
+             *     template names are. Refused when the stored brief is not blank (a template never replaces a brief), together
+             *     with a brief that is not blank, and on a story, which has none.
+             */
+            template?: string | null;
             title?: string | null;
             /** Format: int64 */
             version: number;

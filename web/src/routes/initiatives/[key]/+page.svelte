@@ -33,6 +33,7 @@
 	import Attachments from '#lib/components/Attachments.svelte';
 	import Relations from '#lib/components/Relations.svelte';
 	import ImageUploadsRow from '#lib/components/ImageUploadsRow.svelte';
+	import TemplatePicker from '#lib/components/TemplatePicker.svelte';
 	import { ImageUploads, attachable } from '#lib/attach.svelte.ts';
 	import { focusIsFree } from '#lib/focus.ts';
 
@@ -56,6 +57,13 @@
 	let busy = $state(false);
 
 	let editing = $state(false);
+	/** The brief was blank (after trimming) when the editor opened: the editor offers the level's brief templates, by the
+	 *  create form's rule (#lib/templates.ts), and sends only the brief (GRA-917). */
+	let offerTemplates = $state(false);
+	/** After a conflict, the brief someone else wrote meanwhile into a brief that was blank when this editor opened (a
+	 *  template draft would otherwise be rebased over text the author has not seen): shown, and nothing is saved until
+	 *  the author chooses to keep it or to replace it. */
+	let competing = $state<EditorBase | null>(null);
 	let briefDraft = $state('');
 	/** The version (and brief) the open editor started from. A live refetch moves `version` under the draft; saving with
 	 *  the base turns a change to the brief made meanwhile into a conflict instead of silently overwriting it, while a
@@ -299,13 +307,15 @@
 		briefUploads.reset();
 		briefDraft = initiative?.brief ?? '';
 		briefBase = { version: initiative?.version ?? 0, text: initiative?.brief ?? '' };
+		offerTemplates = !(initiative?.brief ?? '').trim();
+		competing = null;
 		editing = true;
 	}
 
 	async function saveBrief(e: SubmitEvent) {
 		e.preventDefault();
 		const i = initiative;
-		if (!i || briefUploads.busy) return;
+		if (!i || briefUploads.busy || competing) return;
 		const ok = await write(() =>
 			unwrap(
 				api.PATCH('/api/v1/initiatives/{key}', {
@@ -320,7 +330,24 @@
 		}
 		// Only a conflict (which reloaded and told the user) rebases on what is loaded now, so trying again can succeed. Any
 		// other failure keeps the base: a retry must not overwrite a colleague's text the user has not been shown.
-		else if (conflicted && initiative) briefBase = rebase({ version: initiative.version, text: initiative.brief ?? '' });
+		else if (conflicted && initiative) {
+			const now = { version: initiative.version, text: initiative.brief ?? '' };
+			if (offerTemplates && now.text.trim()) competing = now;
+			else briefBase = rebase(now);
+		}
+	}
+
+	/** The author keeps the brief written meanwhile: the editor closes on it. */
+	function keepCompeting() {
+		competing = null;
+		editing = false;
+		briefUploads.reset();
+	}
+
+	/** The author's text is to replace the brief written meanwhile: saving again goes over the version shown. */
+	function replaceCompeting() {
+		if (competing) briefBase = rebase(competing);
+		competing = null;
 	}
 
 	function startDetails() {
@@ -560,6 +587,18 @@
 			<h2 id="brief">Brief</h2>
 			{#if editing}
 				<form class="brief-edit" onsubmit={saveBrief}>
+					{#if offerTemplates}<TemplatePicker level="initiative" bind:text={briefDraft} prefill={false} disabled={busy} />{/if}
+					{#if competing}
+						<div class="competing" role="alert">
+							<p>Someone else wrote this brief while you were editing. Your text is still in the editor.</p>
+							<!-- The source, not the rendering: Markdown that renders to nothing is still text a save replaces. -->
+							<textarea readonly rows="6" aria-label="their brief (Markdown)" value={competing.text}></textarea>
+							<div class="actions">
+								<button type="button" onclick={keepCompeting}>Keep their brief</button>
+								<button type="button" onclick={replaceCompeting}>Replace it with mine</button>
+							</div>
+						</div>
+					{/if}
 					<textarea
 						bind:this={briefField}
 						bind:value={briefDraft}
@@ -577,7 +616,7 @@
 								briefUploads.reset();
 							}}>Cancel</button
 						>
-						<button type="submit" disabled={busy || briefUploads.busy}>{briefUploads.busy ? 'Uploading…' : 'Save brief'}</button>
+						<button type="submit" disabled={busy || briefUploads.busy || competing !== null}>{briefUploads.busy ? 'Uploading…' : 'Save brief'}</button>
 					</div>
 				</form>
 			{:else}
@@ -800,6 +839,16 @@
 	.brief-edit {
 		display: grid;
 		gap: 0.5rem;
+	}
+	.competing {
+		border: 1px solid var(--border);
+		border-radius: 6px;
+		padding: 0.5rem 0.75rem;
+	}
+	/* The whole form's width, as the editor's own, so the two briefs compare line for line. */
+	.competing textarea {
+		width: 100%;
+		box-sizing: border-box;
 	}
 	textarea {
 		font: inherit;

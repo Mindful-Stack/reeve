@@ -7153,6 +7153,129 @@ fn a_create_refuses_a_template_beside_a_brief() {
     }
 }
 
+/// `initiative edit` and `epic edit` take `--template` (GRA-917) and send it as the edit's `template`, with no brief:
+/// the server fills the brief from it only while the stored one is blank. Beside a brief flag it is a usage error,
+/// before any request, as on a create.
+#[test]
+fn an_edit_sends_the_template_it_names_and_refuses_it_beside_a_brief() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("brief.md");
+    std::fs::write(&file, "x").unwrap();
+    for base in [
+        &["initiative", "edit", "TST-1", "--version", "3"][..],
+        &["epic", "edit", "TST-2", "--version", "3"][..],
+    ] {
+        let (line, body) = capture(&[base, &["--template", "Tech debt"]].concat());
+        assert!(line.starts_with("PATCH /api/v1/"), "{line}");
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({"version": 3, "template": "Tech debt"}),
+            "{base:?}"
+        );
+        for extra in [
+            vec!["--template", "S", "--brief", "Mine"],
+            vec!["--template", "S", "--brief-file", file.to_str().unwrap()],
+        ] {
+            let cfg = tempfile::tempdir().unwrap();
+            let out = reeve_cmd()
+                .env("REEVE_URL", "http://127.0.0.1:9")
+                .env("REEVE_TOKEN", "reeve_test")
+                .env("REEVE_CONFIG_DIR", cfg.path())
+                .args([base, &extra[..]].concat())
+                .timeout(Duration::from_secs(30))
+                .output()
+                .unwrap();
+            let err = String::from_utf8_lossy(&out.stderr).to_string();
+            assert_eq!(out.status.code(), Some(1), "{base:?} {extra:?}: {err}");
+            assert!(
+                err.contains("cannot be used with"),
+                "{base:?} {extra:?}: {err}"
+            );
+        }
+    }
+}
+
+/// Catches a new CLI that sends `--template` to a server from before GRA-917: that server drops the unknown field,
+/// writes the edit (a new version) and answers ok with the brief still blank. The CLI must not report that as the
+/// template applied: it exits 1 and says the server ignored `--template`. A server that filled the brief: exit 0.
+#[test]
+fn an_edit_flags_an_old_server_that_ignored_the_template() {
+    let ini = |brief: &str| {
+        serde_json::json!({"key": "TST-1", "title": "T", "brief": brief, "horizon": "Now", "target_month": null,
+            "owner": null, "discovery_complete": null, "progress": null, "external_ref": null, "version": 4})
+    };
+    let epic = |brief: &str| {
+        serde_json::json!({"key": "TST-2", "title": "T", "initiative": null, "brief": brief,
+            "discovery_complete": null, "external_ref": null, "version": 4})
+    };
+    for (route, args, answer) in [
+        (
+            "PATCH /api/v1/initiatives/TST-1",
+            &[
+                "initiative",
+                "edit",
+                "TST-1",
+                "--version",
+                "3",
+                "--template",
+                "Tech debt",
+            ][..],
+            &ini as &dyn Fn(&str) -> serde_json::Value,
+        ),
+        (
+            "PATCH /api/v1/epics/TST-2",
+            &[
+                "epic",
+                "edit",
+                "TST-2",
+                "--version",
+                "3",
+                "--template",
+                "Tech debt",
+            ][..],
+            &epic,
+        ),
+    ] {
+        for json in [false, true] {
+            let args = [args, if json { &["--json"][..] } else { &[][..] }].concat();
+            let (url, server) = serve(vec![(route, 200, ok(answer(" \n")))]);
+            let out = reeve_at(&url, &args);
+            server.join().unwrap();
+            let err = stderr_text(&out);
+            assert_eq!(out.status.code(), Some(1), "{args:?}: {err}");
+            assert!(
+                err.contains("older than this CLI")
+                    && err.contains("ignored --template")
+                    && err.contains("version 4"),
+                "{args:?}: {err}"
+            );
+            // --json still answers one error envelope on stdout (kb/ADR-0005 R3), naming the version saved.
+            if json {
+                let v: serde_json::Value =
+                    serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+                        panic!("{args:?}: no JSON on stdout ({e}): {:?}", out.stdout)
+                    });
+                assert_eq!(v["outcome"], "error", "{v}");
+                let message = v["message"].as_str().unwrap();
+                assert!(
+                    message.contains("ignored --template") && message.contains("version 4"),
+                    "{v}"
+                );
+            }
+        }
+        let (url, server) = serve(vec![(route, 200, ok(answer("## Debt\n")))]);
+        let out = reeve_at(&url, args);
+        server.join().unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            stderr_text(&out)
+        );
+    }
+}
+
 /// What stored text must not be able to do to a terminal: clear the screen, start a line of its own, reorder what
 /// follows.
 const HOSTILE: &str = "a\u{1b}[2Jb\r\nc\u{202e}d";

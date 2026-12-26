@@ -75,6 +75,10 @@ const net = vi.hoisted(() => {
 		/** Each decision create POST answers only when its queue entry is called: true succeeds, false fails. */
 		decisionQueue: [] as ((ok: boolean) => void)[],
 		patchAnswer: null as null | { status: number; body: unknown },
+		/** The brief templates there are; `GET /brief-templates` answers those of the level it asks for, as the server does. */
+		templates: [] as { level: string }[],
+		/** The `level` each `GET /brief-templates` asked for (null: none), in order. */
+		templateLevels: [] as (string | null)[],
 		gate: null as null | Promise<void>
 	};
 	return s;
@@ -164,6 +168,11 @@ vi.mock('#lib/api/client.ts', async (orig) => {
 			s.epic = { ...s.epic, ...b, version: s.epic.version + 1 };
 			return s.epic;
 		}
+		if (method === 'GET' && path === '/api/v1/brief-templates') {
+			const level = url.searchParams.get('level');
+			s.templateLevels.push(level);
+			return s.templates.filter((t) => t.level === level);
+		}
 		if (method === 'GET' && path.endsWith('/attachments')) return [];
 		if (method === 'POST' && path === '/api/v1/attachments')
 			return { id: 'img-b', url: '/api/v1/attachments/img-b', filename: 'shot.png', content_type: 'image/png', byte_size: 4, uploaded_by: 'dan@example.com', uploaded_at: '2026-11-10T09:00:00Z' };
@@ -176,6 +185,8 @@ let app: ReturnType<typeof mount> | null = null;
 afterEach(() => {
 	if (app) unmount(app);
 	app = null;
+	net.templates = [];
+	net.templateLevels.length = 0;
 	live.fns.length = 0;
 	document.body.innerHTML = '';
 	net.epic = net.fresh();
@@ -1123,7 +1134,7 @@ describe('epic page: brief images', () => {
 		const input = document.body.querySelector<HTMLInputElement>('form.brief-edit input[type=file]')!;
 		Object.defineProperty(input, 'files', { value: [file('shot.png')], configurable: true });
 		input.dispatchEvent(new Event('change', { bubbles: true }));
-		await vi.waitFor(() => expect(document.body.querySelector<HTMLTextAreaElement>('form.brief-edit textarea')!.value).toContain('/api/v1/attachments/img-b'));
+		await vi.waitFor(() => expect(document.body.querySelector<HTMLTextAreaElement>('form.brief-edit > textarea')!.value).toContain('/api/v1/attachments/img-b'));
 		flushSync();
 		document.body.querySelector<HTMLFormElement>('form.brief-edit')!.requestSubmit();
 		await vi.waitFor(() => expect(net.patches).toHaveLength(1));
@@ -1278,5 +1289,133 @@ describe('epic page: relations', () => {
 		// After the brief, before the stories.
 		const order = [...document.body.querySelectorAll('.page > section')].map((s) => s.querySelector('h2')?.textContent?.trim().split(' ')[0]);
 		expect(order.slice(order.indexOf('Brief'), order.indexOf('Stories') + 1)).toEqual(['Brief', 'Relations', 'Web', 'Stories']);
+	});
+});
+
+// GRA-917: a blank brief is offered the level's templates in its editor, by the create form's rule.
+describe('epic page: a template for a blank brief', () => {
+	const DEBT = '## Debt\n\nWhat it costs us today.\n';
+	const templates = () => [
+		{ id: 1, level: 'epic', name: 'Scenario', body: '# Scenario\n', is_default: true, version: 1 },
+		{ id: 2, level: 'epic', name: 'Tech debt', body: DEBT, is_default: false, version: 1 },
+		// Another level's: never offered here.
+		{ id: 3, level: 'initiative', name: 'Elsewhere', body: '# Elsewhere\n', is_default: true, version: 1 }
+	];
+	const textarea = () => document.body.querySelector<HTMLTextAreaElement>('form.brief-edit > textarea')!;
+	const select = () => document.body.querySelector<HTMLSelectElement>('form.brief-edit select');
+	async function editBrief() {
+		await open();
+		(document.body.querySelector('button[aria-label="Actions for ABC-5"]') as HTMLButtonElement).click();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(document.body.querySelector('[role="menuitem"]')).not.toBeNull();
+		});
+		([...document.body.querySelectorAll('[role="menuitem"]')] as HTMLButtonElement[]).find((b) => b.textContent?.trim() === 'Edit brief')!.click();
+		flushSync();
+	}
+	const choose = (id: string) => {
+		const el = select()!;
+		el.value = id;
+		el.dispatchEvent(new Event('change', { bubbles: true }));
+		flushSync();
+	};
+
+	it('offers the templates, fills the editor with the one chosen and saves only when the author saves', async () => {
+		net.templates = templates();
+		await editBrief();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(select()).not.toBeNull();
+		});
+		// Offered, not applied: the default is not put in by itself on an edit.
+		expect([...select()!.options].map((o) => o.textContent)).toEqual(['No template', 'Scenario (default)', 'Tech debt']);
+		expect(net.templateLevels).toEqual(['epic']);
+		expect(textarea().value).toBe('');
+		choose('2');
+		expect(textarea().value).toBe(DEBT);
+		expect(net.patches).toHaveLength(0);
+		document.body.querySelector<HTMLFormElement>('form.brief-edit')!.requestSubmit();
+		await vi.waitFor(() => expect(net.patches).toHaveLength(1));
+		expect(net.patches[0]).toMatchObject({ version: 3, brief: DEBT });
+		expect(net.patches[0]).not.toHaveProperty('template');
+	});
+
+	it('asks before a template replaces text the author typed', async () => {
+		net.templates = templates();
+		await editBrief();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(select()).not.toBeNull();
+		});
+		textarea().value = 'Mine';
+		textarea().dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+		choose('2');
+		expect(textarea().value).toBe('Mine');
+		expect(document.body.querySelector('form.brief-edit [role="alert"]')!.textContent).toContain('Replace what you have written with the template "Tech debt"?');
+	});
+
+	it('offers none to a brief that is not blank', async () => {
+		net.templates = templates();
+		net.epic = { ...net.epic, brief: 'Written' };
+		await editBrief();
+		expect(textarea().value).toBe('Written');
+		expect(select()).toBeNull();
+		expect(net.templateLevels).toEqual([]);
+	});
+
+	// A colleague writes a brief between the editor opening blank and the save: the conflict shows their brief, and the
+	// template draft goes over it only when the author says so.
+	const competingField = () => document.body.querySelector<HTMLTextAreaElement>('form.brief-edit .competing textarea[readonly]');
+	const conflictOverTheirs = async (theirs = 'Theirs') => {
+		net.templates = templates();
+		await editBrief();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(select()).not.toBeNull();
+		});
+		choose('2');
+		net.epic = { ...net.epic, brief: theirs, version: 4 };
+		net.patchAnswer = { status: 409, body: { outcome: 'error', code: 'conflict', message: 'x', current: 4 } };
+		document.body.querySelector<HTMLFormElement>('form.brief-edit')!.requestSubmit();
+		await vi.waitFor(() => {
+			flushSync();
+			expect(competingField()?.value).toBe(theirs);
+		});
+		expect(net.patches).toHaveLength(1);
+		expect(textarea().value).toBe(DEBT);
+		net.patchAnswer = null;
+	};
+	const button = (name: string) => [...document.body.querySelectorAll<HTMLButtonElement>('form.brief-edit button')].find((b) => b.textContent?.trim() === name)!;
+
+	it('after a conflict shows the brief written meanwhile and saves over it only once the author chooses to', async () => {
+		await conflictOverTheirs();
+		// Saving again without a choice sends nothing.
+		expect(button('Save brief').disabled).toBe(true);
+		document.body.querySelector<HTMLFormElement>('form.brief-edit')!.requestSubmit();
+		await Promise.resolve();
+		expect(net.patches).toHaveLength(1);
+		button('Replace it with mine').click();
+		flushSync();
+		expect(document.body.querySelector('form.brief-edit .competing')).toBeNull();
+		document.body.querySelector<HTMLFormElement>('form.brief-edit')!.requestSubmit();
+		await vi.waitFor(() => expect(net.patches).toHaveLength(2));
+		expect(net.patches[1]).toMatchObject({ version: 4, brief: DEBT });
+	});
+
+	// A brief whose Markdown renders to nothing (a reference definition, a comment) is still text the save would replace.
+	it('after a conflict shows the source of a brief that renders to nothing', async () => {
+		const theirs = '[ref]: https://example.com\n<!-- their notes -->\n';
+		await conflictOverTheirs(theirs);
+		expect(competingField()!.value).toBe(theirs);
+	});
+
+	it('after a conflict keeps the brief written meanwhile when the author says so', async () => {
+		await conflictOverTheirs();
+		button('Keep their brief').click();
+		flushSync();
+		expect(document.body.querySelector('form.brief-edit')).toBeNull();
+		expect(net.patches).toHaveLength(1);
+		expect(net.epic.brief).toBe('Theirs');
 	});
 });

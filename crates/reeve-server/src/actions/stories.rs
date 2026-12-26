@@ -221,6 +221,12 @@ pub(crate) async fn edit_story(
     b: EditItem,
 ) -> Result<Edited<StoryDto, Story>, AppError> {
     let key = state.handlers.resolve_ref(key, ItemType::Story).await?;
+    // Refused, not ignored: a caller that named a template would otherwise be answered ok with nothing filled.
+    if b.template.is_some() {
+        return Err(AppError::Validation(
+            "a story has no brief template: `template` is for an initiative or an epic".into(),
+        ));
+    }
     let criteria = b.criteria.map(|v| {
         v.into_iter()
             .map(|c| reeve_planning::Criterion {

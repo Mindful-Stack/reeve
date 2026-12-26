@@ -71,6 +71,11 @@ pub enum Epic {
         /// Read the brief from this file, unchanged (no shell quoting in between); `-` reads stdin.
         #[arg(long, conflicts_with = "brief", value_name = "PATH")]
         brief_file: Option<std::path::PathBuf>,
+        /// Fill a blank brief from the epic brief template with this name (`reeve template ls --level epic`),
+        /// compared without regard to case. The existing brief must be empty after trimming: a template never
+        /// replaces a brief.
+        #[arg(long, conflicts_with_all = ["brief", "brief_file"], value_name = "NAME")]
+        template: Option<String>,
         /// Move the epic to this initiative.
         #[arg(long, conflicts_with = "no_initiative")]
         initiative: Option<KeyRef>,
@@ -235,6 +240,7 @@ pub async fn run(c: &Client, e: Epic, json: bool) -> anyhow::Result<i32> {
             title,
             brief,
             brief_file,
+            template,
             initiative,
             no_initiative,
             external_ref,
@@ -243,6 +249,7 @@ pub async fn run(c: &Client, e: Epic, json: bool) -> anyhow::Result<i32> {
                 version,
                 title,
                 brief: super::text_arg(brief, brief_file)?,
+                template,
                 initiative: if no_initiative {
                     Some(None)
                 } else {
@@ -251,12 +258,14 @@ pub async fn run(c: &Client, e: Epic, json: bool) -> anyhow::Result<i32> {
                 external_ref,
                 ..Default::default()
             };
-            finish(
-                c.patch::<EpicDto>(&format!("/epics/{key}"), serde_json::to_value(edit)?)
-                    .await?,
-                json,
-                crate::render::epic,
-            )
+            let asked = edit.template.is_some();
+            let out = c
+                .patch::<EpicDto>(&format!("/epics/{key}"), serde_json::to_value(edit)?)
+                .await?;
+            if asked && let crate::client::Outcome::Ok(e) = &out {
+                super::template_ignored(&e.key, e.version, &e.brief)?;
+            }
+            finish(out, json, crate::render::epic)
         }
         Epic::Discovery {
             key,

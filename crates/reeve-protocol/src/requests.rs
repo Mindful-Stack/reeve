@@ -91,6 +91,11 @@ pub struct EditItem {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief: Option<String>,
+    /// An initiative or an epic only: fill its brief from the level's brief template with this name, compared as
+    /// template names are. Refused when the stored brief is not blank (a template never replaces a brief), together
+    /// with a brief that is not blank, and on a story, which has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// A story's kind (story, bug, chore); None leaves it alone.

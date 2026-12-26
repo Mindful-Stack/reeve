@@ -330,8 +330,9 @@
 	A template is the text a new initiative's or epic's brief starts from. The default template of a level is filled in
 	when someone starts a new initiative or epic in Reeve's form; they can pick another one or none. The <code>reeve</code>
 	command line starts from the default too when no brief is given. An initiative or epic created from a chat app, a
-	plan or an import starts empty. A template only fills the new brief: changing or removing a template changes no brief
-	that was made from it.
+	plan or an import starts empty. A brief that is still empty can be filled from a template later, by picking one in its
+	editor; the default is never filled in by itself then. A template only fills an empty brief: changing or removing a
+	template changes no brief that was made from it.
 </p>
 
 {#if notice}<Notice tone="error" ondismiss={() => (notice = null)}>{notice}</Notice>{/if}

@@ -2619,6 +2619,80 @@ async fn brief_templates_from_the_cli() {
     );
     assert_eq!(epic["value"]["brief"], "");
 
+    // 3b. A blank brief takes a template on an edit (GRA-917); one that is not blank refuses it: exit 1, validation,
+    // and nothing written.
+    let bare = created("bare", &["--no-template"]);
+    let bare_key = bare["key"].as_str().unwrap();
+    let filled = json(
+        &admin,
+        &[
+            "initiative",
+            "edit",
+            bare_key,
+            "--version",
+            &bare["version"].to_string(),
+            "--template",
+            "tech debt",
+        ],
+    );
+    assert_eq!(filled["value"]["brief"], "## Debt\n");
+    let again = &[
+        "initiative",
+        "edit",
+        bare_key,
+        "--version",
+        &filled["value"]["version"].to_string(),
+        "--template",
+        "Scenario",
+    ];
+    failed(&admin, again, 1, "validation");
+    let refused = out(&admin, again, None);
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stderr),
+        format!(
+            "error (Validation): the brief of {bare_key} is not blank: a template only fills a blank brief; edit the \
+             brief itself, or empty it first\n"
+        )
+    );
+    let kept = json(&admin, &["initiative", "show", bare_key]);
+    assert_eq!(
+        (&kept["value"]["brief"], &kept["value"]["version"]),
+        (&serde_json::json!("## Debt\n"), &filled["value"]["version"]),
+        "a refused edit wrote nothing"
+    );
+    // The epic form: an epic template, then an empty epic brief filled from it.
+    let slice = json(
+        &admin,
+        &[
+            "template",
+            "create",
+            "--level",
+            "epic",
+            "--name",
+            "Slice",
+            "--body",
+            "## Slice\n",
+        ],
+    );
+    let epic_filled = json(
+        &admin,
+        &[
+            "epic",
+            "edit",
+            epic["value"]["key"].as_str().unwrap(),
+            "--version",
+            &epic["value"]["version"].to_string(),
+            "--template",
+            "slice",
+        ],
+    );
+    assert_eq!(epic_filled["value"]["brief"], "## Slice\n");
+    text(
+        &admin,
+        &["template", "rm", &slice["value"]["id"].to_string()],
+    );
+
     // 4. Editing and removing the template leave the brief made from it alone.
     failed(
         &admin,

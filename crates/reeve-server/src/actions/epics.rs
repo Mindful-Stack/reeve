@@ -1,4 +1,4 @@
-use super::templates::{Start, starting_brief};
+use super::templates::{Start, edited_brief, starting_brief};
 use super::{Acting, Edited, FilterRef, resolve_edit, resolve_filter, resolve_opt};
 use crate::{error::AppError, state::AppState};
 use reeve_planning::{Epic, EpicMove};
@@ -105,6 +105,17 @@ pub(crate) async fn edit_epic(
 ) -> Result<(Edited<EpicDto, Epic>, Option<EpicMove>), AppError> {
     let key = state.handlers.resolve_ref(key, ItemType::Epic).await?;
     let initiative = resolve_edit(&state.handlers, b.initiative, ItemType::Initiative).await?;
+    // A named template fills a blank brief and nothing else (`templates::edited_brief`).
+    let brief = edited_brief(
+        state,
+        BriefTemplateLevel::Epic,
+        &key,
+        who.ctx.now,
+        b.version,
+        b.brief,
+        b.template.as_deref(),
+    )
+    .await?;
     let (written, moved) = state
         .handlers
         .edit_epic_reporting(
@@ -112,7 +123,7 @@ pub(crate) async fn edit_epic(
             &key,
             b.version,
             b.title,
-            b.brief,
+            brief,
             initiative,
             b.external_ref,
             &b.attachments,
