@@ -17,6 +17,11 @@ pub struct RecordStatus {
     pub superseded_by: Option<String>,
     /// The record's own `reversibility` (kb/ADR-0013 R2); absent when missing or unrecognised.
     pub reversibility: Option<Reversibility>,
+    /// Whether the status came from front matter. Only front matter carries an `id`, so a record without it (a Nygard
+    /// `## Status` file) is identified by its path alone and the checker does not compare ids for it.
+    pub has_front_matter: bool,
+    /// For a record without front matter: the numbers its file name and H1 carry, without leading zeros.
+    pub file_numbers: Vec<String>,
     pub commit: String,
 }
 
@@ -28,6 +33,10 @@ pub struct FrontMatter {
     pub superseded_by: Option<String>,
     /// The record's own `reversibility` (kb/ADR-0013 R2); absent when missing or unrecognised.
     pub reversibility: Option<Reversibility>,
+    /// See [`RecordStatus::has_front_matter`].
+    pub has_front_matter: bool,
+    /// See [`RecordStatus::file_numbers`].
+    pub file_numbers: Vec<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -42,6 +51,12 @@ pub enum RecordReadError {
     /// records it as not accepted instead of leaving the decision's last result in place.
     #[error("unparsable front matter in {path} at {commit}")]
     Unparsable { path: String, commit: String },
+    /// A file with no front matter and no `## Status` section: a fact about the record, posted as not accepted.
+    #[error("no front matter and no `## Status` section in {0}")]
+    NoStatus(String),
+    /// As `NoStatus`, once the file is known to exist at `commit`.
+    #[error("no front matter and no `## Status` section in {path} at {commit}")]
+    NoStatusAt { path: String, commit: String },
 }
 
 /// The git command `run` starts: never prompting, with a stable locale and literal pathspecs, killed when dropped.
@@ -163,15 +178,23 @@ pub async fn read_record(repo: &Path, path: &str) -> Result<RecordStatus, Record
         return Err(RecordReadError::NotFound);
     }
     let content = git(repo, &["show", &spec]).await?;
-    let fm = parse_front_matter(&content, path).map_err(|_| RecordReadError::Unparsable {
-        path: path.to_string(),
-        commit: commit.clone(),
+    let fm = parse_record(&content, path).map_err(|e| match e {
+        RecordReadError::NoStatus(_) => RecordReadError::NoStatusAt {
+            path: path.to_string(),
+            commit: commit.clone(),
+        },
+        _ => RecordReadError::Unparsable {
+            path: path.to_string(),
+            commit: commit.clone(),
+        },
     })?;
     Ok(RecordStatus {
         id: fm.id,
         status: fm.status,
         superseded_by: fm.superseded_by,
         reversibility: fm.reversibility,
+        has_front_matter: fm.has_front_matter,
+        file_numbers: fm.file_numbers,
         commit,
     })
 }
@@ -238,7 +261,492 @@ pub fn parse_front_matter(content: &str, path: &str) -> Result<FrontMatter, Reco
         status,
         superseded_by: text("superseded_by"),
         reversibility,
+        has_front_matter: true,
+        file_numbers: Vec::new(),
     })
+}
+
+/// The number in a linked record id (`kb/ADR-0004`, `ADR 4`): its last run of ASCII digits, without leading zeros.
+pub fn id_number(id: &str) -> Option<String> {
+    let head = id.trim_end_matches(|c: char| !c.is_ascii_digit());
+    // Counted in bytes: ASCII digits are one byte each, so the run starts on a character boundary.
+    let len = head.bytes().rev().take_while(u8::is_ascii_digit).count();
+    let run = &head[head.len() - len..];
+    (!run.is_empty()).then(|| strip_zeros(run))
+}
+
+/// JavaScript's `String.prototype.trim()`: WhiteSpace (tab, VT, FF, U+FEFF and the Unicode Zs category) and
+/// LineTerminator (LF, CR, U+2028, U+2029). Rust's `trim()` differs: it keeps U+FEFF and strips U+0085.
+fn js_trim(s: &str) -> &str {
+    s.trim_matches(|c: char| {
+        matches!(
+            c,
+            '\t' | '\u{b}' | '\u{c}' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+                ..='\u{200a}'
+                    | '\u{202f}'
+                    | '\u{205f}'
+                    | '\u{3000}'
+                    | '\u{feff}'
+                    | '\n'
+                    | '\r'
+                    | '\u{2028}'
+                    | '\u{2029}'
+        )
+    })
+}
+
+fn strip_zeros(digits: &str) -> String {
+    let t = digits.trim_start_matches('0');
+    if t.is_empty() { "0".into() } else { t.into() }
+}
+
+/// Reads a record's status: from its front matter when the file's first non-blank line opens one (`---`, or `+++`,
+/// which is then unsupported), and then it wins even when broken: the body is never read instead. Any other file is a
+/// legacy record, read as Lorekeeper reads one: the last line of its `## Status` section that opens with a status word.
+pub fn parse_record(content: &str, path: &str) -> Result<FrontMatter, RecordReadError> {
+    let body = content.strip_prefix('\u{feff}').unwrap_or(content);
+    if matches!(first_content_line(body), Some("---" | "+++")) {
+        return parse_front_matter(body.trim_start(), path);
+    }
+    let legacy = read_legacy(body);
+    if !legacy.found {
+        return Err(RecordReadError::NoStatus(path.into()));
+    }
+    // Accepted needs three readings to agree: the careful one, the same with nothing hidden by raw HTML, and
+    // Lorekeeper's plain one, which skips nothing. A later status line that any of them sees and the careful one hides
+    // cannot leave an earlier "Accepted" standing.
+    let (status, superseded_by) = match legacy.status.as_deref() {
+        Some("accepted") => match legacy.unhidden {
+            Some(unhidden) if unhidden.0 != "accepted" => unhidden,
+            Some(_) => match plain_status(body) {
+                Some(plain) => plain,
+                None => ("unknown".into(), None),
+            },
+            // The reading with nothing hidden has no status line: nothing confirms the accepted one.
+            None => ("unknown".into(), None),
+        },
+        Some(other) => (other.into(), legacy.superseded_by),
+        None => ("unknown".into(), None),
+    };
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let name_digits: String = name.chars().take_while(char::is_ascii_digit).collect();
+    let file_numbers = (!name_digits.is_empty())
+        .then(|| strip_zeros(&name_digits))
+        .into_iter()
+        .chain(legacy.h1_number)
+        .collect();
+    Ok(FrontMatter {
+        id: None,
+        status,
+        superseded_by,
+        reversibility: None,
+        has_front_matter: false,
+        file_numbers,
+    })
+}
+
+/// The first line with text once HTML comments are taken out (a comment-only line is not content).
+fn first_content_line(body: &str) -> Option<&str> {
+    let mut in_comment = false;
+    body.lines().find_map(|l| {
+        let t = strip_comments(l, &mut in_comment);
+        let t = t.trim();
+        (!t.is_empty()).then_some(l.trim())
+    })
+}
+
+/// Lorekeeper's reading of a legacy record (`baseStatus`), nothing skipped: the last line of the first `## Status`
+/// section (a heading at the start of the line, outside ``` or ~~~ lines) whose trimmed text opens with a status word,
+/// in any case. With the record it names for a superseded line.
+fn plain_status(content: &str) -> Option<(String, Option<String>)> {
+    let mut fenced = false;
+    let mut in_section = false;
+    let mut last = None;
+    for line in content.lines() {
+        if line.starts_with("```") || line.starts_with("~~~") {
+            fenced = !fenced;
+        }
+        if !fenced
+            && let Some(h) = line
+                .strip_prefix("## ")
+                .map(str::trim_end)
+                .filter(|h| !h.is_empty())
+        {
+            if in_section {
+                break;
+            }
+            in_section = h == "Status";
+            continue;
+        }
+        if in_section {
+            let t = js_trim(line);
+            let end = t
+                .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .unwrap_or(t.len());
+            let word = t[..end].to_ascii_lowercase();
+            if [
+                "proposed",
+                "accepted",
+                "rejected",
+                "superseded",
+                "deprecated",
+            ]
+            .contains(&word.as_str())
+            {
+                let by = (word == "superseded")
+                    .then(|| superseded_target(&t[end..]))
+                    .flatten();
+                last = Some((word, by));
+            }
+        }
+    }
+    last
+}
+
+#[derive(Default)]
+struct Legacy {
+    /// Whether a level-2 `Status` heading was found.
+    found: bool,
+    /// The status of the last status line; none when the section has no such line.
+    status: Option<String>,
+    superseded_by: Option<String>,
+    /// The same reading with nothing hidden by raw HTML: the last status line and the record it names.
+    unhidden: Option<(String, Option<String>)>,
+    h1_number: Option<String>,
+}
+
+/// Elements whose content a reader does not see as the record's text: a block (`<details>`, `<pre>`, `<div>`,
+/// `<table>`) until its end tag, and a raw-text element (`<script>`, `<style>`, `<textarea>`) up to its own end tag,
+/// with no comment or tag inside it.
+const BLOCK_TAGS: [&str; 4] = ["details", "pre", "div", "table"];
+const RAW_TEXT_TAGS: [&str; 3] = ["script", "style", "textarea"];
+
+/// Where the raw HTML read so far leaves a browser: inside a comment, a tag still being written (its attributes, and a
+/// quoted value with the quote), a raw-text element or open block elements. Markdown text there is hidden. Only raw HTML
+/// moves it: escaped text such as a paragraph's `-->` never closes a comment.
+#[derive(Default)]
+struct HtmlState {
+    comment: bool,
+    /// Inside a tag: `Some(None)` between attributes, `Some(Some(q))` inside a value quoted with `q`.
+    tag: Option<Option<u8>>,
+    /// The raw-text element the tag being written opens, entered at its `>`.
+    pending_raw: Option<&'static str>,
+    raw: Option<&'static str>,
+    depth: usize,
+}
+
+impl HtmlState {
+    fn hidden(&self) -> bool {
+        self.comment || self.tag.is_some() || self.raw.is_some() || self.depth > 0
+    }
+
+    /// Moves the state through one piece of raw HTML (a block's line or an inline tag), in order, any case. It scans
+    /// bytes, never slicing the text, so multi-byte characters anywhere cannot split: every pattern is ASCII.
+    fn feed(&mut self, html: &str) {
+        let lower = html.to_ascii_lowercase();
+        let b = lower.as_bytes();
+        let find = |from: usize, pat: &[u8]| {
+            b[from..]
+                .windows(pat.len())
+                .position(|w| w == pat)
+                .map(|j| from + j)
+        };
+        let mut i = 0;
+        while i < b.len() {
+            if self.comment {
+                let Some(j) = find(i, b"-->") else { return };
+                i = j + 3;
+                self.comment = false;
+            } else if let Some(quote) = self.tag {
+                match (quote, b[i]) {
+                    (Some(q), c) if c == q => self.tag = Some(None),
+                    (None, c @ (b'"' | b'\'')) => self.tag = Some(Some(c)),
+                    (None, b'>') => {
+                        self.tag = None;
+                        self.raw = self.pending_raw.take();
+                    }
+                    _ => {}
+                }
+                i += 1;
+            } else if let Some(tag) = self.raw {
+                let end = format!("</{tag}");
+                let Some(j) = find(i, end.as_bytes()) else {
+                    return;
+                };
+                i = j + end.len();
+                self.raw = None;
+                self.tag = Some(None);
+            } else {
+                let Some(j) = find(i, b"<") else { return };
+                if b[j..].starts_with(b"<!--") {
+                    self.comment = true;
+                    i = j + 4;
+                    continue;
+                }
+                let close = b.get(j + 1) == Some(&b'/');
+                let start = j + 1 + usize::from(close);
+                let len = b[start..]
+                    .iter()
+                    .position(|c| !c.is_ascii_alphanumeric() && *c != b'-')
+                    .unwrap_or(b.len() - start);
+                if len == 0 || !b[start].is_ascii_alphabetic() {
+                    i = j + 1;
+                    continue;
+                }
+                let tag = &b[start..start + len];
+                if BLOCK_TAGS.iter().any(|t| t.as_bytes() == tag) {
+                    self.depth = if close {
+                        self.depth.saturating_sub(1)
+                    } else {
+                        self.depth + 1
+                    };
+                } else if let Some(t) = RAW_TEXT_TAGS.iter().find(|t| t.as_bytes() == tag) {
+                    self.pending_raw = (!close).then_some(*t);
+                }
+                self.tag = Some(None);
+                i = start + len;
+            }
+        }
+    }
+}
+
+/// Reads the `## Status` section of a record without front matter with a CommonMark parser, so a status line is a line
+/// of a top-level paragraph as it renders: never inside code, a list, a quote or an HTML block, and never where raw HTML
+/// before it (a comment, `<details>`, `<textarea>`, an unfinished tag, ...) hides it. The section is the first ATX
+/// level-2 heading named Status (any case); the next level 1 or 2 heading ends it. A line keeps emphasis as `*`, a link
+/// as `[`..`]`, code in backticks and an inline tag as `<`, so none of those reads as a plain status word; an image's
+/// text and a comment add nothing, and a line that starts inside a link or image starts with `[`. The same lines read
+/// with nothing hidden give `unhidden`, so the caller can refuse an `Accepted` that only the HTML reading leaves standing.
+fn read_legacy(content: &str) -> Legacy {
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+    let mut out = Legacy::default();
+    let mut html = HtmlState::default();
+    let mut nest = 0usize;
+    let mut in_section = false;
+    // The lines of the paragraph or heading being read, as shown and with nothing hidden; reading is off outside one and
+    // inside a container. `links` counts open links and images, `images` open images.
+    let mut lines: Vec<(String, String)> = Vec::new();
+    let mut reading = false;
+    let mut heading_hidden = false;
+    let (mut links, mut images) = (0usize, 0usize);
+    for (event, range) in Parser::new(content).into_offset_iter() {
+        let hidden = html.hidden();
+        // Text is shown only outside hidden HTML; a marker (emphasis, link, code, tag) always is, so a construct opened
+        // in hidden HTML still keeps its text from reading as a status line once the HTML closes.
+        let mut push = |s: &str, marker: bool| {
+            if let Some((shown, all)) = lines.last_mut() {
+                if marker || !hidden {
+                    shown.push_str(s);
+                }
+                all.push_str(s);
+            }
+        };
+        match event {
+            Event::Start(Tag::List(_) | Tag::BlockQuote(_) | Tag::FootnoteDefinition(_)) => {
+                nest += 1
+            }
+            Event::End(TagEnd::List(_) | TagEnd::BlockQuote(_) | TagEnd::FootnoteDefinition) => {
+                nest = nest.saturating_sub(1);
+            }
+            Event::Start(Tag::Paragraph | Tag::Heading { .. }) => {
+                lines = vec![Default::default()];
+                reading = nest == 0;
+                heading_hidden = hidden;
+                (links, images) = (0, 0);
+            }
+            Event::End(TagEnd::Paragraph) => {
+                if reading && in_section {
+                    for (shown, all) in &lines {
+                        if let Some((status, by)) = status_line(shown) {
+                            out.status = Some(status);
+                            out.superseded_by = by;
+                        }
+                        if let Some(read) = status_line(all) {
+                            out.unhidden = Some(read);
+                        }
+                    }
+                }
+                reading = false;
+            }
+            Event::End(TagEnd::Heading(level)) => {
+                if reading && !heading_hidden {
+                    let level = level as usize;
+                    if level <= 2 && in_section {
+                        break;
+                    }
+                    let atx = content
+                        .get(range)
+                        .is_some_and(|h| h.trim_start_matches(' ').starts_with('#'));
+                    let title = lines
+                        .iter()
+                        .map(|(shown, _)| shown.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let title = title.trim();
+                    if atx && level == 1 && out.h1_number.is_none() {
+                        out.h1_number = title_number(title);
+                    }
+                    if atx && level == 2 && !out.found && title.eq_ignore_ascii_case("status") {
+                        in_section = true;
+                        out.found = true;
+                    }
+                }
+                reading = false;
+            }
+            _ if !reading => {
+                if let Event::Html(h) | Event::InlineHtml(h) = event {
+                    html.feed(&h);
+                }
+            }
+            Event::Text(t) if images == 0 => push(&t, false),
+            Event::Code(c) if images == 0 => {
+                push("`", true);
+                push(&c, false);
+                push("`", true);
+            }
+            Event::SoftBreak | Event::HardBreak => {
+                lines.push(Default::default());
+                if links > 0 {
+                    let (shown, all) = lines.last_mut().expect("just pushed");
+                    shown.push('[');
+                    all.push('[');
+                }
+            }
+            Event::Start(Tag::Emphasis | Tag::Strong | Tag::Strikethrough)
+            | Event::End(TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough) => {
+                push("*", true)
+            }
+            Event::Start(Tag::Link { .. }) => {
+                links += 1;
+                push("[", true);
+            }
+            Event::Start(Tag::Image { .. }) => {
+                links += 1;
+                images += 1;
+                push("[", true);
+            }
+            Event::End(TagEnd::Link) => {
+                links = links.saturating_sub(1);
+                push("]", true);
+            }
+            Event::End(TagEnd::Image) => {
+                links = links.saturating_sub(1);
+                images = images.saturating_sub(1);
+                push("]", true);
+            }
+            Event::InlineHtml(h) => {
+                // A comment, or a piece of one, adds no text; any other inline tag reads as `<`.
+                if !html.comment && !h.trim_start().starts_with("<!--") {
+                    push("<", true);
+                }
+                html.feed(&h);
+            }
+            Event::Html(h) => html.feed(&h),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// `line` without its HTML comments; `in_comment` carries a comment that is still open across lines.
+fn strip_comments(line: &str, in_comment: &mut bool) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    loop {
+        if *in_comment {
+            match rest.find("-->") {
+                Some(i) => {
+                    rest = &rest[i + 3..];
+                    *in_comment = false;
+                }
+                None => return out,
+            }
+        } else {
+            match rest.find("<!--") {
+                Some(i) => {
+                    out.push_str(&rest[..i]);
+                    rest = &rest[i + 4..];
+                    *in_comment = true;
+                }
+                None => {
+                    out.push_str(rest);
+                    return out;
+                }
+            }
+        }
+    }
+}
+
+/// The number a title opens with: `ADR-0004: x`, `ADR 4 - x` or `4. x`. A bare number counts only before `.` or `:`.
+fn title_number(title: &str) -> Option<String> {
+    let t = title.trim_start();
+    let (rest, adr) = match t.get(..3) {
+        Some(p) if p.eq_ignore_ascii_case("adr") => (&t[3..], true),
+        _ => (t, false),
+    };
+    let rest = rest.trim_start_matches(['-', ' ']);
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    let after = rest[digits.len()..].chars().next();
+    let ok = match after {
+        None => adr,
+        Some(c) => !c.is_alphanumeric() && (adr || matches!(c, '.' | ':')),
+    };
+    (!digits.is_empty() && ok).then(|| strip_zeros(&digits))
+}
+
+/// A status line: opens with one of the five words (after optional emphasis), which ends at whitespace, one of `.,;:!`
+/// or closing emphasis. Returns the lower-case status and, for a superseded line, the record it names.
+fn status_line(text: &str) -> Option<(String, Option<String>)> {
+    let t = text.trim().trim_start_matches(['*', '_']);
+    // A capital first letter: a hard-wrapped line of prose ("... has not yet\naccepted ...") is not a status line.
+    if !t.starts_with(|c: char| c.is_ascii_uppercase()) {
+        return None;
+    }
+    let end = t
+        .find(|c: char| !c.is_ascii_alphabetic())
+        .unwrap_or(t.len());
+    let word = t[..end].to_ascii_lowercase();
+    if ![
+        "proposed",
+        "accepted",
+        "superseded",
+        "deprecated",
+        "rejected",
+    ]
+    .contains(&word.as_str())
+    {
+        return None;
+    }
+    let rest = &t[end..];
+    if !rest
+        .chars()
+        .next()
+        .is_none_or(|c| c.is_whitespace() || matches!(c, '.' | ',' | ';' | ':' | '!' | '*' | '_'))
+    {
+        return None;
+    }
+    let by = (word == "superseded")
+        .then(|| superseded_target(rest))
+        .flatten();
+    Some((word, by))
+}
+
+/// The record after `by` in `Superseded 2026-12-01 by ADR-0009` (a link's text, or `ADR 9`); none without a number.
+fn superseded_target(rest: &str) -> Option<String> {
+    let lower = rest.to_ascii_lowercase();
+    let after = rest.get(lower.find(" by ")? + 4..)?.trim_start();
+    let after = after.strip_prefix('[').unwrap_or(after);
+    let is_id = |c: &char| c.is_alphanumeric() || matches!(c, '-' | '/' | '_');
+    let mut target: String = after.chars().take_while(is_id).collect();
+    if target.eq_ignore_ascii_case("adr") {
+        let tail = after
+            .get(target.len()..)
+            .unwrap_or("")
+            .trim_start_matches(' ');
+        let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
+        target = format!("{target} {digits}");
+    }
+    target.chars().any(|c| c.is_ascii_digit()).then_some(target)
 }
 
 #[cfg(test)]
@@ -619,6 +1127,21 @@ mod tests {
         );
     }
 
+    /// End to end through git: a Nygard file on the default branch reads as its status section says.
+    #[tokio::test]
+    async fn reads_a_nygard_record_from_the_default_branch() {
+        let f = repo_with(
+            P,
+            "# 31. Queue\n\n## Status\n\nAccepted.\n\n## Context\n\nProposed nothing.\n",
+        );
+        let r = read(&f, P).await.unwrap();
+        assert_eq!(
+            (r.status.as_str(), r.id, r.has_front_matter),
+            ("accepted", None, false)
+        );
+        assert_eq!(r.file_numbers, vec!["31", "31"]);
+    }
+
     #[test]
     fn front_matter_edge_cases() {
         let ok = parse_front_matter("\u{feff}---\nstatus: accepted\n---\nbody", "p").unwrap();
@@ -635,7 +1158,9 @@ mod tests {
                 id: None,
                 status: "superseded".into(),
                 superseded_by: Some("kb/ADR-9".into()),
-                reversibility: None
+                reversibility: None,
+                has_front_matter: true,
+                file_numbers: Vec::new()
             }
         );
         assert!(matches!(
@@ -643,5 +1168,685 @@ mod tests {
             Err(RecordReadError::FrontMatter(_))
         ));
         assert!(parse_front_matter("# no front matter\n", "p").is_err());
+    }
+
+    /// The status `content` (no front matter) reads as, or None when the file has no readable `## Status` section.
+    fn nygard(content: &str) -> Option<String> {
+        parse_record(content, "p").ok().map(|f| f.status)
+    }
+
+    /// GRA-578 criterion 1 and 2: the first word of the first paragraph under `## Status` is the status,
+    /// case-insensitively, ignoring trailing punctuation. Catches a reader that still demands front matter.
+    #[test]
+    fn nygard_status_is_the_first_word_of_the_status_paragraph() {
+        let doc = |p: &str| {
+            format!("# ADR 1: Queue\n\n## Status\n\n{p}\n\n## Context\n\nAccepted nonsense.\n")
+        };
+        for (para, want) in [
+            (
+                "Proposed. To be decided by the scraper owner (Emil Aronsson).",
+                "proposed",
+            ),
+            ("Accepted.", "accepted"),
+            ("ACCEPTED!", "accepted"),
+            ("Accepted, on 2026-12-01", "accepted"),
+            ("Superseded by ADR 7", "superseded"),
+            ("Deprecated", "deprecated"),
+            ("Rejected;", "rejected"),
+        ] {
+            assert_eq!(nygard(&doc(para)).as_deref(), Some(want), "{para}");
+        }
+        let f = parse_record(&doc("Accepted."), "p").unwrap();
+        assert!(!f.has_front_matter);
+        assert_eq!(f.id, None);
+    }
+
+    /// Criterion 2: anything else is `unknown`, never `accepted`. Catches a lenient match (substring, prefix, a later
+    /// word, a link) that would satisfy a required decision wrongly.
+    #[test]
+    fn nygard_status_that_is_not_one_of_the_five_is_unknown() {
+        let doc = |p: &str| format!("## Status\n\n{p}\n");
+        for para in [
+            "Not accepted",
+            "Maybe accepted",
+            "Accepted-ish",
+            "Acceptedly",
+            "Approved",
+            "Accepted?",
+            "Accepted(?)",
+            "[Accepted](https://example.com)",
+            "`Accepted`",
+            "<!-- Accepted -->",
+            "TBD",
+        ] {
+            assert_eq!(nygard(&doc(para)).as_deref(), Some("unknown"), "{para}");
+        }
+    }
+
+    /// An empty section (end of file, a blank line only, or straight into the next heading) has no paragraph: unknown.
+    #[test]
+    fn an_empty_status_section_is_unknown() {
+        for d in [
+            "## Status\n",
+            "## Status\n\n\n",
+            "## Status\n## Context\nAccepted\n",
+            "## Status\n\n## Context\n\nAccepted\n",
+        ] {
+            assert_eq!(nygard(d).as_deref(), Some("unknown"), "{d:?}");
+        }
+    }
+
+    /// B1: the last line of the section that opens with a status word wins (Lorekeeper's `baseStatus`), because the
+    /// team appends a line for each change. Catches a first-word reader that keeps a superseded record accepted.
+    #[test]
+    fn the_last_status_line_counts() {
+        let d = "## Status\n\nAccepted 2024-03-01\nSuperseded 2026-12-01 by ADR-0009\n";
+        assert_eq!(nygard(d).as_deref(), Some("superseded"));
+        assert_eq!(
+            nygard("## Status\n\nProposed.\n\nAccepted.\n").as_deref(),
+            Some("accepted")
+        );
+        assert_eq!(
+            nygard("## Status\nProposed\nAccepted\n").as_deref(),
+            Some("accepted")
+        );
+        assert_eq!(
+            nygard("## Status\n\nAccepted\n\nNotes: nothing\n").as_deref(),
+            Some("accepted")
+        );
+        // Prose lines between are not status lines; a sub-heading stays in the section, as in Lorekeeper.
+        let h = "## Status\n\nAccepted.\n\n### History\n\nSuperseded.\n\n## Context\n\nRejected.\n";
+        assert_eq!(nygard(h).as_deref(), Some("superseded"));
+    }
+
+    /// F1: the record reads accepted only when the plain reading (Lorekeeper's: the last line of the section that opens
+    /// with a status word, nothing skipped) agrees. Each row hides a later status line from the careful reading by a
+    /// markdown construct; the plain reading still sees it, so the record is never accepted on an earlier line.
+    #[test]
+    fn a_hidden_later_status_line_never_leaves_an_earlier_accepted() {
+        let mut bad = Vec::new();
+        for (d, want) in [
+            // A setext underline makes the whole paragraph a heading, so the section has no status line at all.
+            (
+                "## Status\n\nAccepted\nSuperseded 2026-12-01 by ADR-0009\n---\n",
+                "unknown",
+            ),
+            (
+                "## Status\n\nAccepted\n\nSuperseded 2026-12-01 by ADR-0009\n---\n",
+                "superseded",
+            ),
+            (
+                "## Status\n\nAccepted\n\nSee <table>x\nSuperseded 2026-12-01 by ADR-0009\n",
+                "superseded",
+            ),
+            (
+                "## Status\n\nAccepted\n\nUses `<!--` here\nSuperseded 2026-12-01 by ADR-0009\n",
+                "superseded",
+            ),
+            (
+                "## Status\n\nAccepted\n\ntext\n    Superseded 2026-12-01 by ADR-0009\n",
+                "superseded",
+            ),
+            (
+                "## Status\n\nAccepted\n\n<details>\n\nSuperseded 2026-12-01 by ADR-0009\n\n</details>\n",
+                "superseded",
+            ),
+            ("## Status\n\nProposed\n**Accepted**\n", "proposed"),
+        ] {
+            let got = parse_record(d, "p").unwrap().status;
+            if got != want {
+                bad.push(format!("{d:?}: {got}, want {want}"));
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+        let f = parse_record(
+            "## Status\n\nAccepted\n\nSuperseded by ADR-0009\n---\n",
+            "p",
+        )
+        .unwrap();
+        assert_eq!(f.superseded_by.as_deref(), Some("ADR-0009"));
+        // Both readings agree on a plain accepted record.
+        assert_eq!(
+            nygard("## Status\n\nAccepted.\n").as_deref(),
+            Some("accepted")
+        );
+    }
+
+    /// F2: a status line starts with a capital, so hard-wrapped prose ("... who has not yet\naccepted the design.")
+    /// does not count. Reeve is stricter than Lorekeeper here.
+    #[test]
+    fn a_lower_case_line_is_not_a_status_line() {
+        let d =
+            "## Status\n\nProposed. Waiting for the owner, who has not yet\naccepted the design.\n";
+        assert_eq!(nygard(d).as_deref(), Some("proposed"));
+        assert_eq!(
+            nygard("## Status\n\naccepted\n").as_deref(),
+            Some("unknown")
+        );
+        assert_eq!(
+            nygard("## Status\n\nACCEPTED\n").as_deref(),
+            Some("accepted")
+        );
+    }
+
+    /// N1: a comment before the front matter does not make the file a legacy record.
+    #[test]
+    fn a_comment_before_front_matter_does_not_hide_it() {
+        let d = "<!-- generated -->\n---\nstatus: proposed\n---\n## Status\n\nAccepted.\n";
+        assert!(matches!(
+            parse_record(d, "p"),
+            Err(RecordReadError::FrontMatter(_))
+        ));
+    }
+
+    /// N4: "Superseded ... by <id>" names the successor.
+    #[test]
+    fn a_superseded_line_names_its_successor() {
+        let by = |d: &str| parse_record(d, "p").unwrap().superseded_by;
+        assert_eq!(
+            by("## Status\n\nAccepted\nSuperseded 2026-12-01 by ADR-0009\n").as_deref(),
+            Some("ADR-0009")
+        );
+        assert_eq!(
+            by("## Status\n\nSuperseded by [ADR-0009](0009.md).\n").as_deref(),
+            Some("ADR-0009")
+        );
+        assert_eq!(
+            by("## Status\n\nSuperseded by ADR 9\n").as_deref(),
+            Some("ADR 9")
+        );
+        assert_eq!(by("## Status\n\nSuperseded by the new design\n"), None);
+        assert_eq!(by("## Status\n\nSuperseded\n"), None);
+        assert_eq!(by("## Status\n\nSuperseded by ADR-0009\nAccepted\n"), None);
+    }
+
+    /// S1: comments and raw HTML blocks are not read, for headings or for status lines.
+    #[test]
+    fn comments_and_html_blocks_are_not_read() {
+        for d in [
+            "## Status\n\nProposed.\n\n<!--\nAccepted.\n-->\n",
+            "## Status\n\nProposed.\n<!-- Accepted. -->\n",
+            "## Status\n\nProposed. <!-- Accepted --> more\n",
+            "## Status\n\nProposed.\n\n<details>\n<summary>old</summary>\n\nAccepted.\n\n</details>\n",
+            "## Status\n\nProposed.\n\n<pre>\nAccepted.\n</pre>\n",
+            "## Status\n\nProposed.\n\n<DETAILS><div>\nAccepted.\n</div></DETAILS>\n",
+        ] {
+            assert_eq!(nygard(d).as_deref(), Some("proposed"), "{d:?}");
+        }
+        for d in [
+            "<!--\n## Status\n\nAccepted.\n-->\n",
+            "<details>\n\n## Status\n\nAccepted.\n\n</details>\n",
+        ] {
+            assert_eq!(nygard(d), None, "{d:?}");
+        }
+        // Text after a closed comment and after a closed block is read again.
+        assert_eq!(
+            nygard("## Status\n\n<!-- x -->\nAccepted.\n").as_deref(),
+            Some("accepted")
+        );
+        assert_eq!(
+            nygard("## Status\n\n<details>\nx\n</details>\n\nAccepted.\n").as_deref(),
+            Some("accepted")
+        );
+    }
+
+    /// S2: indented code (four spaces or a tab) is not a status line.
+    #[test]
+    fn indented_code_is_not_read() {
+        assert_eq!(
+            nygard("## Status\n\nProposed.\n\n    Accepted.\n").as_deref(),
+            Some("proposed")
+        );
+        assert_eq!(
+            nygard("## Status\n\nProposed.\n\n\tAccepted.\n").as_deref(),
+            Some("proposed")
+        );
+        assert_eq!(
+            nygard("## Status\n\nProposed.\n\n   Accepted.\n").as_deref(),
+            Some("accepted")
+        );
+    }
+
+    /// S3: a file whose first non-blank line opens front matter (`---`, or `+++` for TOML) is never read as a legacy
+    /// record, even when that front matter is broken or unsupported.
+    #[test]
+    fn a_file_that_opens_with_front_matter_never_falls_back_to_the_body() {
+        let ok = parse_record(
+            "\n\n---\nstatus: proposed\n---\n## Status\n\nAccepted.\n",
+            "p",
+        )
+        .unwrap();
+        assert_eq!(ok.status, "proposed");
+        for d in [
+            "+++\nstatus = \"proposed\"\n+++\n## Status\n\nAccepted.\n",
+            "\n+++\n+++\n## Status\n\nAccepted.\n",
+            "\n---\nstatus: [\n---\n## Status\n\nAccepted.\n",
+            "\u{feff}\n---\nid: a\n---\n## Status\n\nAccepted.\n",
+        ] {
+            assert!(
+                matches!(parse_record(d, "p"), Err(RecordReadError::FrontMatter(_))),
+                "{d:?}"
+            );
+        }
+    }
+
+    /// S4: a legacy record carries the numbers of its file name and its H1, for the id comparison.
+    #[test]
+    fn a_legacy_record_carries_the_numbers_of_its_name_and_title() {
+        let nums = |d: &str, p: &str| parse_record(d, p).unwrap().file_numbers;
+        let d = "# ADR-0004: Queue\n\n## Status\n\nAccepted\n";
+        assert_eq!(nums(d, "docs/adr/0004-queue.md"), vec!["4", "4"]);
+        assert_eq!(
+            nums("# 7. Queue\n## Status\nAccepted\n", "docs/7-q.md"),
+            vec!["7", "7"]
+        );
+        assert_eq!(
+            nums("# ADR 12 - Queue\n## Status\nAccepted\n", "queue.md"),
+            vec!["12"]
+        );
+        assert_eq!(
+            nums("# 2026 plan\n## Status\nAccepted\n", "queue.md"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            nums("# Queue\n## Status\nAccepted\n", "0000-q.md"),
+            vec!["0"]
+        );
+        assert!(
+            parse_record("---\nstatus: accepted\n---\n", "0004-q.md")
+                .unwrap()
+                .file_numbers
+                .is_empty()
+        );
+        assert_eq!(id_number("kb/ADR-0004").as_deref(), Some("4"));
+        assert_eq!(id_number("ADR 4").as_deref(), Some("4"));
+        assert_eq!(id_number("gss"), None);
+    }
+
+    /// Codex r119 #1: a multi-byte character right before the number (`ADR–12`, an en dash) is read, not sliced
+    /// inside. Catches a scan that steps one byte past a non-digit and panics, aborting the whole scheduled run.
+    #[test]
+    fn an_id_with_a_multibyte_character_before_its_number_is_read() {
+        assert_eq!(id_number("ADR\u{2013}12").as_deref(), Some("12"));
+        assert_eq!(id_number("ADR\u{2013}0012\u{2013}x").as_deref(), Some("12"));
+        assert_eq!(id_number("\u{e9}7").as_deref(), Some("7"));
+        assert_eq!(id_number("ADR\u{2013}"), None);
+        assert_eq!(id_number("\u{663}"), None);
+    }
+
+    /// Codex r119 #2: the plain reading trims as JavaScript's `String.prototype.trim()` does (Lorekeeper's
+    /// `baseStatus`): WhiteSpace (tab, VT, FF, U+FEFF and the Zs category) and LineTerminator (LF, CR, U+2028,
+    /// U+2029). Catches Rust's `trim()`, which keeps U+FEFF (so a BOM-led `Superseded` line is missed and an earlier
+    /// `Accepted` stands) and strips U+0085, which JavaScript keeps.
+    #[test]
+    fn the_plain_reading_trims_as_javascript_does() {
+        let doc = |ws: &str| format!("## Status\n\nAccepted\n{ws}Superseded by ADR-0009{ws}\n");
+        let trimmed = [
+            "\t", "\u{b}", "\u{c}", " ", "\u{a0}", "\u{1680}", "\u{2000}", "\u{2005}", "\u{200a}",
+            "\u{202f}", "\u{205f}", "\u{3000}", "\u{feff}", "\u{2028}", "\u{2029}", "\r",
+        ];
+        for ws in trimmed {
+            assert_eq!(
+                plain_status(&doc(ws)),
+                Some(("superseded".into(), Some("ADR-0009".into()))),
+                "{ws:?} is trimmed by JavaScript"
+            );
+        }
+        for ws in ["\u{85}", "\u{180e}", "\u{200b}"] {
+            assert_eq!(
+                plain_status(&doc(ws)),
+                Some(("accepted".into(), None)),
+                "{ws:?} is not trimmed by JavaScript"
+            );
+        }
+        // The parity fixture through the whole reading: the careful reading skips the BOM-led line, the plain one sees
+        // it, so the record is superseded, as Lorekeeper reads it.
+        let f = parse_record(
+            "## Status\n\nAccepted\n\u{feff}Superseded by ADR-0009\n",
+            "p",
+        )
+        .unwrap();
+        assert_eq!(
+            (f.status.as_str(), f.superseded_by.as_deref()),
+            ("superseded", Some("ADR-0009"))
+        );
+    }
+
+    /// Codex r119 #3: a CommonMark type-1 HTML block (`<script>`, `<pre>`, `<style>`, `<textarea>`, any case, with or
+    /// without attributes) runs to the line holding any of their end tags, and nothing in it is a status line. Catches
+    /// a reader that knows only some block tags and reads `Accepted` inside a `<textarea>`.
+    #[test]
+    fn a_type_one_html_block_is_not_read() {
+        for d in [
+            "## Status\n\nProposed\n\n<textarea>\nAccepted\n</textarea>\n",
+            "## Status\n\nProposed\n<TEXTAREA rows=3>\nAccepted\n</TextArea>\n",
+            "## Status\n\nProposed\n\n<textarea\nAccepted\n</textarea>\n",
+            "## Status\n\nProposed\n\n<script type=\"x\">\nAccepted\n\nAccepted\n</script>\n",
+            "## Status\n\nProposed\n\n<style>\n<!--\nAccepted\n</style>\n",
+            "## Status\n\nProposed\n\n<pre>\n\nAccepted\n</pre>\n",
+            "## Status\n\nProposed\n\n  <textarea>\nAccepted\n</style> ends it too\n",
+        ] {
+            assert_eq!(nygard(d).as_deref(), Some("proposed"), "{d:?}");
+        }
+        // The block ends on the line with the end tag, so the next line is read again; `<textareas>` opens nothing.
+        assert_eq!(
+            nygard("## Status\n\n<textarea>x</textarea>\nAccepted\n").as_deref(),
+            Some("accepted")
+        );
+        assert_eq!(
+            nygard("## Status\n\n<textarea>\nx\n</textarea>\n\nAccepted\n").as_deref(),
+            Some("accepted")
+        );
+        assert_eq!(
+            nygard("## Status\n\n<textareas>\n\nAccepted\n").as_deref(),
+            Some("accepted")
+        );
+    }
+
+    /// Codex r119 round 2: HTML state carries on past a raw block's closing tag (a comment or `<details>` opened on that
+    /// line hides what follows), and a raw block inside a list item or quote hides its lines too. Catches a line scanner
+    /// that drops the rest of the closing line and sees no raw block behind a container marker.
+    #[test]
+    fn html_after_a_raw_block_and_raw_blocks_in_containers_hide_status_lines() {
+        let mut bad = Vec::new();
+        for s in [
+            "<pre>example</pre> <!-- previous status\nAccepted\n-->",
+            "<pre>example</pre><details>\nAccepted\n</details>",
+            "<pre>example</pre><details>\n\nAccepted\n",
+            "- <textarea>\n  Accepted\n  </textarea>",
+            "> <textarea>\n> Accepted\n> </textarea>",
+            "1. <pre>\n   Accepted\n   </pre>",
+            "<pre>\n<textarea>\n</textarea>\nAccepted\n</pre>",
+            "- Superseded by ADR-0009",
+            "Proposed <!-- old\nAccepted\n-->",
+        ] {
+            let d = format!("## Status\n\nProposed\n\n{s}\n");
+            let got = nygard(&d);
+            if got.as_deref() != Some("proposed") {
+                bad.push(format!("{s:?}: {got:?}"));
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+        // `<!--` inside `<script>` is script text, not a comment: the line after the script is read.
+        assert_eq!(
+            nygard("## Status\n\nProposed\n\n<script>\n<!--\n</script>\n\nAccepted\n").as_deref(),
+            Some("accepted")
+        );
+    }
+
+    /// Codex r119 round 3: three ways the parser-based reading accepted a record that is not accepted. A line break
+    /// inside an image or link does not start a status line; tag-shaped text in a quoted attribute is not a tag; an
+    /// inline comment adds no text, so it neither breaks a status word nor a title number. And a later status line that
+    /// only the HTML tracker hides still keeps an earlier `Accepted` from standing.
+    #[test]
+    fn inline_constructs_and_html_attributes_never_produce_a_false_accepted() {
+        let read = |d: &str| {
+            let f = parse_record(d, "0031-q.md").unwrap();
+            (f.status, f.superseded_by)
+        };
+        let sup = ("superseded".to_string(), Some("ADR-0009".to_string()));
+        let mut bad = Vec::new();
+        for (d, want) in [
+            (
+                "## Status\n\nProposed\n\n![old diagram\n    Accepted\n](old.png)\n",
+                ("proposed".to_string(), None),
+            ),
+            (
+                "## Status\n\nProposed\n\n[see\nAccepted\n](x.md)\n",
+                ("proposed".to_string(), None),
+            ),
+            (
+                "## Status\n\nAccepted\n\n<pre title=\"<div>\">x</pre>\n\n**Superseded** by ADR-0009\n",
+                sup.clone(),
+            ),
+            (
+                "## Status\n\nAccepted\n\n**Superseded<!-- date -->** by ADR-0009\n",
+                sup.clone(),
+            ),
+            (
+                "## Status\n\nAccepted\n\n<div>\n\n**Superseded** by ADR-0009\n",
+                sup.clone(),
+            ),
+            (
+                "## Status\n\nAccepted\n\n<div title=\"x\n\n**Superseded** by ADR-0009\n",
+                sup.clone(),
+            ),
+        ] {
+            let got = read(d);
+            if got != want {
+                bad.push(format!("{d:?}: {got:?}, want {want:?}"));
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+        let nums = parse_record(
+            "# <!-- generated --> 32. Queue\n\n## Status\n\nAccepted\n",
+            "0031-q.md",
+        )
+        .unwrap()
+        .file_numbers;
+        assert_eq!(nums, vec!["31", "32"]);
+    }
+
+    /// Codex r119 round 4 #1: raw HTML with multi-byte text (in an attribute, a comment, a tag name, after `<`) is read,
+    /// never sliced inside a character. Catches a byte scan that steps into the middle of `é` and panics, which would
+    /// abort the scheduled check before it posts anything.
+    #[test]
+    fn multibyte_html_never_panics() {
+        let d = "## Status\n\nAccepted\n\n<pre title=\"caf\u{e9}\">x</pre>\n\n**Superseded** by ADR-0009\n";
+        let f = parse_record(d, "p").unwrap();
+        assert_eq!(
+            (f.status.as_str(), f.superseded_by.as_deref()),
+            ("superseded", Some("ADR-0009"))
+        );
+        let fragments = [
+            "<pre title=\"\u{e9}<div>\">x</pre>",
+            "<div title='\u{2013}\u{1f600}'>",
+            "<\u{e9}>",
+            "</\u{e9}",
+            "<!-- \u{e9}\u{2013} -->",
+            "<script>\u{e9}</scr\u{e9}ipt>",
+            "<textarea>\u{1f600}\n</textarea>",
+            "<details \u{e9}=\u{e9}>",
+            "\u{e9}<",
+            "<p\u{e9}",
+        ];
+        let wides = ["\u{e9}", "\u{2013}", "\u{1f600}", "\u{feff}", "a\u{300}"];
+        for frag in fragments {
+            for w in wides {
+                for d in [
+                    format!("## Status\n\nProposed\n\n{frag}{w}\n\nAccepted\n"),
+                    format!("## Status\n\nProposed {w}{frag}{w} x\n"),
+                    format!("# {w}{frag} 3. T\n\n## Status\n\n{w}{frag}\n"),
+                    format!("## Status\n\n- {frag}\n  {w}\n\n[{w}{frag}\n{w}](x)\n"),
+                    format!(
+                        "# ADR{w}3{w}: T\n\n## Status\n\nAccepted{w}\nSuperseded{w} by {w}ADR{w}9 by [{w}\n{w}Rejected by ADR {w}\n"
+                    ),
+                    format!("{w}## Status\n\n{w}Proposed\n\u{feff}{w}Superseded by\n"),
+                ] {
+                    let _ = parse_record(&d, "0003-t.md");
+                }
+            }
+        }
+    }
+
+    /// Codex r119 round 4 #2: an `Accepted` stands only when the reading with nothing hidden also ends on accepted; when
+    /// that reading has no status line at all, the record is unknown. And a link opened in hidden HTML still keeps its
+    /// text from reading as a status line once the HTML closes.
+    #[test]
+    fn an_unconfirmed_accepted_is_unknown() {
+        let d =
+            "## Status\n\n<details>\nAccepted\n\n[old</details>Accepted only in draft](old.md)\n";
+        assert_eq!(nygard(d).as_deref(), Some("unknown"));
+        let d =
+            "## Status\n\n<details>\n\nAccepted\n\n[old</details>Accepted only in draft](old.md)\n";
+        assert_eq!(nygard(d).as_deref(), Some("unknown"));
+    }
+
+    /// N3: neither front matter nor a Status section is its own reading, not "unparsable front matter".
+    #[test]
+    fn a_file_with_neither_front_matter_nor_a_status_section_says_so() {
+        for d in ["", "# T\n\nbody\n", "# T\n\n### Status\n\nAccepted.\n"] {
+            assert!(
+                matches!(parse_record(d, "p"), Err(RecordReadError::NoStatus(_))),
+                "{d:?}"
+            );
+        }
+    }
+
+    /// N1 and N2: a setext underline ends the section (and the paragraph it underlines is the heading, not status lines); a
+    /// backtick fence's info string cannot hold a backtick, so such a line is text; a thematic break is not setext.
+    #[test]
+    fn setext_headings_and_odd_fences() {
+        assert_eq!(
+            nygard("## Status\n\nProposed.\n\nAccepted\n---\n").as_deref(),
+            Some("proposed")
+        );
+        assert_eq!(
+            nygard("## Status\n\nProposed.\n\nContext\n=======\nAccepted\n").as_deref(),
+            Some("proposed")
+        );
+        assert_eq!(
+            nygard("## Status\n\nAccepted.\n\n---\n\nSuperseded\n").as_deref(),
+            Some("superseded")
+        );
+        assert_eq!(
+            nygard("``` `x`\n## Status\n\nProposed.\n").as_deref(),
+            Some("proposed")
+        );
+        // Lorekeeper's plain reading takes that line for a fence, so the record is not accepted.
+        assert_eq!(
+            nygard("``` `x`\n## Status\n\nAccepted.\n").as_deref(),
+            Some("unknown")
+        );
+        assert_eq!(nygard("~~~ `x`\n## Status\n\nAccepted.\n"), None);
+    }
+
+    /// Hostile headings: a `## Status` inside a fence is example text; `### Status` is another level; `## Status: x`
+    /// and `## Status of x` are other headings; an indented four spaces is code. A file with none of them has no
+    /// status section at all, which stays an unreadable record (as before), not an unknown status.
+    #[test]
+    fn only_a_real_level_two_status_heading_counts() {
+        for d in [
+            "# T\n\n```\n## Status\n\nAccepted.\n```\n",
+            "# T\n\n~~~md\n## Status\n\nAccepted.\n~~~\n",
+            "# T\n\n### Status\n\nAccepted.\n",
+            "# T\n\n# Status\n\nAccepted.\n",
+            "# T\n\n## Status: accepted\n\nAccepted.\n",
+            "# T\n\n## Statuses\n\nAccepted.\n",
+            "# T\n\n    ## Status\n\nAccepted.\n",
+        ] {
+            assert_eq!(nygard(d), None, "{d:?}");
+        }
+    }
+
+    /// A fence that opens before the real heading and closes after it must not hide it, and a real heading after a
+    /// closed fence must still be found.
+    #[test]
+    fn a_status_heading_after_a_closed_fence_is_found() {
+        let d = "```\n## Status\n\nAccepted.\n```\n\n## Status\n\nProposed.\n";
+        assert_eq!(nygard(d).as_deref(), Some("proposed"));
+        // An unclosed fence swallows the rest of the file, as markdown renders it.
+        assert_eq!(nygard("```\n## Status\n\nAccepted.\n"), None);
+        // A longer closing fence closes; a shorter or different one does not.
+        assert_eq!(nygard("````\n```\n## Status\n\nAccepted.\n````\n"), None);
+    }
+
+    /// Heading forms the careful reading accepts (lower case, up to three leading spaces, closing hashes) read a
+    /// non-accepted status as written, but never `accepted`: Lorekeeper's plain reading wants `## Status` exactly, so
+    /// the two disagree and the record reads unknown. CRLF, a byte-order mark and a three-space status line agree.
+    #[test]
+    fn heading_and_line_ending_variants_are_read() {
+        for d in [
+            "## Status\r\n\r\nAccepted.\r\n\r\n## Context\r\n",
+            "\u{feff}# T\n\n## Status\n\nAccepted.\n",
+            "## Status\n\n   Accepted.\n",
+        ] {
+            assert_eq!(nygard(d).as_deref(), Some("accepted"), "{d:?}");
+        }
+        for h in ["## status", "   ## Status  ", "## Status ##"] {
+            assert_eq!(
+                nygard(&format!("{h}\n\nProposed.\n")).as_deref(),
+                Some("proposed"),
+                "{h:?}"
+            );
+            assert_eq!(
+                nygard(&format!("{h}\n\nAccepted.\n")).as_deref(),
+                Some("unknown"),
+                "{h:?}"
+            );
+        }
+    }
+
+    /// Emphasis around the word is formatting for a non-accepted status, and `**Not accepted**` is not a status line.
+    /// An emphasised `Accepted` is not seen by Lorekeeper's plain reading, so it never reads accepted.
+    #[test]
+    fn emphasis_around_the_status_word_is_ignored() {
+        assert_eq!(
+            nygard("## Status\n\n**Proposed**\n").as_deref(),
+            Some("proposed")
+        );
+        assert_eq!(
+            nygard("## Status\n\n_Rejected_.\n").as_deref(),
+            Some("rejected")
+        );
+        assert_eq!(
+            nygard("## Status\n\n**Accepted**\n").as_deref(),
+            Some("unknown")
+        );
+        assert_eq!(
+            nygard("## Status\n\n_Accepted_.\n").as_deref(),
+            Some("unknown")
+        );
+        assert_eq!(
+            nygard("## Status\n\n**Not accepted**\n").as_deref(),
+            Some("unknown")
+        );
+    }
+
+    /// Criterion 3: front matter, when present, wins, including when it is broken or the body has a status section.
+    /// Catches a fallback that reads the body when front matter has no status.
+    #[test]
+    fn front_matter_wins_over_a_status_section() {
+        let f = parse_record(
+            "---\nid: a\nstatus: proposed\n---\n## Status\n\nAccepted.\n",
+            "p",
+        )
+        .unwrap();
+        assert_eq!(f.status, "proposed");
+        assert!(f.has_front_matter);
+        // With a byte-order mark the file still opens with front matter. Catches a BOM that hides it.
+        let bom = parse_record(
+            "\u{feff}---\nid: a\nstatus: proposed\n---\n## Status\n\nAccepted.\n",
+            "p",
+        )
+        .unwrap();
+        assert_eq!(
+            (bom.status.as_str(), bom.has_front_matter),
+            ("proposed", true)
+        );
+        for broken in [
+            "---\nid: a\n---\n## Status\n\nAccepted.\n",
+            "---\nstatus: accepted\n## Status\n\nAccepted.\n",
+        ] {
+            assert!(
+                matches!(
+                    parse_record(broken, "p"),
+                    Err(RecordReadError::FrontMatter(_))
+                ),
+                "{broken:?}"
+            );
+        }
+    }
+
+    /// A very long file (a megabyte of text before and after, thousands of fences) is read in one linear pass.
+    #[test]
+    fn a_very_long_file_is_read() {
+        let filler = "lorem ipsum dolor sit amet\n".repeat(40_000);
+        let d = format!("# T\n{filler}\n## Status\n\nAccepted.\n\n{filler}");
+        assert_eq!(nygard(&d).as_deref(), Some("accepted"));
+        let fences = "```\n".repeat(50_000);
+        assert_eq!(nygard(&fences), None);
+        let long_line = format!("## Status\n\n{}\n", "x".repeat(2_000_000));
+        assert_eq!(nygard(&long_line).as_deref(), Some("unknown"));
     }
 }
