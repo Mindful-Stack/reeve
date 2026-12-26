@@ -170,7 +170,8 @@ pub enum Story {
         #[arg(required = true, num_args = 1.., value_parser = clap::value_parser!(u32).range(1..))]
         positions: Vec<u32>,
         /// The version of the story whose numbering you read the positions from (agents: always pass it). Omitted, the
-        /// current story is read and its version used, which skips optimistic concurrency.
+        /// positions are taken against the latest numbering, read just before the write; a concurrent edit after that
+        /// read still makes the write a conflict.
         #[arg(long)]
         version: Option<i64>,
     },
@@ -183,7 +184,8 @@ pub enum Story {
         #[arg(required = true, num_args = 1.., value_parser = clap::value_parser!(u32).range(1..))]
         positions: Vec<u32>,
         /// The version of the story whose numbering you read the positions from (agents: always pass it). Omitted, the
-        /// current story is read and its version used, which skips optimistic concurrency.
+        /// positions are taken against the latest numbering, read just before the write; a concurrent edit after that
+        /// read still makes the write a conflict.
         #[arg(long)]
         version: Option<i64>,
     },
@@ -730,7 +732,10 @@ async fn tick(
             ..
         } = &mut out
     {
-        message.push_str(" (the story changed while ticking; re-run to retry)");
+        message.push_str(&format!(
+            " (the story changed while ticking; re-read it with `reeve story show {key}`, confirm the positions, and \
+             retry with --version set to the version from that read)"
+        ));
     }
     Ok(finish(out, json, crate::render::story))
 }

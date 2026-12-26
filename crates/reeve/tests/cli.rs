@@ -570,15 +570,23 @@ fn story_check_on_a_story_without_criteria_says_so() {
     assert!(err.contains("TST-1 has no criteria"), "{err}");
 }
 
-/// Zero, a non-number and no position at all are usage errors (exit 1) before any request; a repeated position is a
+/// Zero, a non-number and no position at all are usage errors (exit 1) from the argument parser, with no request sent:
+/// a parser that let `0` through would send the read, and the recorder would see it. A repeated position is a
 /// validation error, with only the read sent.
 #[test]
 fn story_check_rejects_zero_non_numbers_and_duplicates() {
-    for bad in [["0"].as_slice(), &["x"], &[]] {
+    for (bad, diagnostic) in [
+        (["0"].as_slice(), "invalid value '0' for '<POSITIONS>...'"),
+        (&["x"], "invalid value 'x' for '<POSITIONS>...'"),
+        (&[], "required arguments were not provided"),
+    ] {
         let mut a = vec!["story", "check", "TST-1"];
         a.extend(bad);
-        let out = reeve_at("http://127.0.0.1:1", &a);
+        let (out, arrived) = run_recorded(story_with_criteria(7, [false; 3]), &a);
+        assert!(arrived.is_empty(), "{bad:?} sent {arrived:?}");
         assert_eq!(out.status.code(), Some(1), "{bad:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(diagnostic), "{bad:?}: {err}");
     }
     let (out, arrived) = run_recorded(
         story_with_criteria(7, [false; 3]),
@@ -607,7 +615,8 @@ fn a_stale_version_is_a_conflict_even_with_a_position_out_of_range() {
 }
 
 /// A conflict on the write is reported as `story mv` reports one when the version was not given: `conflict`, exit 1,
-/// the current version, and a hint to re-run.
+/// the current version, and a hint to re-read the story and confirm the positions before retrying with that read's
+/// version (a bare re-run could tick a criterion inserted at the same position in the meantime).
 #[test]
 fn story_check_reports_a_conflict_like_other_edits() {
     let (url, server) = serve(vec![
@@ -632,7 +641,10 @@ fn story_check_reports_a_conflict_like_other_edits() {
         v["message"]
             .as_str()
             .unwrap()
-            .contains("the story changed while ticking; re-run to retry"),
+            .contains(
+                "the story changed while ticking; re-read it with `reeve story show TST-1`, confirm the positions, \
+                 and retry with --version set to the version from that read"
+            ),
         "{v}"
     );
 }
