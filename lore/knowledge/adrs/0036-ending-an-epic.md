@@ -44,7 +44,7 @@ We decided that an epic closes with a resolution of its own, `completed`, `dropp
 
 - **R1** Closing an epic MUST record its resolution, who closed it and when; a `merged` closing MUST name another open epic, and no other resolution MAY name one.
 - **R2** Closing MUST be refused, naming them, while the epic has stories that are not done, unless the close is a merge asked to move them into the epic it names.
-- **R3** A closed epic MUST NOT take a new story, by create, by edit or by import; a story already under it stays editable.
+- **R3** Creating, editing or importing a story into an epic that is already closed MUST be refused; a story already under it stays editable. The check is a plain read, so it does not cover a story placed while the close is being written.
 - **R4** Closing MUST NOT change any story's delivery state or resolution, and MUST NOT add a delivery rule.
 - **R5** Reopening MUST clear the whole closing, the merge target included; stories a merge moved MUST stay where they went.
 - **R6** A closed epic MUST stay readable by key and findable by search; lists MAY leave it out unless asked for closed ones.
@@ -52,7 +52,7 @@ We decided that an epic closes with a resolution of its own, `completed`, `dropp
 ## Consequences
 - Finished and merged epics drop out of the default lists and pickers, and the closing says why.
 - The refusals `epic_has_open_stories` (naming the stories) and `epic_closed` join the wire contract as refusals of their own (exit 2).
-- R3 is a plain check, not a lock: a story placed in the same instant as a close can land in the closed epic. It stays visible there and is moved, or the epic reopened, by hand.
+- R3 is a plain check, not a lock. A story placed into an epic while a close or a merge is being written can stay under the closed epic, and a successful merge does not report it; `reeve story ls --epic <closed epic>` shows it, and it is moved, or the epic reopened, by hand.
 - A rollback past the migration loses every closing made since the restored backup.
 - The web client cannot close or reopen an epic yet; it only shows a closing.
 
