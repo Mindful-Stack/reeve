@@ -343,15 +343,17 @@ async fn only_the_author_edits_or_removes_through_the_api() {
         Some(json!({"body": "admin's"})),
     )
     .await;
+    // The refusal says why, so the caller is not told to sign in again.
+    let why = Some("only the comment's author can change it");
     assert_eq!(
-        (st, body["code"].as_str()),
-        (403, Some("forbidden")),
+        (st, body["code"].as_str(), body["message"].as_str()),
+        (403, Some("forbidden"), why),
         "{body}"
     );
     let (st, body) = call(&h.app, Some(&h.admin_token), "DELETE", &path, None).await;
     assert_eq!(
-        (st, body["code"].as_str()),
-        (403, Some("forbidden")),
+        (st, body["code"].as_str(), body["message"].as_str()),
+        (403, Some("forbidden"), why),
         "{body}"
     );
     let cs = api(&h, &h.admin_token, &format!("/api/v1/items/{s}/comments")).await;
@@ -421,7 +423,7 @@ async fn only_the_author_edits_or_removes_through_the_api() {
     // An admin reading the item still does not see the session.
     let cs = api(&h, &h.admin_token, &format!("/api/v1/items/{s}/comments")).await;
     assert!(cs[0]["local_agent_session"].is_null(), "{cs}");
-    // The activity log holds the edit with its earlier text, and the removal without any.
+    // The activity log holds the edit and the removal, neither with any text.
     let acts = api(
         &h,
         &h.admin_token,
@@ -435,17 +437,15 @@ async fn only_the_author_edits_or_removes_through_the_api() {
         .iter()
         .find(|a| a["action"] == "comment_edited")
         .expect(&all);
-    assert_eq!(edit["payload"]["previous_body"], "teh plan");
     let removal = acts
         .as_array()
         .unwrap()
         .iter()
         .find(|a| a["action"] == "comment_removed")
         .expect(&all);
-    assert!(
-        removal["payload"].get("previous_body").is_none(),
-        "{removal}"
-    );
+    for entry in [edit, removal] {
+        assert!(!entry["payload"].to_string().contains("plan"), "{entry}");
+    }
     // A comment that does not exist is not found.
     let (st, _) = call(
         &h.app,

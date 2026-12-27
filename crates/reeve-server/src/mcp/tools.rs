@@ -377,6 +377,7 @@ fn told(e: AppError) -> ToolError {
             "The item changed since it was read: its current version is {current}. Read it again and retry with that version."
         )),
         AppError::Forbidden => ToolError::Told("Forbidden: you are not allowed to do this.".into()),
+        AppError::ForbiddenBecause(why) => ToolError::Told(format!("Forbidden: {why}.")),
         AppError::Internal(e) => ToolError::Internal(e),
         // None of these is an action's answer: the caller is authenticated before a tool runs, and the method and
         // the body's size are the transport's.

@@ -84,6 +84,17 @@ async fn decision_add(
     ))
 }
 
+/// The only `forbidden` an edit or a removal answers is a caller who is not the comment's author: it says so, rather
+/// than the bare `forbidden`, whose general advice is to sign in again.
+fn not_the_author(e: reeve_planning::HandlerError) -> AppError {
+    match e {
+        reeve_planning::HandlerError::Forbidden => {
+            AppError::ForbiddenBecause("only the comment's author can change it")
+        }
+        e => e.into(),
+    }
+}
+
 /// GRA-1054: the author edits a comment's text; anyone else, admins included, is refused (403). Answers the comments
 /// on what it is on, as an add does. The same text again writes nothing. A `revision` the comment is no longer at is
 /// a conflict (409) naming the current one.
@@ -97,7 +108,8 @@ async fn comment_edit(
     let on = s
         .handlers
         .edit_comment_at(&c.ctx(), id, &b.body, b.revision)
-        .await?;
+        .await
+        .map_err(not_the_author)?;
     Ok(ok(
         crate::actions::list_comments(&s, &c.acting(), &on).await?
     ))
@@ -112,7 +124,11 @@ async fn comment_remove(
     c: Caller,
     ApiPath(id): ApiPath<i64>,
 ) -> Result<Json<Response<Vec<CommentDto>>>, AppError> {
-    let on = s.handlers.remove_comment(&c.ctx(), id).await?;
+    let on = s
+        .handlers
+        .remove_comment(&c.ctx(), id)
+        .await
+        .map_err(not_the_author)?;
     Ok(ok(
         crate::actions::list_comments(&s, &c.acting(), &on).await?
     ))

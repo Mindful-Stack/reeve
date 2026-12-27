@@ -10,6 +10,9 @@ use reeve_protocol::{ErrorCode, Reason};
 pub enum AppError {
     Unauthenticated,
     Forbidden,
+    /// 403 `forbidden` with a message that says why, where the reason is the caller's role and saying so helps:
+    /// the general advice for `forbidden` (sign in again) would be wrong.
+    ForbiddenBecause(&'static str),
     NotFound,
     MethodNotAllowed,
     Conflict {
@@ -84,6 +87,14 @@ impl IntoResponse for AppError {
                 reeve_protocol::Response::Error {
                     code: ErrorCode::Forbidden,
                     message: "forbidden".into(),
+                    current: None,
+                },
+            ),
+            AppError::ForbiddenBecause(why) => (
+                StatusCode::FORBIDDEN,
+                reeve_protocol::Response::Error {
+                    code: ErrorCode::Forbidden,
+                    message: why.into(),
                     current: None,
                 },
             ),
