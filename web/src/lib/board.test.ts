@@ -46,6 +46,13 @@ describe('reason labels', () => {
 		);
 	});
 
+	it('words a reason this tab does not know from the server, instead of throwing', () => {
+		// Cast: the generated union has no such variant, which is the point; a tab opened before a deploy meets one.
+		const future = { reason: 'future_rule' } as unknown as Reason;
+		expect(shortLabel(future)).toBe('future rule');
+		expect(fullLabel(future)).toBe('future rule; reload the page');
+	});
+
 	it('says who can unblock a blocker', () => {
 		const b = (delivery: 'todo' | 'in_progress' | 'in_review', owner: string | null) =>
 			fullLabel({ reason: 'blocked_by', story: 'ABC-4', delivery, owner });
