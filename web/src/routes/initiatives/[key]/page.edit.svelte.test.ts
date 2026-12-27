@@ -1445,10 +1445,7 @@ describe('initiative page: a template for a blank brief', () => {
 		expect(net.templateLevels).toEqual([]);
 	});
 
-	// A colleague writes a brief between the editor opening blank and the save: the conflict shows their brief, and the
-	// template draft goes over it only when the author says so.
-	const competingField = () => document.body.querySelector<HTMLTextAreaElement>('form.brief-edit .competing textarea[readonly]');
-	const conflictOverTheirs = async (theirs = 'Theirs') => {
+	it('after a conflict keeps the template draft, as every editor does, then saves on the new version', async () => {
 		net.templates = templates();
 		await editBrief();
 		await vi.waitFor(() => {
@@ -1456,47 +1453,17 @@ describe('initiative page: a template for a blank brief', () => {
 			expect(select()).not.toBeNull();
 		});
 		choose('2');
-		net.ini = { ...net.ini, brief: theirs, version: 4 };
+		net.ini = { ...net.ini, brief: 'Theirs', version: 4 };
 		net.patchAnswer = { status: 409, body: { outcome: 'error', code: 'conflict', message: 'x', current: 4 } };
 		document.body.querySelector<HTMLFormElement>('form.brief-edit')!.requestSubmit();
 		await vi.waitFor(() => {
 			flushSync();
-			expect(competingField()?.value).toBe(theirs);
+			expect(notice()).toContain('Someone else changed');
 		});
-		expect(net.patches).toHaveLength(1);
 		expect(textarea().value).toBe(DEBT);
 		net.patchAnswer = null;
-	};
-	const button = (name: string) => [...document.body.querySelectorAll<HTMLButtonElement>('form.brief-edit button')].find((b) => b.textContent?.trim() === name)!;
-
-	it('after a conflict shows the brief written meanwhile and saves over it only once the author chooses to', async () => {
-		await conflictOverTheirs();
-		// Saving again without a choice sends nothing.
-		expect(button('Save brief').disabled).toBe(true);
-		document.body.querySelector<HTMLFormElement>('form.brief-edit')!.requestSubmit();
-		await Promise.resolve();
-		expect(net.patches).toHaveLength(1);
-		button('Replace it with mine').click();
-		flushSync();
-		expect(document.body.querySelector('form.brief-edit .competing')).toBeNull();
 		document.body.querySelector<HTMLFormElement>('form.brief-edit')!.requestSubmit();
 		await vi.waitFor(() => expect(net.patches).toHaveLength(2));
 		expect(net.patches[1]).toMatchObject({ version: 4, brief: DEBT });
-	});
-
-	// A brief whose Markdown renders to nothing (a reference definition, a comment) is still text the save would replace.
-	it('after a conflict shows the source of a brief that renders to nothing', async () => {
-		const theirs = '[ref]: https://example.com\n<!-- their notes -->\n';
-		await conflictOverTheirs(theirs);
-		expect(competingField()!.value).toBe(theirs);
-	});
-
-	it('after a conflict keeps the brief written meanwhile when the author says so', async () => {
-		await conflictOverTheirs();
-		button('Keep their brief').click();
-		flushSync();
-		expect(document.body.querySelector('form.brief-edit')).toBeNull();
-		expect(net.patches).toHaveLength(1);
-		expect(net.ini.brief).toBe('Theirs');
 	});
 });
