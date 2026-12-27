@@ -1,0 +1,15 @@
+# Only src/terminal.rs writes a command's output, so every line for a person passes its guard (`terminal::out`,
+# `terminal::err`). The TUI's own terminal (src/tui/term.rs) and clap's help and usage output (src/lib.rs) are allowed
+# where they are, with `#[allow]`.
+disallowed-macros = [
+  { path = "std::print", reason = "print through crate::terminal" },
+  { path = "std::println", reason = "print through crate::terminal" },
+  { path = "std::eprint", reason = "print through crate::terminal" },
+  { path = "std::eprintln", reason = "print through crate::terminal" },
+  { path = "std::dbg", reason = "print through crate::terminal" },
+]
+disallowed-methods = [
+  { path = "std::io::stdout", reason = "print through crate::terminal" },
+  { path = "std::io::stderr", reason = "print through crate::terminal" },
+  { path = "clap::error::Error::print", reason = "only clap's own help and usage output, in lib.rs" },
+]

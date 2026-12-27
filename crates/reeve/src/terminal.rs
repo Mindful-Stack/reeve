@@ -1,8 +1,8 @@
 //! What reaches the reader's terminal: two rules for server-supplied text (`line`, `block`), and the writers every
-//! command's output goes through (`out`, `err`, `exact`, `document`). `tests/print_sites.rs` refuses a print macro or
-//! an opened standard stream anywhere else in the crate, with two writers that are not a command's output: the TUI's
-//! own terminal, `tui/term.rs` (the alternate screen, the ratatui backend, the clipboard sequence), and clap's help,
-//! version and usage output (`e.print()` in `lib.rs`).
+//! command's output goes through (`out`, `err`, `exact`, `document`). Clippy refuses a print macro or an opened
+//! standard stream anywhere else in the crate (`clippy.toml`), with two allowed writers that are not a command's
+//! output: the TUI's own terminal, `tui/term.rs` (the alternate screen, the ratatui backend, the clipboard sequence),
+//! and clap's help, version and usage output (`e.print()` in `lib.rs`).
 //!
 //! Text mode is for reading. `--json` carries the server's values exactly: an envelope never passes through `line` or
 //! `block`. An envelope field that is a sentence the CLI wrote (an error it reports, a refusal's reasons in words)
@@ -14,6 +14,7 @@
 //! error is ignored. Two command writes are outside the rule: `reeve update`'s answer after the binary is replaced,
 //! whose write result is ignored so that an installed update never reports failure (`commands/update.rs`), and
 //! clap's help, version and usage output, which clap writes itself.
+#![allow(clippy::disallowed_methods)] // the one module that opens standard output and standard error
 use std::borrow::Cow;
 use std::io::{self, Write};
 

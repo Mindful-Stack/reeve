@@ -1,6 +1,5 @@
-//! A tokenizer for Rust source, shared by the source checks (`print_sites.rs`, `renderer_tests.rs`): just enough to
-//! tell a name from a mention of it in a comment, a string or a character literal.
-#![allow(dead_code)] // each test file uses part of it
+//! A tokenizer for Rust source, for the renderer check (`renderer_tests.rs`): just enough to tell a name from a
+//! mention of it in a comment, a string or a character literal.
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, PartialEq)]

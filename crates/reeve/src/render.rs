@@ -2265,6 +2265,13 @@ pub(crate) mod tests {
             assert_one_line(&text_reasons(), &reasons_paths(), |rs| reasons(rs)).len(),
             11
         );
+        assert_eq!(
+            assert_one_line(&text_reasons(), &reasons_paths(), |rs| {
+                rs.iter().map(reason).collect::<Vec<_>>().join("\n")
+            })
+            .len(),
+            11
+        );
         let r = Readiness {
             ready: false,
             reasons: text_reasons(),
