@@ -206,4 +206,34 @@ for bad in skipped skippedline todo fail cancelled passshort fewer zero truncate
 	verdict 1 "$bad"
 done
 echo "tap verdict ok"
+
+# --- surface the reference does not document yet -----------------------------------------------------------------------
+# A Lorekeeper stand-in with the reference test's two real-CLI tests (their names as Lorekeeper has them) and one more.
+# NEW_FLAG: the CLI has a flag the reference does not mention; BROKEN: a documented command no longer parses.
+cat >"$tmp/lk.test.js" <<'EOF'
+const { test } = require('node:test');
+test('every command parses in the real reeve CLI (REEVE_REAL_BIN)', () => { if (process.env.BROKEN) throw new Error('refused'); });
+test('the reference mentions every flag the real CLI lists for the commands it documents (REEVE_REAL_BIN)', () => {
+  if (process.env.NEW_FLAG) throw new Error('reeve story ls --new');
+});
+test('every Commands row against a real planner, the fake answering in the same shape', () => {});
+EOF
+# lk WANT_STATUS FLOOR [VAR=value...]: lorekeeper_tests then tap_verdict on the stand-in, with the variables set
+lk() {
+	local want=$1 floor=$2
+	shift 2
+	env -u REEVE_SMOKE_STRICT "$@" bash -c 'source "$SCRIPT"; (lorekeeper_tests "$1" "$2") >/dev/null || true; tap_verdict "$1" "$3"' bash \
+		"$tmp/lk.tap" "$tmp/lk.test.js" "$floor" >"$tmp/out" 2>"$tmp/err" && status=0 || status=$?
+	if [ "$want" -eq 0 ]; then
+		[ "$status" -eq 0 ] || fail "lorekeeper_tests failed with $*: $(cat "$tmp/err")"
+	else
+		[ "$status" -ne 0 ] || fail "lorekeeper_tests passed with $*"
+	fi
+}
+export SCRIPT="$script"
+lk 0 2 NEW_FLAG=1                       # a pull request may add a flag before Lorekeeper documents it
+lk 1 2 BROKEN=1                         # but never break a command the reference documents
+lk 1 2 NEW_FLAG=1 REEVE_SMOKE_STRICT=1  # on main the undocumented flag is reported
+lk 0 3 REEVE_SMOKE_STRICT=1             # and the test runs there (3 tests, not 2)
+echo "undocumented surface ok"
 echo "skill smoke test ok"

@@ -19,6 +19,10 @@
 # seeds the sprints and the promises a person makes (seed_sprints and seed_promise, with an interactive token), builds a household with one accepted record, runs Lorekeeper's reeve-real-server and reeve-reference tests against them
 # (every test must run and pass: none skipped, todo or cancelled), then stops the server and drops its database.
 #
+# A flag or command Lorekeeper's reference does not document yet does not fail the smoke, so a Reeve pull request can
+# merge before its Lorekeeper one; REEVE_SMOKE_STRICT=1 (CI's runs on main) reports an undocumented flag too. A change
+# to a command the reference documents fails either way.
+#
 # Sourcing the script defines its functions without running the smoke: scripts/tests/skill-smoke.sh drives them
 # (`mise run script-test`).
 set -euo pipefail
@@ -28,10 +32,12 @@ url="http://127.0.0.1:7476"
 email="skill-smoke@example.com"
 work="$root/target/skill-smoke"
 config="$work/reeve.toml"
-# The fewest tests the Lorekeeper run may report: 17 top-level tests plus one subtest per Commands row and per refusal
-# case (7, a person's promise commands). A lower count means a test stopped running; raise it when Lorekeeper adds
-# tests, never lower it to make a run pass.
+# The fewest tests the Lorekeeper run may report: 17 top-level tests (the undocumented-flag one aside) plus one subtest
+# per Commands row and per refusal case (7, a person's promise commands). A lower count means a test stopped running;
+# raise it when Lorekeeper adds tests, never lower it to make a run pass.
 min_tests=69
+# The reference test that fails when the CLI lists a flag the reference does not mention: skipped unless REEVE_SMOKE_STRICT=1.
+undocumented_flags_test='the reference mentions every flag the real CLI lists'
 
 # State the cleanup reads; main fills it in as the run creates things.
 use_url=""
@@ -165,6 +171,16 @@ tap_verdict() {
 			;;
 		esac
 	done
+}
+
+# lorekeeper_tests TAP FILE...: node --test on Lorekeeper's FILEs, the spec report on stdout and the TAP stream in TAP;
+# replaces the shell, so run it in a subshell.
+lorekeeper_tests() {
+	local tap=$1 skip=()
+	shift
+	[[ "${REEVE_SMOKE_STRICT:-}" == 1 ]] || skip=(--test-skip-pattern "$undocumented_flags_test")
+	exec node --test "${skip[@]}" --test-reporter=spec --test-reporter-destination=stdout \
+		--test-reporter=tap --test-reporter-destination="$tap" "$@"
 }
 
 # seed_sprints REEVE: what only a person can do (kb/ADR-0014 R5), so the automation token's smoke has sprints to read and
@@ -422,9 +438,7 @@ main() {
 		cd "$lorekeeper"
 		REEVE_REAL_BIN="$reeve" REEVE_URL="$url" REEVE_TOKEN="$token" REEVE_SMOKE_SEED="$work/seed.json" \
 			REEVE_SMOKE_OUT="$work/answers" \
-			exec node --test --test-reporter=spec --test-reporter-destination=stdout \
-			--test-reporter=tap --test-reporter-destination="$tap" \
-			scripts/__tests__/reeve-real-server.test.js scripts/__tests__/reeve-reference.test.js
+			lorekeeper_tests "$tap" scripts/__tests__/reeve-real-server.test.js scripts/__tests__/reeve-reference.test.js
 	) &
 	tests_pid=$!
 	set +m
