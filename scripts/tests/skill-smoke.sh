@@ -208,32 +208,48 @@ done
 echo "tap verdict ok"
 
 # --- surface the reference does not document yet -----------------------------------------------------------------------
-# A Lorekeeper stand-in with the reference test's two real-CLI tests (their names as Lorekeeper has them) and one more.
-# NEW_FLAG: the CLI has a flag the reference does not mention; BROKEN: a documented command no longer parses.
-cat >"$tmp/lk.test.js" <<'EOF'
+# A Lorekeeper stand-in: the reference test's two real-CLI tests under their real names, a similarly named one, and
+# fillers up to the smoke's own floor. NEW_FLAG: the CLI has a flag the reference does not mention; BROKEN: a documented
+# command no longer parses; SIMILAR: the similarly named test fails; MISSING: the undocumented-flags test is gone.
+fillers=$(SCRIPT="$script" bash -c 'source "$SCRIPT"; echo $((min_tests - 3))')
+cat >"$tmp/lk.test.js" <<EOF
 const { test } = require('node:test');
 test('every command parses in the real reeve CLI (REEVE_REAL_BIN)', () => { if (process.env.BROKEN) throw new Error('refused'); });
-test('the reference mentions every flag the real CLI lists for the commands it documents (REEVE_REAL_BIN)', () => {
+if (!process.env.MISSING) test('the reference mentions every flag the real CLI lists for the commands it documents (REEVE_REAL_BIN)', () => {
   if (process.env.NEW_FLAG) throw new Error('reeve story ls --new');
 });
-test('every Commands row against a real planner, the fake answering in the same shape', () => {});
+test('the reference mentions every flag the real CLI lists for the skills', () => { if (process.env.SIMILAR) throw new Error('x'); });
+for (let i = 0; i < $fillers; i++) test('row ' + i, () => {});
 EOF
-# lk WANT_STATUS FLOOR [VAR=value...]: lorekeeper_tests then tap_verdict on the stand-in, with the variables set
+# lk WANT_STATUS [VAR=value...]: the smoke's own lorekeeper_tests and lorekeeper_verdict on the stand-in, a fresh TAP
+# file per run, node's exit status passed on as main passes it
+runs=0
 lk() {
-	local want=$1 floor=$2
-	shift 2
-	env -u REEVE_SMOKE_STRICT "$@" bash -c 'source "$SCRIPT"; (lorekeeper_tests "$1" "$2") >/dev/null || true; tap_verdict "$1" "$3"' bash \
-		"$tmp/lk.tap" "$tmp/lk.test.js" "$floor" >"$tmp/out" 2>"$tmp/err" && status=0 || status=$?
+	local want=$1
+	shift
+	runs=$((runs + 1))
+	last_tap="$tmp/lk.$runs.tap"
+	env -u REEVE_SMOKE_STRICT "$@" bash -c 'source "$SCRIPT"; s=0; (lorekeeper_tests "$1" "$2") >/dev/null || s=$?; lorekeeper_verdict "$s" "$1"' \
+		bash "$last_tap" "$tmp/lk.test.js" >"$tmp/out" 2>"$tmp/err" && status=0 || status=$?
 	if [ "$want" -eq 0 ]; then
-		[ "$status" -eq 0 ] || fail "lorekeeper_tests failed with $*: $(cat "$tmp/err")"
+		[ "$status" -eq 0 ] || fail "lorekeeper_verdict failed with $*: $(cat "$tmp/err")"
 	else
-		[ "$status" -ne 0 ] || fail "lorekeeper_tests passed with $*"
+		[ "$status" -ne 0 ] || fail "lorekeeper_verdict passed with $*"
+		[ -s "$tmp/err" ] || fail "lorekeeper_verdict failed with $* without saying why"
 	fi
 }
 export SCRIPT="$script"
-lk 0 2 NEW_FLAG=1                       # a pull request may add a flag before Lorekeeper documents it
-lk 1 2 BROKEN=1                         # but never break a command the reference documents
-lk 1 2 NEW_FLAG=1 REEVE_SMOKE_STRICT=1  # on main the undocumented flag is reported
-lk 0 3 REEVE_SMOKE_STRICT=1             # and the test runs there (3 tests, not 2)
+lk 0                                 # everything passes
+lk 0 NEW_FLAG=1                      # a pull request may add a flag before Lorekeeper documents it
+lk 1 BROKEN=1                        # but never break a command the reference documents
+lk 1 BROKEN=1 NEW_FLAG=1             # the tolerated failure covers no other
+lk 1 SIMILAR=1                       # nor a test whose name merely starts the same way
+lk 1 MISSING=1                       # the test must be there to be tolerated (renamed upstream: fail closed)
+lk 1 NEW_FLAG=1 REEVE_SMOKE_STRICT=1 # with REEVE_SMOKE_STRICT=1 the undocumented flag fails
+lk 1 MISSING=1 REEVE_SMOKE_STRICT=1  # and the test must be there and pass
+lk 0 REEVE_SMOKE_STRICT=1
+# a failing node status with a clean stream is not explained by the tolerated test
+in_smoke 'lorekeeper_verdict 1 "$1"' "$last_tap"
+[ "$status" -ne 0 ] || fail "lorekeeper_verdict accepted node's failure with every test passing"
 echo "undocumented surface ok"
 echo "skill smoke test ok"

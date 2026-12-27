@@ -20,8 +20,8 @@
 # (every test must run and pass: none skipped, todo or cancelled), then stops the server and drops its database.
 #
 # A flag or command Lorekeeper's reference does not document yet does not fail the smoke, so a Reeve pull request can
-# merge before its Lorekeeper one; REEVE_SMOKE_STRICT=1 (CI's runs on main) reports an undocumented flag too. A change
-# to a command the reference documents fails either way.
+# merge before its Lorekeeper one; with REEVE_SMOKE_STRICT=1 an undocumented flag fails too. A change to a command the
+# reference documents fails either way.
 #
 # Sourcing the script defines its functions without running the smoke: scripts/tests/skill-smoke.sh drives them
 # (`mise run script-test`).
@@ -32,12 +32,13 @@ url="http://127.0.0.1:7476"
 email="skill-smoke@example.com"
 work="$root/target/skill-smoke"
 config="$work/reeve.toml"
-# The fewest tests the Lorekeeper run may report: 17 top-level tests (the undocumented-flag one aside) plus one subtest
-# per Commands row and per refusal case (7, a person's promise commands). A lower count means a test stopped running;
-# raise it when Lorekeeper adds tests, never lower it to make a run pass.
-min_tests=69
-# The reference test that fails when the CLI lists a flag the reference does not mention: skipped unless REEVE_SMOKE_STRICT=1.
-undocumented_flags_test='the reference mentions every flag the real CLI lists'
+# The fewest tests the Lorekeeper run may report: 18 top-level tests plus one subtest per Commands row and per refusal
+# case (7, a person's promise commands). A lower count means a test stopped running; raise it when Lorekeeper adds
+# tests, never lower it to make a run pass.
+min_tests=70
+# The one test that fails when the CLI lists a flag the reference does not mention, by its full name. It always runs;
+# unless REEVE_SMOKE_STRICT=1 it alone may fail (lorekeeper_verdict).
+undocumented_flags_test='the reference mentions every flag the real CLI lists for the commands it documents (REEVE_REAL_BIN)'
 
 # State the cleanup reads; main fills it in as the run creates things.
 use_url=""
@@ -130,12 +131,12 @@ create_smoke_database() {
 	db_created=1
 }
 
-# tap_verdict FILE MIN: the summary node writes after the stream's last top-level plan line must hold exactly one each of
-# `# tests N` (N >= MIN), `# pass N` (the same N), `# fail 0`, `# cancelled 0`, `# skipped 0` and `# todo 0`. A skipped
+# tap_verdict FILE MIN [FAILED]: the summary node writes after the stream's last top-level plan line must hold exactly
+# one each of `# tests N` (N >= MIN), `# pass N` (N less FAILED, default 0), `# fail FAILED`, `# cancelled 0`, `# skipped 0` and `# todo 0`. A skipped
 # or todo test reports green while checking nothing (lore/knowledge/general/testing.md); an empty or truncated stream
 # has no summary. Test output reaches the stream as `# …` lines too, but only before the last plan line.
 tap_verdict() {
-	local file=$1 min=$2 summary key count n tests=""
+	local file=$1 min=$2 failed=${3:-0} summary key count n tests=""
 	[[ -s "$file" ]] || { echo "the Lorekeeper smoke wrote no TAP stream ($file is missing or empty)" >&2; return 1; }
 	if ! grep -Eq '^1\.\.[0-9]+$' "$file"; then
 		echo "the Lorekeeper smoke's TAP stream has no top-level plan line (truncated?): $file" >&2
@@ -158,8 +159,14 @@ tap_verdict() {
 			fi
 			;;
 		pass)
-			if ((n != tests)); then
+			if ((n != tests - failed)); then
 				echo "the Lorekeeper smoke reported '# pass $n' of '# tests $tests'; every test must pass" >&2
+				return 1
+			fi
+			;;
+		fail)
+			if ((n != failed)); then
+				echo "the Lorekeeper smoke reported '# fail $n'; every test must run against the server and pass" >&2
 				return 1
 			fi
 			;;
@@ -176,11 +183,39 @@ tap_verdict() {
 # lorekeeper_tests TAP FILE...: node --test on Lorekeeper's FILEs, the spec report on stdout and the TAP stream in TAP;
 # replaces the shell, so run it in a subshell.
 lorekeeper_tests() {
-	local tap=$1 skip=()
+	local tap=$1
 	shift
-	[[ "${REEVE_SMOKE_STRICT:-}" == 1 ]] || skip=(--test-skip-pattern "$undocumented_flags_test")
-	exec node --test "${skip[@]}" --test-reporter=spec --test-reporter-destination=stdout \
+	exec node --test --test-reporter=spec --test-reporter-destination=stdout \
 		--test-reporter=tap --test-reporter-destination="$tap" "$@"
+}
+
+# lorekeeper_verdict STATUS TAP: node's exit status and its TAP stream. The undocumented-flags test must be a top-level
+# test exactly once; unless REEVE_SMOKE_STRICT=1 it alone may fail, which is then the only failure tap_verdict accepts
+# and the only reason node may exit non-zero.
+lorekeeper_verdict() {
+	local status=$1 tap=$2 results failed=0
+	results="$(awk -v name="$undocumented_flags_test" '{ l = $0; if (sub(/^ok [0-9]+ - /, "", l) && l == name) print "ok"
+		l = $0; if (sub(/^not ok [0-9]+ - /, "", l) && l == name) print "not ok" }' "$tap" 2>/dev/null || true)"
+	case "$results" in
+	ok) ;;
+	"not ok")
+		if [[ "${REEVE_SMOKE_STRICT:-}" == 1 ]]; then
+			echo "the CLI lists a flag Lorekeeper's reference does not mention (REEVE_SMOKE_STRICT=1); document it in Lorekeeper" >&2
+			return 1
+		fi
+		echo "warning: the CLI lists a flag Lorekeeper's reference does not mention yet; document it in Lorekeeper" >&2
+		failed=1
+		;;
+	*)
+		echo "the Lorekeeper run did not report '$undocumented_flags_test' exactly once (renamed? update undocumented_flags_test)" >&2
+		return 1
+		;;
+	esac
+	tap_verdict "$tap" "$min_tests" "$failed" || return 1
+	if ((status != 0 && failed == 0)); then
+		echo "the Lorekeeper tests exited $status with every test passing" >&2
+		return 1
+	fi
 }
 
 # seed_sprints REEVE: what only a person can do (kb/ADR-0014 R5), so the automation token's smoke has sprints to read and
@@ -442,9 +477,10 @@ main() {
 	) &
 	tests_pid=$!
 	set +m
-	wait "$tests_pid"
+	local tests_status=0
+	wait "$tests_pid" || tests_status=$?
 	tests_pid=""
-	tap_verdict "$tap" "$min_tests" || exit 1
+	lorekeeper_verdict "$tests_status" "$tap" || exit 1
 	log "the skill smoke passed; every answer is in $work/answers"
 }
 
