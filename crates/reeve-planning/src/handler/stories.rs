@@ -217,9 +217,6 @@ impl Handlers {
                 return Ok((self.ports.stories.get_story(&k).await?, false));
             }
         };
-        if let Some(ek) = &epic {
-            self.open_epic_in(&mut tx, ek).await?;
-        }
         let key = self
             .ports
             .keys
@@ -356,13 +353,9 @@ impl Handlers {
             ));
         }
         let mut tx = self.pool.begin().await?;
-        // The external reference's lock first, then the epic's row, as a create and the import take them.
         let (r, set) = self
             .set_ref(&mut tx, key, cur.external_ref(), external_ref)
             .await?;
-        if let Some(ek) = epic.as_ref().filter(|ek| Some(*ek) != cur.epic()) {
-            self.open_epic_in(&mut tx, ek).await?;
-        }
         let next = Story::from_persisted(
             cur.key().clone(),
             title,
@@ -407,23 +400,8 @@ impl Handlers {
         Ok(written)
     }
 
-    /// `open_epic` on the placing write's transaction, with the epic's row locked FOR SHARE, so that a close in flight
-    /// is waited for and a story never lands in an epic that closed after the early check (GRA-570).
-    pub(super) async fn open_epic_in(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        key: &Key,
-    ) -> Result<(), HandlerError> {
-        if self.ports.epics.epic_closed_in(tx, key).await? {
-            return Err(HandlerError::Refused(vec![Reason::EpicClosed {
-                epic: key.clone(),
-            }]));
-        }
-        Ok(())
-    }
-
-    /// The epic `key` names exists and is open: a closed epic takes no story (GRA-570). An early check, before the
-    /// write's transaction; `open_epic_in` repeats it under a lock.
+    /// The epic `key` names exists and is open: a closed epic takes no story (GRA-570). A plain read: a story placed in
+    /// the same instant as a close may land in the closed epic, where it is visible and is moved or the epic reopened.
     pub(super) async fn open_epic(&self, key: &Key) -> Result<(), HandlerError> {
         if self.ports.epics.get_epic(key).await?.closure().is_some() {
             return Err(HandlerError::Refused(vec![Reason::EpicClosed {

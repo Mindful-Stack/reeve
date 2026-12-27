@@ -107,9 +107,6 @@ pub fn reason(r: &Reason) -> String {
                 .join(", ")
         ),
         Reason::EpicClosed { epic } => format!("epic {epic} is closed; reopen it first"),
-        Reason::Unknown => {
-            "a reason this CLI does not know; update the CLI (`reeve update`)".into()
-        }
     }
 }
 

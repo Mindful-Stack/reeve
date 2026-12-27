@@ -82,7 +82,7 @@ pub struct EpicDto {
     pub external_ref: Option<String>,
     pub version: i64,
     /// Set while the epic is closed (GRA-570): a closed epic is left out of the epic list unless it asks for closed
-    /// ones. Servers always send it; JSON without it (an older server) reads as open.
+    /// ones. Servers always send it.
     #[serde(default)]
     #[schema(required = true)]
     pub closed: Option<EpicClosedDto>,

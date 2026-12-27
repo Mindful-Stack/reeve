@@ -2002,7 +2002,7 @@
               },
               {
                 "$ref": "#/components/schemas/EpicClosedDto",
-                "description": "Set while the epic is closed (GRA-570): a closed epic is left out of the epic list unless it asks for closed\nones. Servers always send it; JSON without it (an older server) reads as open."
+                "description": "Set while the epic is closed (GRA-570): a closed epic is left out of the epic list unless it asks for closed\nones. Servers always send it."
               }
             ]
           },
@@ -4718,21 +4718,6 @@
               "reason"
             ],
             "type": "object"
-          },
-          {
-            "description": "A reason added after this client was built: shown as such, never overridable here (the server's `overridable`\non a refusal still says what it allows).",
-            "properties": {
-              "reason": {
-                "enum": [
-                  "unknown"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "reason"
-            ],
-            "type": "object"
           }
         ]
       },
@@ -6057,7 +6042,7 @@
                       },
                       {
                         "$ref": "#/components/schemas/EpicClosedDto",
-                        "description": "Set while the epic is closed (GRA-570): a closed epic is left out of the epic list unless it asks for closed\nones. Servers always send it; JSON without it (an older server) reads as open."
+                        "description": "Set while the epic is closed (GRA-570): a closed epic is left out of the epic list unless it asks for closed\nones. Servers always send it."
                       }
                     ]
                   },
@@ -9479,7 +9464,7 @@
                         },
                         {
                           "$ref": "#/components/schemas/EpicClosedDto",
-                          "description": "Set while the epic is closed (GRA-570): a closed epic is left out of the epic list unless it asks for closed\nones. Servers always send it; JSON without it (an older server) reads as open."
+                          "description": "Set while the epic is closed (GRA-570): a closed epic is left out of the epic list unless it asks for closed\nones. Servers always send it."
                         }
                       ]
                     },

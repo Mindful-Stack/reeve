@@ -924,8 +924,7 @@ impl Handlers {
     /// refusal a single create gets (`epic_closed`). Only the stories the plan still has to create are checked: one an
     /// earlier apply of this plan made (found by its idempotency key) is answered as existing, so a replay resumes
     /// though its epic has closed since. The epic is the existing one the reference resolved to, or for a plan
-    /// name the epic an earlier apply made under it (a new one is open). The create's own check under a lock
-    /// (`open_epic_in`) stays the guard against a close that lands after this read.
+    /// name the epic an earlier apply made under it (a new one is open).
     async fn check_plan_epics_open(&self, p: &ApplyPlan, refs: &Refs) -> Result<(), HandlerError> {
         let id = p.id.trim();
         let mut closed: Vec<Key> = vec![];

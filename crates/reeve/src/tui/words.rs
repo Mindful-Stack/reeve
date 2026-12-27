@@ -52,7 +52,6 @@ pub fn short(r: &Reason) -> String {
         Reason::InteractiveOnly => "interactive only".into(),
         Reason::EpicHasOpenStories { .. } => "epic has open stories".into(),
         Reason::EpicClosed { epic } => format!("epic {epic} closed"),
-        Reason::Unknown => "unknown reason".into(),
     }
 }
 
@@ -217,7 +216,6 @@ mod tests {
                 "epic ABC-9 closed",
                 false,
             ),
-            (Reason::Unknown, "unknown reason", false),
         ]
     }
 

@@ -186,7 +186,7 @@ impl Handlers {
             s.labels,
         )?;
         // Only that the epic exists, here: a replay of a story already imported is answered as existing below, though
-        // its epic has closed since; a new one is refused under the lock (`open_epic_in`).
+        // its epic has closed since; a new one is refused there (`open_epic`).
         if let Some(ek) = &s.epic {
             self.ports.epics.get_epic(ek).await?;
         }
@@ -195,9 +195,8 @@ impl Handlers {
             tx.rollback().await?;
             return Ok(existing(k));
         }
-        // Again under a lock, as a create does: a close in flight is waited for (GRA-570).
         if let Some(ek) = probe.epic() {
-            self.open_epic_in(&mut tx, ek).await?;
+            self.open_epic(ek).await?;
         }
         let key = self
             .ports
