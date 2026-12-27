@@ -186,15 +186,23 @@ describe('Comments edit and remove', () => {
 		expect(net.bodies.at(-1)).toEqual({ body: 'the plan', revision: 3 });
 	});
 
-	it('on a stale edit (409) says the comment changed meanwhile and keeps the editor open', async () => {
+	it('on a stale edit (409) keeps the draft, says so, and a second Save replaces the current revision on purpose', async () => {
+		// lore/knowledge/general/architecture.md: a 409 says so, keeps the user's text, and the base becomes the current one.
 		const { json } = await import('#lib/test/net.ts');
 		net.answer = json({ outcome: 'error', code: 'conflict', message: 'version conflict: current is 5', current: 5 }, 409);
 		const { li, got } = startEditing(7, 'v3', 3);
 		save(li, 'my draft');
-		await vi.waitFor(() => expect(li.querySelector('[role=alert]')?.textContent).toBe('This comment changed meanwhile. Reload to see it.'));
+		await vi.waitFor(() =>
+			expect(li.querySelector('[role=alert]')?.textContent).toBe('This comment changed meanwhile. Save again to replace it with your text.')
+		);
 		expect(net.sent).toEqual(['PATCH /api/v1/comments/7']);
 		expect(got).toEqual([]);
 		expect(li.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('my draft');
+		const answered = [commentDto({ id: 7, author: 'dan@example.com', body: 'my draft', revision: 6 })];
+		net.answer = answered;
+		li.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+		await vi.waitFor(() => expect(got).toEqual([answered]));
+		expect(net.bodies.at(-1)).toEqual({ body: 'my draft', revision: 5 });
 	});
 
 	it('removes through DELETE on the comment, after a confirm, and hands back the server’s thread', async () => {

@@ -40,8 +40,8 @@
 		!c.removed_at && session.me != null && c.author.toLowerCase() === session.me.email.toLowerCase();
 	const editable = (c: Comment): boolean => mine(c) && !c.ask;
 
-	/** The comment being edited, and the revision it was opened at: the server refuses the edit (409) when the comment
-	 *  changed since. */
+	/** The comment being edited, and the revision the draft is saved over: the one it was opened at, or after a 409 the
+	 *  current one, so a second Save overwrites on purpose. */
 	let editing = $state<{ id: number; revision?: number } | null>(null);
 	let editBody = $state('');
 	let editError = $state<string | null>(null);
@@ -74,8 +74,13 @@
 				onposted(thread);
 			})
 			.catch((err: unknown) => {
-				if (err instanceof Conflict) editError = 'This comment changed meanwhile. Reload to see it.';
-				else editError = err instanceof ApiError ? err.message : errorMessage(err);
+				if (err instanceof Conflict) {
+					// The draft stays; the next Save replaces the current revision on purpose (the server's, or a newer one
+					// a live reload already brought).
+					const held = comments.find((c) => c.id === at.id)?.revision ?? 0;
+					if (editing?.id === at.id) editing = { id: at.id, revision: Math.max(err.current, held) };
+					editError = 'This comment changed meanwhile. Save again to replace it with your text.';
+				} else editError = err instanceof ApiError ? err.message : errorMessage(err);
 			})
 			.finally(() => (changing = false));
 	}

@@ -273,14 +273,23 @@
 		notice = { text: draft.duplicateOf ? `Marked as a duplicate of ${draft.duplicateOf}.` : 'Duplicate mark cleared.' };
 	}
 
+	/** Posts the duplicate note. Its key makes a retry safe, but it also replays a note its author has since removed or
+	 *  edited (GRA-1054): then the thread holds no live note with the text, and the drop is refused, never made without it. */
 	async function commentDuplicate(key: string, dup: string): Promise<boolean> {
+		const text = duplicateText(dup);
 		try {
-			await unwrap(
+			const thread = await unwrap(
 				api.POST('/api/v1/stories/{key}/comments', {
 					params: { path: { key } },
-					body: { body: duplicateText(dup), idempotency_key: duplicateCommentKey(key, dup) }
+					body: { body: text, idempotency_key: duplicateCommentKey(key, dup) }
 				})
 			);
+			if (!thread.some((c) => !c.removed_at && c.body === text)) {
+				notice = {
+					text: `${key} was not dropped: the duplicate note could not be added (an earlier one under the same key was removed or edited). Add a comment by hand, then drop again.`
+				};
+				return false;
+			}
 			return true;
 		} catch (e) {
 			notice = { text: `${key} was not dropped: the comment failed: ${errorMessage(e)}` };
