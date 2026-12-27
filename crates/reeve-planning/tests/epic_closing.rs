@@ -632,6 +632,39 @@ async fn the_jira_import_does_not_place_a_story_in_a_closed_epic() {
     }
 }
 
+/// The import reads its epic on its own transaction: holding the reference's lock, it takes no second connection, so
+/// it imports into an open epic and refuses a closed one even when the pool has a single connection.
+#[tokio::test]
+async fn the_jira_import_checks_its_epic_on_its_own_connection() {
+    let (_db, pool) = common::pg().await;
+    let one = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(std::time::Duration::from_secs(2))
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let (h, _) = mk(one);
+    let open = epic(&h, "Open import").await;
+    let closed = epic(&h, "Closed import").await;
+    h.close_epic(&ctx(), &closed, EpicResolution::Completed, None, false)
+        .await
+        .unwrap();
+    let body = |r: &str, e: &Key| -> reeve_protocol::ImportStory {
+        serde_json::from_value(serde_json::json!({
+            "external_ref": r, "title": "Legacy", "kind": "story", "epic": e.to_string(), "description": "",
+            "criteria": [], "owner": null, "labels": [], "delivery": "todo", "resolution": null
+        }))
+        .unwrap()
+    };
+    h.import_story(&ctx(), body("SCRUM-21", &open))
+        .await
+        .unwrap();
+    match h.import_story(&ctx(), body("SCRUM-22", &closed)).await {
+        Err(HandlerError::Refused(r)) => assert_eq!(r, vec![Reason::EpicClosed { epic: closed }]),
+        other => panic!("{other:?}"),
+    }
+}
+
 /// A merge lists the open stories before it locks each one. A story that entered done in between stays where it
 /// is and is not named as moved. Catches a merge that moves a story that finished under the old epic.
 #[tokio::test]
