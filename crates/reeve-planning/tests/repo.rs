@@ -1281,6 +1281,69 @@ async fn the_backfill_dates_native_done_stories_only() {
     }
 }
 
+/// Catches: stored titles, criteria, web link titles or template names left holding a tab, a line break or a
+/// direction character after migration 1019 (every write now judges stored text strictly), and the cleaning
+/// differing from the Jira importer's: a break run is one space, a direction character is deleted, ordinary spaces
+/// are kept, an emptied title is `untitled` and an emptied criterion is dropped.
+#[tokio::test]
+async fn migration_1019_makes_stored_one_line_text_clean() {
+    let (_c, pool) = common::pg_unmigrated().await;
+    let mut partial = reeve_planning::migrator();
+    partial.migrations = std::borrow::Cow::Owned(
+        partial
+            .migrations
+            .iter()
+            .filter(|m| m.version < 1019)
+            .cloned()
+            .collect(),
+    );
+    partial.run(&pool).await.unwrap();
+    let t0 = day(1);
+    let seed = [
+        "INSERT INTO initiatives (key, title, horizon, created_at, updated_at) VALUES ('ABC-1', E'Grow\\tsales', 'Now', $1, $1)",
+        "INSERT INTO epics (key, title, created_at, updated_at) VALUES ('ABC-2', E'Sign  up \\n  now\\u202E', $1, $1)",
+        "INSERT INTO epics (key, title, created_at, updated_at) VALUES ('ABC-4', E'\\u200F', $1, $1)",
+        "INSERT INTO stories (key, title, kind, criteria, created_at, updated_at) VALUES ('ABC-3', E'Fix\\u2028it', 'story', \
+           jsonb_build_array(jsonb_build_object('text', E'one\\r\\ntwo', 'done', true), \
+                             jsonb_build_object('text', E'\\u202A', 'done', false), \
+                             jsonb_build_object('text', 'clean  text', 'done', false)), $1, $1)",
+        "INSERT INTO web_links (item_key, title, url) VALUES ('ABC-3', E'Spec\\u2066 page', 'https://example.com/')",
+        "INSERT INTO brief_templates (level, name, name_key, body) VALUES ('epic', E'Scen\\u200Eario', E'scen\\u200Eario', 'b')",
+    ];
+    for q in seed {
+        sqlx::query(q).bind(t0).execute(&pool).await.unwrap();
+    }
+    reeve_planning::migrator().run(&pool).await.unwrap();
+    let text = |q: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(q)
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(text("SELECT title FROM initiatives").await, ["Grow sales"]);
+    assert_eq!(
+        text("SELECT title FROM epics ORDER BY key").await,
+        ["Sign  up now", "untitled"]
+    );
+    assert_eq!(text("SELECT title FROM stories").await, ["Fix it"]);
+    assert_eq!(text("SELECT title FROM web_links").await, ["Spec page"]);
+    assert_eq!(
+        text("SELECT name || '/' || name_key FROM brief_templates").await,
+        ["Scenario/scenario"]
+    );
+    let criteria: serde_json::Value = sqlx::query_scalar("SELECT criteria FROM stories")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        criteria,
+        serde_json::json!([{"text": "one two", "done": true}, {"text": "clean  text", "done": false}])
+    );
+}
+
 #[tokio::test]
 async fn list_stories_with_a_cutoff() {
     let (_c, pool) = common::pg().await;

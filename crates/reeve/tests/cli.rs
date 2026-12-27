@@ -2064,7 +2064,7 @@ fn assert_path_refused_on_one_line(path: &str, out: &std::process::Output) {
         "{path:?}: {stderr:?}"
     );
     assert!(
-        lines[0].ends_with("` is refused: a record's path must be one line, with no tab or other control character, line or paragraph separator or direction character; nothing recorded"),
+        lines[0].ends_with("` is refused: a record's path must be one line of plain text (no tabs, line breaks or direction characters); nothing recorded"),
         "{path:?}: {stderr:?}"
     );
     for c in ['\u{1b}', '\u{202e}', '\r'] {

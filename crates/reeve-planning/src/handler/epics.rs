@@ -275,9 +275,8 @@ impl Handlers {
         if let Some(ik) = &ini {
             self.ports.initiatives.get_initiative(ik).await?;
         }
-        let next = Epic::edited(
+        let next = Epic::new(
             cur.key().clone(),
-            cur.title(),
             title.as_deref().unwrap_or(cur.title()),
             ini,
             brief.as_deref().unwrap_or(cur.brief()),
