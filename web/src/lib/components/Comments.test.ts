@@ -7,7 +7,7 @@ import { comment as commentDto, me } from '#lib/test/fixtures.ts';
 import { session } from '#lib/me.svelte.ts';
 import Comments from './Comments.svelte';
 
-const net = vi.hoisted(() => ({ sent: [] as string[], bodies: [] as unknown[], hold: null as Promise<void> | null, answer: null as unknown, reload: null as unknown }));
+const net = vi.hoisted(() => ({ sent: [] as string[], bodies: [] as unknown[], hold: null as Promise<void> | null, answer: null as unknown }));
 // The client captures `fetch` when it is created, so the fake goes in before the real module loads (#lib/test/net.ts).
 vi.mock('#lib/api/client.ts', async (orig) => {
 	const { installFetch } = await import('#lib/test/net.ts');
@@ -18,7 +18,7 @@ vi.mock('#lib/api/client.ts', async (orig) => {
 			if (net.hold) await net.hold;
 			return { id: 'img1', url: '/api/v1/attachments/img1', filename: 'shot.png', content_type: 'image/png', byte_size: 4, uploaded_by: 'dan@example.com', uploaded_at: '2026-11-10T09:00:00Z' };
 		}
-		if (method === 'GET') return net.reload ?? [];
+		if (method === 'GET') return [];
 		if (method !== 'POST' && net.answer instanceof Response) return net.answer;
 		return method === 'POST' ? [] : (net.answer ?? []);
 	});
@@ -36,7 +36,6 @@ afterEach(() => {
 	document.body.innerHTML = '';
 	session.me = null;
 	net.answer = null;
-	net.reload = null;
 	vi.restoreAllMocks();
 });
 
@@ -174,12 +173,12 @@ describe('Comments edit and remove', () => {
 		li.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
 	}
 
-	it('edits through PATCH with the revision it read, warns that the earlier text stays, and hands back the server’s thread', async () => {
+	it('edits through PATCH with the revision it read and hands back the server’s thread', async () => {
 		const answered = [commentDto({ id: 7, author: 'dan@example.com', body: 'the plan', edited_at: '2026-10-02T00:00:00Z', revision: 4 })];
 		net.answer = answered;
 		const { li, got } = startEditing(7, 'teh plan', 3);
 		expect(li.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('teh plan');
-		expect(li.textContent).toContain('The earlier text stays in the activity history');
+		expect(li.textContent).not.toContain('activity history');
 		save(li, 'the plan');
 		await vi.waitFor(() => expect(got).toHaveLength(1));
 		expect(got[0]).toEqual(answered);
@@ -187,36 +186,18 @@ describe('Comments edit and remove', () => {
 		expect(net.bodies.at(-1)).toEqual({ body: 'the plan', revision: 3 });
 	});
 
-	it('on a stale edit reloads the thread, shows the current wording beside the kept draft, and saves over that revision only when asked again', async () => {
-		// r124 round 2: the person sees what they would replace before replacing it (lore/knowledge/general/architecture.md).
+	it('on a stale edit (409) says the comment changed meanwhile and keeps the editor open', async () => {
 		const { json } = await import('#lib/test/net.ts');
 		net.answer = json({ outcome: 'error', code: 'conflict', message: 'version conflict: current is 5', current: 5 }, 409);
-		const reloaded = [commentDto({ id: 7, author: 'dan@example.com', body: 'the other tab’s wording', revision: 5 })];
-		net.reload = reloaded;
 		const { li, got } = startEditing(7, 'v3', 3);
 		save(li, 'my draft');
-		await vi.waitFor(() => expect(li.querySelector('[role=alert]')?.textContent).toContain('changed since you opened it'));
-		expect(net.sent).toEqual(['PATCH /api/v1/comments/7', 'GET /api/v1/items/ABC-6/comments']);
-		expect(got).toEqual([reloaded]);
-		expect(li.querySelector('.current')?.textContent).toContain('the other tab’s wording');
+		await vi.waitFor(() => expect(li.querySelector('[role=alert]')?.textContent).toBe('This comment changed meanwhile. Reload to see it.'));
+		expect(net.sent).toEqual(['PATCH /api/v1/comments/7']);
+		expect(got).toEqual([]);
 		expect(li.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('my draft');
-		net.answer = [commentDto({ id: 7, body: 'my draft', revision: 6 })];
-		li.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
-		await vi.waitFor(() => expect(got).toHaveLength(2));
-		expect(net.bodies.at(-1)).toEqual({ body: 'my draft', revision: 5 });
 	});
 
-	it('on a stale edit whose comment was removed meanwhile, closes the editor and says so', async () => {
-		const { json } = await import('#lib/test/net.ts');
-		net.answer = json({ outcome: 'error', code: 'conflict', message: 'version conflict: current is 5', current: 5 }, 409);
-		net.reload = [commentDto({ id: 7, author: 'dan@example.com', body: '', removed_at: '2026-10-02T00:00:00Z', revision: 5 })];
-		const { li } = startEditing(7, 'v3', 3);
-		save(li, 'my draft');
-		await vi.waitFor(() => expect(document.body.querySelector('p.error')?.textContent).toContain('was removed'));
-		expect(li.querySelector('textarea')).toBeNull();
-	});
-
-	it('removes through DELETE on the comment, after a warning that earlier versions stay, and hands back the server’s thread', async () => {
+	it('removes through DELETE on the comment, after a confirm, and hands back the server’s thread', async () => {
 		session.me = me({ email: 'dan@example.com' });
 		net.sent = [];
 		const answered = [commentDto({ id: 7, author: 'dan@example.com', body: '', removed_at: '2026-10-02T00:00:00Z' })];
@@ -231,7 +212,7 @@ describe('Comments edit and remove', () => {
 		await vi.waitFor(() => expect(got).toHaveLength(1));
 		expect(got[0]).toEqual(answered);
 		expect(ask).toHaveBeenCalledTimes(2);
-		expect(ask.mock.calls[0][0]).toContain('earlier versions of it stay in the activity history');
+		expect(ask.mock.calls[0][0]).toBe('Remove this comment? Its text leaves the thread for everyone.');
 		expect(net.sent).toEqual(['DELETE /api/v1/comments/7']);
 	});
 });

@@ -896,7 +896,7 @@
             ]
           },
           "revision": {
-            "description": "Counts the comment's changes: 1 as written, one more per edit or removal. An edit may name the revision it read\n(`EditComment::revision`). 0 from servers before it.",
+            "description": "Counts the comment's changes: 1 as written, one more per edit or removal. An edit may name the revision it read\n(`EditComment::revision`).",
             "format": "int64",
             "type": "integer"
           },
@@ -9011,7 +9011,7 @@
                       ]
                     },
                     "revision": {
-                      "description": "Counts the comment's changes: 1 as written, one more per edit or removal. An edit may name the revision it read\n(`EditComment::revision`). 0 from servers before it.",
+                      "description": "Counts the comment's changes: 1 as written, one more per edit or removal. An edit may name the revision it read\n(`EditComment::revision`).",
                       "format": "int64",
                       "type": "integer"
                     },

@@ -283,8 +283,8 @@ impl Handlers {
 
     /// GRA-1054: the author edits a comment's text. Checked like a new comment's. An ask is never edited (r124: an
     /// answer names the ask, not the words its person read); an answer only interactively, as it was written
-    /// (kb/ADR-0034 R3). Mentions stay as created and nobody is told. The activity entry
-    /// keeps the earlier text (`previous_body`). The same text again writes nothing. Answers what the comment is on.
+    /// (kb/ADR-0034 R3). Mentions stay as created and nobody is told. The activity entry holds no text, as a
+    /// removal's does. The same text again writes nothing. Answers what the comment is on.
     pub async fn edit_comment(
         &self,
         c: &Ctx,
@@ -340,14 +340,13 @@ impl Handlers {
             return Ok(on);
         }
         let (entity, key) = entity_of(&on);
-        let mut payload = serde_json::json!({"comment_id": id, "thread_id": facts.thread_id});
+        let payload = serde_json::json!({"comment_id": id, "thread_id": facts.thread_id});
         let action = match change {
             CommentChange::Edit { body, .. } => {
                 self.ports
                     .comments
                     .edit_comment(&mut tx, id, body.trim(), c.now)
                     .await?;
-                payload["previous_body"] = facts.body.into();
                 "comment_edited"
             }
             CommentChange::Remove => {

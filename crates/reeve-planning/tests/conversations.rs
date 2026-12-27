@@ -1346,7 +1346,7 @@ async fn plain(h: &Handlers, c: &Ctx, on: &CommentTarget, body: &str, reply: Opt
 }
 
 /// Catches (GRA-1054): an edit that does not change the text, is not marked edited in the thread, or is logged
-/// without the earlier text; on a story and on a required decision alike.
+/// with text in its entry; on a story and on a required decision alike.
 #[tokio::test]
 async fn the_author_edits_a_comment_and_the_thread_shows_it_edited() {
     let (_db, pool) = common::pg().await;
@@ -1377,8 +1377,9 @@ async fn the_author_edits_a_comment_and_the_thread_shows_it_edited() {
     }
     let edits = actions(&sink, "comment_edited");
     assert_eq!(edits.len(), 2);
-    assert_eq!(edits[0]["previous_body"], "teh plan");
-    assert!(edits[0]["comment_id"].is_i64() && edits[0]["thread_id"].is_i64());
+    // An edit's entry names the comment and its thread, and holds no text.
+    let keys: Vec<&String> = edits[0].as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["comment_id", "thread_id"], "{}", edits[0]);
 }
 
 /// Catches (GRA-1054): someone other than the author editing or removing a comment. The handler takes no admin flag,

@@ -316,24 +316,13 @@ To turn it off again, set `enabled = false` and restart: `/mcp`, the two documen
 
 ## What your privacy statement must say about edited and removed comments
 
-This applies to every instance, with or without the MCP endpoint. Revised 2026-12-26 (GRA-1054); when this part changes,
+This applies to every instance, with or without the MCP endpoint. Revised 2026-12-27 (GRA-1054); when this part changes,
 its date changes with it (kb/ADR-0019 R1).
 
-- A comment's author can edit or remove it; nobody else can, an admin included. An edit replaces the text and keeps
-  when it was edited. The activity entry of each edit keeps the text as it was before that edit, and every signed-in
-  person can read it in the activity log: an edit never takes an earlier wording back.
-- A removal empties the comment's text in the database at once and leaves a marker in its thread that says its author
-  removed it, and when; the removal's own activity entry holds no text. The text the comment had before its last edit,
-  and every earlier one, stays in the activity log as described above. So it stays in every JSON export an admin
-  takes (`reeve export`, and the one `scripts/backup.sh` publishes beside each dump) and in every database dump,
-  including those taken after the removal, because both hold the whole activity log. A removal makes no further copy
-  of the text, but any wording the comment ever had may already be in one of those entries (an edit back to an earlier
-  wording leaves that wording in the entry of the edit away from it), and every dump and export keeps the versions it
-  captured when it was taken.
-- Erasing a comment's text is therefore done by hand, as the rest of an erasure is: empty the comment's row as a
-  removal does, and replace `previous_body` in each of its `comment_edited` activity entries (their `payload` names the
-  comment by `comment_id`). It is complete only once every dump and export taken before that erasure has been rotated
-  out. This part adds no column that holds an email address (who removed a comment is its author).
+- A comment's author can edit or remove it; nobody else can, an admin included. No activity entry keeps a comment's
+  text from before an edit or a removal.
+- A removal empties the comment's text at once and leaves a marker in its thread. Exports and database dumps taken
+  earlier keep what they captured until they are rotated out (kb/ADR-0019 R5).
 
 ## CLI distribution
 
@@ -665,8 +654,7 @@ deploy.
 Migration 1018 adds `edited_at`, `removed_at` and `revision` to `comments` (GRA-1054), so a comment's author can edit or remove it
 (`reeve comment edit`, `reeve comment rm`, and the card drawer). As for 1013, a rollback past this release restores the
 pre-release backup (see "Restore after an incident"), and every edit and removal since that backup is lost: a removed
-comment's text comes back with the restore. A CLI older than this release cannot edit or remove a comment and shows a
-removed one as a comment with an empty text; `reeve update` installs the one that marks it.
+comment's text comes back with the restore.
 
 Migration 1016 gives every comment a thread (`thread_id`, backfilled from the comment's id), plus `split_from` and
 `local_agent_session`. It also adds the `asks`, `ask_recipients` and `comment_mentions` tables. As for 1013, a rollback

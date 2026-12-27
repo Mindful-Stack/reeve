@@ -1824,7 +1824,7 @@ export interface components {
             /**
              * Format: int64
              * @description Counts the comment's changes: 1 as written, one more per edit or removal. An edit may name the revision it read
-             *     (`EditComment::revision`). 0 from servers before it.
+             *     (`EditComment::revision`).
              */
             revision?: number;
             /**
@@ -4462,7 +4462,7 @@ export interface components {
                 /**
                  * Format: int64
                  * @description Counts the comment's changes: 1 as written, one more per edit or removal. An edit may name the revision it read
-                 *     (`EditComment::revision`). 0 from servers before it.
+                 *     (`EditComment::revision`).
                  */
                 revision?: number;
                 /**

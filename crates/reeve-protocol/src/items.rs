@@ -369,7 +369,7 @@ pub struct CommentDto {
     #[serde(default)]
     pub removed_at: Option<DateTime<Utc>>,
     /// Counts the comment's changes: 1 as written, one more per edit or removal. An edit may name the revision it read
-    /// (`EditComment::revision`). 0 from servers before it.
+    /// (`EditComment::revision`).
     #[serde(default)]
     pub revision: i64,
 }
