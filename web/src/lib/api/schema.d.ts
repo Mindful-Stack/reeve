@@ -91,6 +91,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** @description Account entries (entity type `user`) are listed only to admins and to the account the entry is about. */
         get: operations["activity_list"];
         put?: never;
         post?: never;
@@ -1531,6 +1532,11 @@ export interface components {
             /** Format: int64 */
             id: number;
             payload: unknown;
+            /**
+             * @description What changed, in words, as every client shows it ("moved to in progress, now owned by ann@example.com"), with
+             *     " via <client>" for a write made through an MCP client. Stored text put together: escape it as such.
+             */
+            text: string;
             via: components["schemas"]["Via"];
         };
         AddComment: {
@@ -1674,6 +1680,11 @@ export interface components {
         };
         BlockEdge: {
             blocker: components["schemas"]["KeyRef"];
+        };
+        /** @description A story that blocks another, with its title, so a row can say what it is waiting on without a second read. */
+        BlockerDto: {
+            key: components["schemas"]["Key"];
+            title: string;
         };
         /** @description A brief template as every member reads it. `version` is what an edit must name; the default mark changes none. */
         BriefTemplateDto: {
@@ -4183,6 +4194,8 @@ export interface components {
             outcome: "ok";
             value: {
                 blocked_by: components["schemas"]["Key"][];
+                /** @description The same stories, in the same order, each with its title (GRA-885). */
+                blocked_by_titled: components["schemas"]["BlockerDto"][];
                 criteria: components["schemas"]["CriterionDto"][];
                 delivery: components["schemas"]["DeliveryState"];
                 description: string;
@@ -4289,6 +4302,11 @@ export interface components {
                 /** Format: int64 */
                 id: number;
                 payload: unknown;
+                /**
+                 * @description What changed, in words, as every client shows it ("moved to in progress, now owned by ann@example.com"), with
+                 *     " via <client>" for a write made through an MCP client. Stored text put together: escape it as such.
+                 */
+                text: string;
                 via: components["schemas"]["Via"];
             }[];
         } | {
@@ -5205,6 +5223,8 @@ export interface components {
         };
         StoryDto: {
             blocked_by: components["schemas"]["Key"][];
+            /** @description The same stories, in the same order, each with its title (GRA-885). */
+            blocked_by_titled: components["schemas"]["BlockerDto"][];
             criteria: components["schemas"]["CriterionDto"][];
             delivery: components["schemas"]["DeliveryState"];
             description: string;
@@ -8529,7 +8549,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description text/event-stream: first an `event: cursor` frame carrying the start id, then `event: activity` frames whose `id` is the entry id and whose data is ActivityEntryDto JSON */
+            /** @description text/event-stream: first an `event: cursor` frame carrying the start id, then `event: activity` frames whose `id` is the entry id and whose data is ActivityEntryDto JSON. Account entries (entity type `user`) reach only admins and the account the entry is about. */
             200: {
                 headers: {
                     [name: string]: unknown;

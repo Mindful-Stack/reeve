@@ -135,6 +135,11 @@ async fn entries_committed(pool: &sqlx::PgPool, action: &str) -> i64 {
         .unwrap()
 }
 
+/// The owner check `apply_plan` takes, allowing every owner: who is allowed is the server's to judge.
+fn any_owner(_: &str) -> Option<String> {
+    None
+}
+
 fn ctx(actor: &str, automation: bool) -> Ctx {
     ctx_via(
         actor,
@@ -241,10 +246,10 @@ async fn the_acceptance_flow_at_handler_level() {
             .any(|r| matches!(r, Reason::AncestorDiscoveryIncomplete { .. }))
     );
 
-    h.mark_discovery(&dan, ItemType::Initiative, ini.key(), 1, true)
+    h.mark_initiative_discovery(&dan, ini.key(), 1, true)
         .await
         .unwrap();
-    h.mark_discovery(&dan, ItemType::Epic, epic.key(), 1, true)
+    h.mark_epic_discovery(&dan, epic.key(), 1, true)
         .await
         .unwrap();
     let d = h
@@ -493,7 +498,7 @@ async fn ready_epic(h: &Handlers, c: &Ctx) -> reeve_protocol::Key {
         .create_epic(c, "ready-epic", "E", None, "", None)
         .await
         .unwrap();
-    h.mark_discovery(c, ItemType::Epic, epic.key(), epic.version(), true)
+    h.mark_epic_discovery(c, epic.key(), epic.version(), true)
         .await
         .unwrap();
     epic.key().clone()
@@ -916,12 +921,12 @@ async fn smaller_use_cases() {
         matches!(h.close_decision(&dan, d.id(), ClosureKind::Withdrawn, "again").await.unwrap_err(), HandlerError::Validation(m) if m == "already closed")
     );
 
-    // mark_discovery: re-marking keeps the first mark and logs nothing; reopening clears it.
+    // mark_initiative_discovery: re-marking keeps the first mark and logs nothing; reopening clears it.
     let ini = h
         .create_initiative(&dan, "i", "Init", "", "Now", None, None, None)
         .await
         .unwrap();
-    h.mark_discovery(&dan, ItemType::Initiative, ini.key(), 1, true)
+    h.mark_initiative_discovery(&dan, ini.key(), 1, true)
         .await
         .unwrap();
     let v = h
@@ -929,18 +934,18 @@ async fn smaller_use_cases() {
         .await
         .unwrap()
         .version;
-    h.mark_discovery(&dan, ItemType::Initiative, ini.key(), v, true)
+    h.mark_initiative_discovery(&dan, ini.key(), v, true)
         .await
         .unwrap();
     assert_eq!(count(&sink, "discovery_marked", &ini.key().to_string()), 1);
     // A stale version is a conflict even when the mark would not change.
     assert!(matches!(
-        h.mark_discovery(&dan, ItemType::Initiative, ini.key(), v - 1, true)
+        h.mark_initiative_discovery(&dan, ini.key(), v - 1, true)
             .await
             .unwrap_err(),
         HandlerError::Conflict { current } if current == v
     ));
-    h.mark_discovery(&dan, ItemType::Initiative, ini.key(), v, false)
+    h.mark_initiative_discovery(&dan, ini.key(), v, false)
         .await
         .unwrap();
     assert_eq!(
@@ -1193,17 +1198,9 @@ async fn link_refuses_unconfigured_repos_and_escaping_paths() {
         .unwrap();
     // A repository need not be configured, but its name is one plain directory name, as a checker uses it.
     for (repo, path, needle) in [
-        (
-            "../../secrets",
-            "docs/adr/1.md",
-            "not a single repository name",
-        ),
-        (
-            "/home/ci/x",
-            "docs/adr/1.md",
-            "not a single repository name",
-        ),
-        ("-x", "docs/adr/1.md", "not a single repository name"),
+        ("../../secrets", "docs/adr/1.md", "one plain directory name"),
+        ("/home/ci/x", "docs/adr/1.md", "one plain directory name"),
+        ("-x", "docs/adr/1.md", "one plain directory name"),
         ("knowledge-base", "/etc/passwd", "relative"),
         ("knowledge-base", "docs/../../x.md", "`..`"),
         ("knowledge-base", "..", "`..`"),
@@ -2521,6 +2518,127 @@ async fn resolve_any_checks_native_keys_of_every_type_before_external_refs() {
     }
 }
 
+/// Catches: a create, an edit or a plan that writes a title or a criterion holding a tab, a line break or a
+/// bidirectional control (a plan is refused before anything is written), and an edit sparing such text because it is
+/// already stored (migration 1019 cleaned stored text, so every write judges all of it).
+#[tokio::test]
+async fn unsafe_titles_and_criteria_are_refused_on_every_write() {
+    let (_c, pool) = common::pg().await;
+    let (h, _sink) = mk(pool.clone());
+    let dan = ctx("dan@example.com", false);
+    let create = |title: String, crit: String| {
+        let (h, dan) = (&h, &dan);
+        async move {
+            h.create_story(
+                dan,
+                "k",
+                &title,
+                Kind::Story,
+                None,
+                "",
+                vec![crit],
+                vec![],
+                None,
+                None,
+            )
+            .await
+        }
+    };
+    // The character classes are the domain's tests; here, that a create reaches the rule for both fields.
+    for (t, c) in [("a\tb", "ok"), ("ok", "a\u{202e}b")] {
+        match create(t.into(), c.into()).await {
+            Err(HandlerError::Validation(m)) => assert!(m.contains("one line"), "{m}"),
+            other => panic!("{t:?}/{c:?}: {other:?}"),
+        }
+    }
+    let s = create("fine".into(), "fine criterion".into())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE stories SET title = E'tab\\there', criteria = jsonb_build_array(jsonb_build_object('text', E'tab\\tcrit', 'done', false)) WHERE key = $1")
+        .bind(s.key().to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let edit = |title: Option<String>, criteria: Option<Vec<Criterion>>| {
+        h.edit_story(
+            &dan,
+            s.key(),
+            1,
+            title,
+            Some("d".into()),
+            None,
+            None,
+            criteria,
+            None,
+            None,
+            None,
+            None,
+        )
+    };
+    // The stored title and criterion are judged like any other, even when the edit names neither.
+    for (title, criteria, refusal) in [
+        (None, None, "a title must be one line"),
+        (
+            Some("clean".to_string()),
+            None,
+            "criterion 1 must be one line",
+        ),
+    ] {
+        match edit(title, criteria).await {
+            Err(HandlerError::Validation(m)) => assert!(m.contains(refusal), "{m}"),
+            other => panic!("{refusal}: {other:?}"),
+        }
+    }
+    let e = edit(
+        Some("clean".into()),
+        Some(vec![Criterion {
+            text: "clean criterion".into(),
+            done: false,
+        }]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(e.title(), "clean");
+    // A plan is checked as a create is, before anything is written: a clean initiative that comes first in the plan
+    // is not created either. Each unsafe field stands alone in its plan, so each preflight check is caught on its own.
+    for (epic_title, criterion, refusal) in [
+        (
+            "E\tvil",
+            "clean",
+            "epic \"e\": a title must be one line of plain text (no tabs, line breaks or direction characters)",
+        ),
+        (
+            "Clean epic",
+            "x\u{202e}y",
+            "story \"a\": criterion 1 must be one line of plain text",
+        ),
+    ] {
+        let plan: reeve_protocol::ApplyPlan = serde_json::from_value(serde_json::json!({
+            "id": "p",
+            "initiatives": [{"name": "clean", "title": "Clean initiative", "horizon": "Now"}],
+            "epics": [{"name": "e", "title": epic_title}],
+            "stories": [{"name": "a", "title": "A", "epic": "e", "criteria": [criterion]}]
+        }))
+        .unwrap();
+        match h.apply_plan(&dan, plan, &any_owner).await {
+            Err(HandlerError::Validation(m)) => {
+                assert!(m.contains(refusal), "{refusal:?} not in {m:?}")
+            }
+            other => panic!("{epic_title:?}/{criterion:?}: {other:?}"),
+        }
+        let rows: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM initiatives) + (SELECT count(*) FROM epics) + (SELECT count(*) FROM stories WHERE title <> 'clean')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            rows, 0,
+            "the plan wrote nothing (the test's own story is not counted)"
+        );
+    }
+}
+
 /// The planning skills reclassify a story: `kind` on an edit changes it and leaves everything else alone.
 #[tokio::test]
 async fn edit_story_changes_the_kind() {
@@ -2620,6 +2738,44 @@ async fn import_stores_a_blank_owner_as_none() {
     let key = story.key.unwrap();
     assert_eq!(h.get_story(&key).await.unwrap().owner(), None);
     assert_eq!(h.story_dto(&key, Utc::now()).await.unwrap().owner, None);
+}
+
+/// A blank or whitespace-only imported initiative owner is no owner. Catches: readiness treats "" as none while
+/// anything that checks presence reads the stored empty string as owned.
+#[tokio::test]
+async fn import_stores_a_blank_initiative_owner_as_none() {
+    use reeve_protocol::ImportInitiative;
+    let (_c, pool) = common::pg().await;
+    let (h, _sink) = mk(pool.clone());
+    let c = ctx("dan@example.com", false);
+    for (n, blank) in ["", "   "].into_iter().enumerate() {
+        let ini = h
+            .import_initiative(
+                &c,
+                ImportInitiative {
+                    external_ref: format!("JPD-{}", 70 + n),
+                    title: "Blank owner".into(),
+                    brief: None,
+                    horizon: "Now".into(),
+                    target_month: None,
+                    owner: Some(blank.into()),
+                    discovery_complete: true,
+                },
+            )
+            .await
+            .unwrap();
+        let key = ini.key.unwrap();
+        assert_eq!(
+            h.ports
+                .initiatives
+                .get_initiative(&key)
+                .await
+                .unwrap()
+                .owner(),
+            None,
+            "{blank:?}"
+        );
+    }
 }
 
 /// Grandfathering is create-with-state, never an override; the import is create-only and re-runnable.
@@ -3386,6 +3542,86 @@ async fn list_stories_costs_the_same_for_three_and_twelve_stories() {
     assert_eq!(marked.story.urgent_sources.len(), 1, "the mark is active");
 }
 
+/// The list reads each story's blockers and their titles in one statement, whatever the number of blockers: a list of
+/// stories with none costs what one with five costs (GRA-885). The read itself, `blockers_of_many`, is measured too and
+/// is exactly one statement with none and with five: a second query run either way would leave the two list counts
+/// equal (Codex on PR #111). Goes red if the titles are read by a statement of their own.
+#[tokio::test]
+async fn the_story_list_costs_the_same_with_no_blockers_and_with_five() {
+    let (_c, pool) = common::pg_counted().await;
+    let (h, _sink) = mk(pool.clone());
+    let c = ctx("dan@example.com", false);
+    // Plain creates: `seed_board` already blocks each story by the one before it, so it has no "none" case.
+    let mut keys = Vec::new();
+    for i in 0..6 {
+        let st = h
+            .create_story(
+                &c,
+                &format!("n{i}"),
+                "S",
+                Kind::Chore,
+                None,
+                "",
+                vec![],
+                vec![],
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        keys.push(st.key().clone());
+    }
+    let list = || {
+        let h = h.clone();
+        async move {
+            h.list_stories(
+                &StoryFilter::default(),
+                None,
+                None,
+                false,
+                DoneFilter::All,
+                Utc::now(),
+            )
+            .await
+            .unwrap();
+        }
+    };
+    // The read alone, on a transaction opened outside the count (its BEGIN and ROLLBACK are statements too).
+    let read_alone = |want: usize| {
+        let (h, pool, keys) = (h.clone(), pool.clone(), keys.clone());
+        async move {
+            let mut tx = pool.begin().await.unwrap();
+            let tx_ref = &mut tx;
+            let read = common::statements(&pool, move || async move {
+                let got = h.ports.reads.blockers_of_many(tx_ref, &keys).await.unwrap();
+                assert_eq!(
+                    got.values().map(Vec::len).sum::<usize>(),
+                    want,
+                    "the control"
+                );
+            })
+            .await;
+            tx.rollback().await.unwrap();
+            // Less what the count costs with nothing in it (its own reset call).
+            read - common::statements(&pool, || async {}).await
+        }
+    };
+    list().await; // warm up
+    let none = common::statements(&pool, list).await;
+    assert_eq!(
+        h.story_dto(&keys[0], Utc::now()).await.unwrap().blocked_by,
+        vec![],
+        "the control: no story is blocked yet"
+    );
+    assert_eq!(read_alone(0).await, 1, "no blockers: one statement");
+    for b in &keys[1..] {
+        h.add_block(&c, &keys[0], b).await.unwrap();
+    }
+    let five = common::statements(&pool, list).await;
+    assert_eq!(none, five);
+    assert_eq!(read_alone(5).await, 1, "five blockers: one statement");
+}
+
 /// The context reads its blockers in a fixed number of statements: five blockers cost what one costs, and they come
 /// in key-number order.
 #[tokio::test]
@@ -3456,7 +3692,7 @@ async fn list_pairs_each_story_with_its_own_readiness() {
     let (h, _sink) = mk(pool);
     let c = ctx("dan@example.com", false);
     let epic = h.create_epic(&c, "e", "E", None, "", None).await.unwrap();
-    h.mark_discovery(&c, ItemType::Epic, epic.key(), 1, true)
+    h.mark_epic_discovery(&c, epic.key(), 1, true)
         .await
         .unwrap();
     let mk_story = |idem: &'static str| {
@@ -3554,7 +3790,7 @@ async fn snapshot_fixture(
 ) {
     let c = ctx("dan@example.com", false);
     let epic = h.create_epic(&c, "e", "E", None, "", None).await.unwrap();
-    h.mark_discovery(&c, ItemType::Epic, epic.key(), 1, true)
+    h.mark_epic_discovery(&c, epic.key(), 1, true)
         .await
         .unwrap();
     let mut keys = Vec::new();
@@ -5239,8 +5475,8 @@ async fn concurrent_applies_of_one_plan_report_each_item_created_once() {
     .unwrap();
     for _ in 0..5 {
         let (x, y) = tokio::join!(
-            h.apply_plan(&dan, plan.clone()),
-            h.apply_plan(&dan, plan.clone())
+            h.apply_plan(&dan, plan.clone(), &any_owner),
+            h.apply_plan(&dan, plan.clone(), &any_owner)
         );
         let (x, y) = (x.unwrap(), y.unwrap());
         for (i, j) in x.items.iter().zip(&y.items) {
@@ -5501,7 +5737,7 @@ async fn decision_queue_over_real_readiness() {
         .create_epic(&dan, "q-e3", "E3", Some(ini.key().clone()), "", None)
         .await
         .unwrap();
-    h.mark_discovery(&dan, ItemType::Epic, epic3.key(), epic3.version(), true)
+    h.mark_epic_discovery(&dan, epic3.key(), epic3.version(), true)
         .await
         .unwrap();
     let s5 = story_in(&h, &dan, "q-s5", "S5", epic3.key()).await;
@@ -5918,7 +6154,7 @@ async fn marked_epic_with_stories(
         .create_initiative(c, &format!("{tag}-i"), "I", "", "Now", None, None, None)
         .await
         .unwrap();
-    h.mark_discovery(c, ItemType::Initiative, ini.key(), ini.version(), true)
+    h.mark_initiative_discovery(c, ini.key(), ini.version(), true)
         .await
         .unwrap();
     let epic = h
@@ -5932,7 +6168,7 @@ async fn marked_epic_with_stories(
         )
         .await
         .unwrap();
-    h.mark_discovery(c, ItemType::Epic, epic.key(), epic.version(), true)
+    h.mark_epic_discovery(c, epic.key(), epic.version(), true)
         .await
         .unwrap();
     let mut stories = vec![];
@@ -7185,7 +7421,7 @@ async fn a_mark_never_conflicts_with_an_edit_or_a_move_and_survives_both() {
         )
         .await
         .expect("the mark did not bump the initiative's version");
-    h.mark_discovery(&dan, ItemType::Initiative, i.key(), i2.version(), true)
+    h.mark_initiative_discovery(&dan, i.key(), i2.version(), true)
         .await
         .unwrap();
     let e2 = h
@@ -7200,7 +7436,7 @@ async fn a_mark_never_conflicts_with_an_edit_or_a_move_and_survives_both() {
         )
         .await
         .expect("the mark did not bump the epic's version");
-    h.mark_discovery(&dan, ItemType::Epic, e.key(), e2.version(), true)
+    h.mark_epic_discovery(&dan, e.key(), e2.version(), true)
         .await
         .unwrap();
     let idto = h.initiative_dto(i.key(), now).await.unwrap();
@@ -7236,12 +7472,10 @@ async fn urgency_changes_no_readiness_delivery_or_progress() {
         .create_epic(&dan, "e", "E", Some(i.key().clone()), "", None)
         .await
         .unwrap();
-    h.mark_discovery(&dan, ItemType::Initiative, i.key(), 1, true)
+    h.mark_initiative_discovery(&dan, i.key(), 1, true)
         .await
         .unwrap();
-    h.mark_discovery(&dan, ItemType::Epic, e.key(), 1, true)
-        .await
-        .unwrap();
+    h.mark_epic_discovery(&dan, e.key(), 1, true).await.unwrap();
     let mut keys = Vec::new();
     for (n, criteria) in [
         ("ready", vec!["ok".to_string()]),
@@ -9377,7 +9611,7 @@ async fn a_promise_survives_edits_moves_and_the_discovery_mark() {
         .await
         .expect("the promise did not bump the epic's version");
     assert_eq!(e2.version(), e.version() + 1);
-    h.mark_discovery(&c, ItemType::Epic, e.key(), e2.version(), true)
+    h.mark_epic_discovery(&c, e.key(), e2.version(), true)
         .await
         .unwrap();
     let dto = h.epic_dto(e.key(), c.now).await.unwrap();
@@ -9400,12 +9634,10 @@ async fn promises_change_no_readiness_delivery_progress_or_rank() {
         .create_epic(&c, "e", "E", Some(i.key().clone()), "", None)
         .await
         .unwrap();
-    h.mark_discovery(&c, ItemType::Initiative, i.key(), 1, true)
+    h.mark_initiative_discovery(&c, i.key(), 1, true)
         .await
         .unwrap();
-    h.mark_discovery(&c, ItemType::Epic, e.key(), 1, true)
-        .await
-        .unwrap();
+    h.mark_epic_discovery(&c, e.key(), 1, true).await.unwrap();
     let mut keys = Vec::new();
     for (n, criteria) in [
         ("ready", vec!["ok".to_string()]),
@@ -10325,7 +10557,7 @@ async fn own_unmerged_work_blocks_others_but_not_its_owner() {
     let dan_bot = ctx("dan@example.com", true);
     let mia = ctx("mia@example.com", false);
     let epic = h.create_epic(&dan, "e", "E", None, "", None).await.unwrap();
-    h.mark_discovery(&dan, ItemType::Epic, epic.key(), 1, true)
+    h.mark_epic_discovery(&dan, epic.key(), 1, true)
         .await
         .unwrap();
     let mk_story = |idem: &'static str, owner: Option<&'static str>| {
@@ -11190,12 +11422,8 @@ async fn item_links_and_web_links_change_no_readiness_delivery_progress_rank_or_
         .unwrap()
         .key()
         .clone();
-    h.mark_discovery(&c, ItemType::Initiative, &i, 1, true)
-        .await
-        .unwrap();
-    h.mark_discovery(&c, ItemType::Epic, &e, 1, true)
-        .await
-        .unwrap();
+    h.mark_initiative_discovery(&c, &i, 1, true).await.unwrap();
+    h.mark_epic_discovery(&c, &e, 1, true).await.unwrap();
     let mut keys = Vec::new();
     for (n, criteria) in [
         ("ready", vec!["ok".to_string()]),
@@ -12085,7 +12313,7 @@ async fn a_plan_link_whose_entry_is_refused_is_left_out_and_the_earlier_links_st
         }
         serde_json::from_value(v).unwrap()
     };
-    let made = h.apply_plan(&dan, plan(false)).await.unwrap();
+    let made = h.apply_plan(&dan, plan(false), &any_owner).await.unwrap();
     let c_key = made
         .items
         .iter()
@@ -12125,10 +12353,10 @@ async fn a_plan_link_whose_entry_is_refused_is_left_out_and_the_earlier_links_st
     // The control for the refusal below: replaying the items records nothing, so a plan without links is not
     // refused, and the failure that follows is the second link's entry on `c` and nothing earlier.
     assert!(
-        h.apply_plan(&dan, plan(false)).await.is_ok(),
+        h.apply_plan(&dan, plan(false), &any_owner).await.is_ok(),
         "the control: a replay of the items writes no entry"
     );
-    assert!(h.apply_plan(&dan, plan(true)).await.is_err());
+    assert!(h.apply_plan(&dan, plan(true), &any_owner).await.is_err());
     assert_eq!(
         left().await,
         (1, 0, 2, 0),
@@ -12138,7 +12366,7 @@ async fn a_plan_link_whose_entry_is_refused_is_left_out_and_the_earlier_links_st
 
     // Applying the same plan again, not refused, finishes it: the first link is there, the rest is created.
     sink.refuse(None);
-    let applied = h.apply_plan(&dan, plan(true)).await.unwrap();
+    let applied = h.apply_plan(&dan, plan(true), &any_owner).await.unwrap();
     assert_eq!(
         (
             applied.links[0].created,
@@ -12200,8 +12428,8 @@ async fn concurrent_applies_of_one_plan_report_each_link_created_once() {
         }))
         .unwrap();
         let (x, y) = tokio::join!(
-            h.apply_plan(&dan, plan.clone()),
-            h.apply_plan(&dan, plan.clone())
+            h.apply_plan(&dan, plan.clone(), &any_owner),
+            h.apply_plan(&dan, plan.clone(), &any_owner)
         );
         let (x, y) = (x.unwrap(), y.unwrap());
         let key = |name: &str| x.items.iter().find(|i| i.name == name).unwrap().key.clone();
@@ -12331,7 +12559,7 @@ async fn a_plan_web_link_whose_entry_is_refused_is_left_out_and_the_earlier_web_
         }
         serde_json::from_value(v).unwrap()
     };
-    let made = h.apply_plan(&dan, plan(false)).await.unwrap();
+    let made = h.apply_plan(&dan, plan(false), &any_owner).await.unwrap();
     let key = |name: &str| {
         made.items
             .iter()
@@ -12365,10 +12593,10 @@ async fn a_plan_web_link_whose_entry_is_refused_is_left_out_and_the_earlier_web_
     // The control for the refusal below: replaying the items records nothing, so a plan without web links is not
     // refused, and the failure that follows is the second web link's entry on `b` and nothing earlier.
     assert!(
-        h.apply_plan(&dan, plan(false)).await.is_ok(),
+        h.apply_plan(&dan, plan(false), &any_owner).await.is_ok(),
         "the control: a replay of the items writes no entry"
     );
-    assert!(h.apply_plan(&dan, plan(true)).await.is_err());
+    assert!(h.apply_plan(&dan, plan(true), &any_owner).await.is_err());
     assert_eq!(
         left().await,
         (1, 1),
@@ -12377,7 +12605,7 @@ async fn a_plan_web_link_whose_entry_is_refused_is_left_out_and_the_earlier_web_
 
     // Applying the same plan again, not refused: the first web link was there, the second is created.
     sink.refuse(None);
-    let applied = h.apply_plan(&dan, plan(true)).await.unwrap();
+    let applied = h.apply_plan(&dan, plan(true), &any_owner).await.unwrap();
     assert_eq!(
         applied
             .web_links
@@ -12460,7 +12688,7 @@ async fn a_plan_reference_that_is_a_native_key_and_an_external_reference_names_e
         "web_links": [{"on": raw, "title": "Page", "url": "https://example.com/"}]
     }))
     .unwrap();
-    let applied = h.apply_plan(&c, plan).await.unwrap();
+    let applied = h.apply_plan(&c, plan, &any_owner).await.unwrap();
     assert_eq!(applied.blocks[0].blocked_by, imported, "the blocker");
     assert_eq!(
         (&applied.links[0].to, applied.links[0].to_level),
@@ -12493,7 +12721,7 @@ async fn a_plan_reference_that_is_a_native_key_and_an_external_reference_names_e
         "blocks": [{"story": held, "blocked_by": raw}]
     }))
     .unwrap();
-    let applied = h.apply_plan(&c, plan).await.unwrap();
+    let applied = h.apply_plan(&c, plan, &any_owner).await.unwrap();
     assert_eq!(applied.blocks[0].blocked_by, imported);
     let decisions = h
         .list_decisions(Some(old_epic.key()), false, true)
@@ -12583,7 +12811,7 @@ async fn a_plan_decision_on_a_native_story_key_that_is_an_epic_external_referenc
             .unwrap()
         }
     };
-    let first = h.apply_plan(&c, plan()).await.unwrap();
+    let first = h.apply_plan(&c, plan(), &any_owner).await.unwrap();
     let s = h.get_story(&first.items[0].key).await.unwrap();
     assert_eq!(s.epic(), Some(&epic), "the story lands under the epic");
     let on_story = h
@@ -12607,7 +12835,7 @@ async fn a_plan_decision_on_a_native_story_key_that_is_an_epic_external_referenc
     );
 
     let before = counts().await;
-    let again = h.apply_plan(&c, plan()).await.unwrap();
+    let again = h.apply_plan(&c, plan(), &any_owner).await.unwrap();
     assert_eq!(counts().await, before, "the re-apply creates nothing");
     assert_eq!(
         (again.items[0].created, again.decisions[0].created),
@@ -12680,7 +12908,7 @@ async fn a_replayed_plan_reads_its_links_once_and_sends_no_insert_for_one_that_e
     };
 
     common::statements(&pool, || async {
-        let first = h.apply_plan(&dan, plan()).await.unwrap();
+        let first = h.apply_plan(&dan, plan(), &any_owner).await.unwrap();
         assert!(first.links.iter().all(|l| l.created));
         assert!(first.web_links.iter().all(|w| w.created));
     })
@@ -12695,7 +12923,7 @@ async fn a_replayed_plan_reads_its_links_once_and_sends_no_insert_for_one_that_e
     );
 
     common::statements(&pool, || async {
-        let again = h.apply_plan(&dan, plan()).await.unwrap();
+        let again = h.apply_plan(&dan, plan(), &any_owner).await.unwrap();
         assert_eq!(
             (again.links.len(), again.web_links.len()),
             (4, 3),
@@ -12853,7 +13081,7 @@ async fn an_edit_ahead_of_its_read_never_undoes_a_concurrent_discovery_mark() {
             }
         });
         answered_or_waiting(&pool, &edit).await;
-        // The mark, as `mark_discovery` writes it; committing it lets the edit go on.
+        // The mark, as `mark_epic_discovery` and `mark_initiative_discovery` write it; committing it lets the edit go on.
         sqlx::query(&format!(
             "UPDATE {table} SET discovery_at = now(), discovery_by = 'ann', version = version + 1 WHERE key = $1 AND version = 1"
         ))
@@ -13982,6 +14210,74 @@ async fn a_story_dto_as_written_keeps_the_written_story_and_reads_the_rest() {
     );
 }
 
+/// GRA-969: a move's answer agrees with itself when another caller reopens the story between the move's commit and
+/// the answer. The story, marked under a marked epic that holds a promise, is moved to done; then the row is reopened
+/// (delivery, resolution and done_at cleared). The answer keeps the move's `delivery: done` and derives the rest from
+/// it: the story's mark is on a done story, nothing makes it urgent (kb/ADR-0024 R5), and it still inherits the epic's
+/// promise with its done state (kb/ADR-0025 R3, R4). Catches an answer that mixes the written delivery with the
+/// reopened row's done_at and lineage: `urgent_mark.done: false`, the epic as a source, and no promise.
+#[tokio::test]
+async fn a_moves_answer_derives_urgency_and_promise_from_the_row_it_wrote() {
+    let (_c, pool) = common::pg().await;
+    let h = mk_db(pool.clone()).await;
+    let c = promise_ctx();
+    let e = h
+        .create_epic(&c, "rw-e", "E", None, "", None)
+        .await
+        .unwrap()
+        .key()
+        .clone();
+    set_promise(
+        &h,
+        ItemType::Epic,
+        &e,
+        &Promise::from_persisted(nov(20), "pm@x".into(), c.now, None),
+    )
+    .await;
+    let s = plain_story(&h, &c, "rw-s", "S", Some(&e)).await;
+    h.mark_urgent(&c, ItemType::Story, &s, None).await.unwrap();
+    h.mark_urgent(&c, ItemType::Epic, &e, None).await.unwrap();
+    let done = h
+        .move_story(
+            &c,
+            &s,
+            1,
+            DeliveryState::Done,
+            Some(Resolution::Dropped),
+            Some("not needed".into()),
+        )
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE stories SET delivery = 'in_progress', resolution = NULL, done_at = NULL, version = version + 1 \
+         WHERE key = $1",
+    )
+    .bind(s.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let dto = h.story_dto_as_written(&done, c.now).await.unwrap();
+    assert_eq!(dto.delivery, DeliveryState::Done, "{dto:?}");
+    assert_eq!(
+        dto.urgent_mark.as_ref().map(|m| m.done),
+        Some(true),
+        "the mark is on the story the move left done: {dto:?}"
+    );
+    assert!(
+        dto.urgent_sources.is_empty(),
+        "nothing makes a done story urgent: {dto:?}"
+    );
+    let p = dto
+        .promise
+        .as_ref()
+        .expect("the epic's promise is inherited");
+    assert_eq!(
+        (p.on, p.state),
+        (nov(20), Some(reeve_protocol::PromiseState::Dropped)),
+        "{dto:?}"
+    );
+}
+
 /// The same for an epic: what the `Epic` carries (title, initiative, version, external reference) is the written
 /// one; its urgent mark and its promise (on the epic's row but in no aggregate, set after the edit) and its web
 /// links are read from the store. Catches an answer that re-reads the epic's row, and one that drops what only a
@@ -14260,14 +14556,15 @@ async fn two_applies_of_one_plan_cannot_give_a_name_two_levels() {
                     "{case}: the first apply never queued on the idempotency key's lock"
                 );
             }
-            h.apply_plan(&erin, plan(id, second, name)).await
+            h.apply_plan(&erin, plan(id, second, name), &any_owner)
+                .await
         };
         let (won, lost, waited) = while_both_wait_on(
             &pool,
             IDEMPOTENCY_LOCK,
             Some(key),
             IDEMPOTENCY_LOCK_WAIT,
-            h.apply_plan(&dan, plan(id, first, name)),
+            h.apply_plan(&dan, plan(id, first, name), &any_owner),
             after_the_first,
         )
         .await;
@@ -14308,7 +14605,10 @@ async fn two_applies_of_one_plan_cannot_give_a_name_two_levels() {
             "{case}"
         );
         // The loser applied again as the message says: the same name at the winner's level answers the one item.
-        let again = h.apply_plan(&erin, plan(id, first, name)).await.unwrap();
+        let again = h
+            .apply_plan(&erin, plan(id, first, name), &any_owner)
+            .await
+            .unwrap();
         assert_eq!(
             (&again.items[0].key, again.items[0].created),
             (made, false),
@@ -14337,7 +14637,7 @@ async fn a_replayed_plan_and_a_single_create_never_wait_on_the_idempotency_lock(
         )
         .unwrap()
     };
-    let first = h.apply_plan(&dan, plan()).await.unwrap();
+    let first = h.apply_plan(&dan, plan(), &any_owner).await.unwrap();
     let key = "plan:4:once:s";
     let mut holder = pool.begin().await.unwrap();
     sqlx::query(IDEMPOTENCY_LOCK)
@@ -14345,10 +14645,13 @@ async fn a_replayed_plan_and_a_single_create_never_wait_on_the_idempotency_lock(
         .execute(&mut *holder)
         .await
         .unwrap();
-    let again = tokio::time::timeout(Duration::from_secs(5), h.apply_plan(&dan, plan()))
-        .await
-        .expect("a replay waited on the idempotency key's lock")
-        .unwrap();
+    let again = tokio::time::timeout(
+        Duration::from_secs(5),
+        h.apply_plan(&dan, plan(), &any_owner),
+    )
+    .await
+    .expect("a replay waited on the idempotency key's lock")
+    .unwrap();
     assert_eq!(
         (&again.items[0].key, again.items[0].created),
         (&first.items[0].key, false)
@@ -14375,4 +14678,371 @@ async fn a_replayed_plan_and_a_single_create_never_wait_on_the_idempotency_lock(
         "known limit, not wanted (GRA-984): a single create under a plan's key at another level is not stopped"
     );
     holder.rollback().await.unwrap();
+}
+
+/// GRA-771: a move that makes its mover the owner (kb/ADR-0027 R6) names the new owner in the `moved` entry; a move that
+/// keeps the owner it found logs as before. Goes red if the entry stops carrying `owner`.
+#[tokio::test]
+async fn a_move_that_assigns_the_mover_as_owner_names_the_owner_in_its_entry() {
+    let (_db, pool) = common::pg().await;
+    let (h, sink) = mk(pool);
+    let (dan, ann) = (ctx("dan@example.com", false), ctx("ann@example.com", false));
+    let epic = ready_epic(&h, &dan).await;
+    let mk_story = |case: &'static str| {
+        let (h, dan, epic) = (h.clone(), dan.clone(), epic.clone());
+        async move {
+            h.create_story(
+                &dan,
+                case,
+                "S",
+                Kind::Story,
+                Some(epic),
+                "",
+                vec!["works".into()],
+                vec![],
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+        }
+    };
+    let last_moved = |key: &Key| {
+        sink.0
+            .lock()
+            .unwrap()
+            .iter()
+            .rfind(|a| a.action == "moved" && a.entity_key == key.to_string())
+            .unwrap()
+            .clone()
+    };
+    let s = mk_story("unowned").await;
+    h.move_story(&ann, s.key(), 1, DeliveryState::InProgress, None, None)
+        .await
+        .unwrap();
+    assert_eq!(last_moved(s.key()).payload["owner"], "ann@example.com");
+
+    // An owned story keeps its owner when someone else moves it: nothing to name.
+    let s = mk_story("owned").await;
+    let s = h
+        .edit_story(
+            &dan,
+            s.key(),
+            1,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(Some("dan@example.com".into())),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    h.move_story(&ann, s.key(), 2, DeliveryState::InProgress, None, None)
+        .await
+        .unwrap();
+    assert!(last_moved(s.key()).payload.get("owner").is_none());
+}
+
+/// GRA-905: a story edit that moves it to another epic or out of one records the epic it left and joined; one that
+/// does not move it keeps the empty payload. Goes red if the entry stays bare.
+#[tokio::test]
+async fn a_story_edit_that_moves_it_records_the_epic_it_left_and_joined() {
+    let (_db, pool) = common::pg().await;
+    let (h, sink) = mk(pool);
+    let dan = ctx("dan@example.com", false);
+    let a = ready_epic(&h, &dan).await;
+    let b = h
+        .create_epic(&dan, "other", "Other", None, "", None)
+        .await
+        .unwrap()
+        .key()
+        .clone();
+    let s = h
+        .create_story(
+            &dan,
+            "s",
+            "S",
+            Kind::Story,
+            Some(a.clone()),
+            "",
+            vec!["works".into()],
+            vec![],
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let key = s.key().clone();
+    let name = |k: Option<&Key>| serde_json::json!({"epic": k.map(ToString::to_string)});
+    // (the title sent, the epic sent, the move expected as (left, joined))
+    type Step<'a> = (
+        Option<&'a str>,
+        Option<Option<Key>>,
+        Option<(Option<&'a Key>, Option<&'a Key>)>,
+    );
+    let steps: Vec<Step> = vec![
+        (Some("Retitled"), None, None),
+        (None, Some(Some(a.clone())), None),
+        (None, Some(Some(b.clone())), Some((Some(&a), Some(&b)))),
+        (None, Some(None), Some((Some(&b), None))),
+        (None, Some(Some(a.clone())), Some((None, Some(&a)))),
+    ];
+    for (n, (title, epic, expected)) in steps.into_iter().enumerate() {
+        let version = s.version() + n as i64;
+        h.edit_story(
+            &dan,
+            &key,
+            version,
+            title.map(String::from),
+            None,
+            None,
+            epic,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let entry = sink.0.lock().unwrap().last().unwrap().clone();
+        assert_eq!(entry.action, "edited", "step {n}");
+        match expected {
+            Some((from, to)) => {
+                assert_eq!(
+                    entry.payload["fields"],
+                    serde_json::json!(["epic"]),
+                    "step {n}"
+                );
+                assert_eq!(entry.payload["from"], name(from), "step {n}");
+                assert_eq!(entry.payload["to"], name(to), "step {n}");
+            }
+            None => {
+                // `fields` names every field the edit changed, as an epic's does: a retitle says "title", no change none.
+                let want = (n == 0).then(|| serde_json::json!(["title"]));
+                assert_eq!(entry.payload.get("fields"), want.as_ref(), "step {n}");
+                assert!(entry.payload.get("from").is_none(), "step {n}");
+                assert!(entry.payload.get("to").is_none(), "step {n}");
+            }
+        }
+    }
+}
+
+/// Codex on PR #111: a reorder changes a story's rank without bumping its version, so an edit that read rank r, then
+/// waited while a reorder moved the story to r + 1, and then writes r explicitly, changes the rank. Its entry must
+/// say so: the rank compared is the one the write transaction locked, not the one read before it. Goes red if the
+/// edit compares against its earlier read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_story_edit_compares_rank_with_the_row_it_locked_not_an_earlier_read() {
+    let (_db, pool) = common::pg().await;
+    let (h, sink) = mk(pool.clone());
+    let dan = ctx("dan@example.com", false);
+    let s = h
+        .create_story(
+            &dan,
+            "s",
+            "S",
+            Kind::Story,
+            None,
+            "",
+            vec!["works".into()],
+            vec![],
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let (key, read_rank, version) = (s.key().clone(), s.rank(), s.version());
+
+    // The reorder: the rank moves, the version does not, and it is not committed until the edit has read the row.
+    let mut reorder = pool.begin().await.unwrap();
+    sqlx::query("UPDATE stories SET rank = rank + 1 WHERE key = $1")
+        .bind(key.to_string())
+        .execute(&mut *reorder)
+        .await
+        .unwrap();
+    let edit = tokio::spawn({
+        let (h, dan, key) = (h.clone(), dan.clone(), key.clone());
+        async move {
+            h.edit_story(
+                &dan,
+                &key,
+                version,
+                Some("Retitled".into()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(read_rank),
+                None,
+            )
+            .await
+        }
+    });
+    wait_until_blocked(&pool).await;
+    reorder.commit().await.unwrap();
+    let written = tokio::time::timeout(PAUSE, edit)
+        .await
+        .expect("the edit never finished")
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        written.rank(),
+        read_rank,
+        "the control: the edit wrote the rank it read"
+    );
+    let entry = sink.0.lock().unwrap().last().unwrap().clone();
+    assert_eq!(entry.action, "edited");
+    assert_eq!(
+        entry.payload["fields"],
+        serde_json::json!(["title", "rank"]),
+        "the reorder moved it, so writing the old rank changed it"
+    );
+}
+
+/// GRA-885: a story's `blocked_by_titled` carries each blocker's title beside `blocked_by`, which keeps its keys, in
+/// key-number order, in a list and in a single read. Goes red if the title is dropped, left empty or missing from the list.
+#[tokio::test]
+async fn blocked_by_carries_each_blockers_title() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool);
+    let dan = ctx("dan@example.com", false);
+    let mut keys = vec![];
+    for (id, title) in [
+        ("s", "Held"),
+        ("b1", "First blocker"),
+        ("b2", "Second blocker"),
+    ] {
+        let st = h
+            .create_story(
+                &dan,
+                id,
+                title,
+                Kind::Chore,
+                None,
+                "",
+                vec![],
+                vec![],
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        keys.push(st.key().clone());
+    }
+    h.add_block(&dan, &keys[0], &keys[2]).await.unwrap();
+    h.add_block(&dan, &keys[0], &keys[1]).await.unwrap();
+    let want = vec![
+        reeve_protocol::BlockerDto {
+            key: keys[1].clone(),
+            title: "First blocker".into(),
+        },
+        reeve_protocol::BlockerDto {
+            key: keys[2].clone(),
+            title: "Second blocker".into(),
+        },
+    ];
+    let one = h.story_dto(&keys[0], Utc::now()).await.unwrap();
+    assert_eq!(one.blocked_by_titled, want);
+    assert_eq!(
+        one.blocked_by,
+        vec![keys[1].clone(), keys[2].clone()],
+        "blocked_by keeps its shape: the keys, in the same order"
+    );
+    let list = h
+        .list_stories(
+            &StoryFilter::default(),
+            None,
+            None,
+            false,
+            DoneFilter::All,
+            Utc::now(),
+        )
+        .await
+        .unwrap();
+    let held = list.iter().find(|r| r.story.key == keys[0]).unwrap();
+    assert_eq!(
+        held.story.blocked_by_titled, want,
+        "the list carries them too"
+    );
+}
+
+/// Codex, final review of PR #111: `fields` names every field an edit changed, so an edit that gives a story or an epic
+/// its external reference for the first time names `external_ref` there too; a repeat of the same reference changed
+/// nothing and names nothing. Goes red if the first assignment's entry has the reference but no `fields`.
+#[tokio::test]
+async fn an_edit_that_first_sets_the_external_reference_names_it_in_fields() {
+    let (_db, pool) = common::pg().await;
+    let (h, sink) = mk(pool);
+    let dan = ctx("dan@example.com", false);
+    let epic = ready_epic(&h, &dan).await;
+    let s = h
+        .create_story(
+            &dan,
+            "s",
+            "S",
+            Kind::Story,
+            None,
+            "",
+            vec!["works".into()],
+            vec![],
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let last = || sink.0.lock().unwrap().last().unwrap().payload.clone();
+    for (n, r) in ["SCRUM-11", "SCRUM-11"].into_iter().enumerate() {
+        h.edit_story(
+            &dan,
+            s.key(),
+            s.version() + n as i64,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(r.into()),
+        )
+        .await
+        .unwrap();
+        let want =
+            (n == 0).then(|| serde_json::json!({"fields": ["external_ref"], "external_ref": r}));
+        assert_eq!(
+            last(),
+            want.unwrap_or(serde_json::json!({})),
+            "story, edit {n}"
+        );
+    }
+    let version = h.ports.epics.get_epic(&epic).await.unwrap().version();
+    for (n, r) in ["SCRUM-12", "SCRUM-12"].into_iter().enumerate() {
+        h.edit_epic(
+            &dan,
+            &epic,
+            version + n as i64,
+            None,
+            None,
+            None,
+            Some(r.into()),
+        )
+        .await
+        .unwrap();
+        let want =
+            (n == 0).then(|| serde_json::json!({"fields": ["external_ref"], "external_ref": r}));
+        assert_eq!(
+            last(),
+            want.unwrap_or(serde_json::json!({})),
+            "epic, edit {n}"
+        );
+    }
 }

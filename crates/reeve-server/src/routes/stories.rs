@@ -80,7 +80,10 @@ async fn rank(
                 .as_ref(),
         )
         .await?;
-    Ok(ok(s.handlers.story_dto(st.key(), c.ctx().now).await?))
+    Ok(ok(s
+        .handlers
+        .story_dto_as_written(&st, c.ctx().now)
+        .await?))
 }
 #[utoipa::path(get, path = "/stories/{key}/ready", params(("key" = String, Path)), responses((status = 200, body = Response<Readiness>)))]
 async fn ready(

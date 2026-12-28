@@ -21,6 +21,9 @@ pub struct ActivityEntryDto {
     pub entity_key: String,
     pub action: String,
     pub payload: serde_json::Value,
+    /// What changed, in words, as every client shows it ("moved to in progress, now owned by ann@example.com"), with
+    /// " via <client>" for a write made through an MCP client. Stored text put together: escape it as such.
+    pub text: String,
 }
 
 /// The caller, as `GET /me` reports it.

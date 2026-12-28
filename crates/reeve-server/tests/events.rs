@@ -1,32 +1,9 @@
 mod common;
-use axum::body::{Body, BodyDataStream};
+use axum::body::Body;
 use axum::http::Request;
 use common::*;
-use futures_util::StreamExt;
 use serde_json::json;
 use std::time::Duration;
-
-/// Reads chunks until a blank line ends a frame, skipping `:` comment lines (keep-alives); `None` when the body
-/// ends first. axum writes each event as one chunk, so no bytes may follow the blank line (asserted, not dropped).
-async fn next_frame(body: &mut BodyDataStream) -> Option<String> {
-    let mut buf = String::new();
-    loop {
-        let chunk = body.next().await?.ok()?;
-        buf.push_str(&String::from_utf8_lossy(&chunk).replace("\r\n", "\n"));
-        while let Some(end) = buf.find("\n\n") {
-            let raw: String = buf.drain(..end + 2).collect();
-            let frame = raw
-                .lines()
-                .filter(|l| !l.is_empty() && !l.starts_with(':'))
-                .collect::<Vec<_>>()
-                .join("\n");
-            if !frame.is_empty() {
-                assert!(buf.is_empty(), "bytes after a frame: {buf:?}");
-                return Some(frame);
-            }
-        }
-    }
-}
 
 #[tokio::test]
 async fn events_stream_replays_after_last_event_id_and_delivers_new_entries() {
@@ -62,8 +39,8 @@ async fn events_stream_replays_after_last_event_id_and_delivers_new_entries() {
     assert_eq!(res.status(), 200);
     assert_eq!(res.headers()["content-type"], "text/event-stream");
     assert_eq!(res.headers()["x-accel-buffering"], "no");
-    let mut body = res.into_body().into_data_stream();
-    let cursor = tokio::time::timeout(Duration::from_secs(5), next_frame(&mut body))
+    let mut body = Frames::new(res);
+    let cursor = tokio::time::timeout(Duration::from_secs(5), body.next())
         .await
         .expect("cursor frame")
         .unwrap();
@@ -71,7 +48,7 @@ async fn events_stream_replays_after_last_event_id_and_delivers_new_entries() {
         cursor.contains("event: cursor") && cursor.contains(&format!("id: {after}")),
         "{cursor}"
     );
-    let first = tokio::time::timeout(Duration::from_secs(5), next_frame(&mut body))
+    let first = tokio::time::timeout(Duration::from_secs(5), body.next())
         .await
         .expect("first frame")
         .unwrap();
@@ -94,7 +71,7 @@ async fn events_stream_replays_after_last_event_id_and_delivers_new_entries() {
         Some(json!({"idempotency_key":"e1","title":"E"})),
     )
     .await;
-    let second = tokio::time::timeout(Duration::from_secs(5), next_frame(&mut body))
+    let second = tokio::time::timeout(Duration::from_secs(5), body.next())
         .await
         .expect("second frame")
         .unwrap();
@@ -125,18 +102,9 @@ async fn a_revoked_session_stops_receiving_within_one_poll() {
     .await;
     let secret = t["value"]["secret"].as_str().unwrap().to_string();
     let id = t["value"]["token"]["id"].as_i64().unwrap();
-    let res = call_raw(
-        &h.app,
-        Request::get("/api/v1/events")
-            .header("authorization", format!("Bearer {secret}"))
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(res.status(), 200);
-    let mut body = res.into_body().into_data_stream();
+    let mut body = open_events(&h.app, &secret, None).await;
     // establish a running stream first: the cursor frame, then one real activity frame
-    let _cursor = tokio::time::timeout(Duration::from_secs(5), next_frame(&mut body))
+    let _cursor = tokio::time::timeout(Duration::from_secs(5), body.next())
         .await
         .expect("cursor")
         .unwrap();
@@ -148,7 +116,7 @@ async fn a_revoked_session_stops_receiving_within_one_poll() {
         Some(json!({"idempotency_key":"i-rev","title":"Before","horizon":"Now"})),
     )
     .await;
-    let before = tokio::time::timeout(Duration::from_secs(5), next_frame(&mut body))
+    let before = tokio::time::timeout(Duration::from_secs(5), body.next())
         .await
         .expect("frame before revoke")
         .unwrap();
@@ -171,12 +139,8 @@ async fn a_revoked_session_stops_receiving_within_one_poll() {
     .await;
     // the body must end (None) within ~2 polls; a frame after the revoke is a failure
     let end = tokio::time::timeout(Duration::from_secs(6), async {
-        while let Some(chunk) = body.next().await {
-            let c = chunk.unwrap();
-            assert!(
-                !String::from_utf8_lossy(&c).contains("\"After\""),
-                "frame after revoke"
-            );
+        while let Some(frame) = body.next().await {
+            assert!(!frame.contains("\"After\""), "frame after revoke");
         }
     })
     .await;
@@ -189,18 +153,8 @@ async fn a_revoked_session_stops_receiving_within_one_poll() {
 #[tokio::test]
 async fn a_resume_point_beyond_the_newest_entry_still_delivers_the_next_write() {
     let h = harness().await;
-    let res = call_raw(
-        &h.app,
-        Request::get("/api/v1/events")
-            .header("authorization", format!("Bearer {}", h.admin_token))
-            .header("last-event-id", (i64::MAX - 1).to_string())
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(res.status(), 200);
-    let mut body = res.into_body().into_data_stream();
-    let cursor = tokio::time::timeout(Duration::from_secs(5), next_frame(&mut body))
+    let mut body = open_events(&h.app, &h.admin_token, Some(i64::MAX - 1)).await;
+    let cursor = tokio::time::timeout(Duration::from_secs(5), body.next())
         .await
         .expect("cursor frame")
         .unwrap();
@@ -216,7 +170,7 @@ async fn a_resume_point_beyond_the_newest_entry_still_delivers_the_next_write() 
         Some(json!({"idempotency_key":"i-clamp","title":"Clamped","horizon":"Now"})),
     )
     .await;
-    let frame = tokio::time::timeout(Duration::from_secs(5), next_frame(&mut body))
+    let frame = tokio::time::timeout(Duration::from_secs(5), body.next())
         .await
         .expect("frame after clamped resume")
         .unwrap();
@@ -232,17 +186,8 @@ async fn a_resume_point_beyond_the_newest_entry_still_delivers_the_next_write() 
 #[tokio::test]
 async fn events_poll_interval_is_configuration() {
     let h = harness_patched(|c| c.events.poll_ms = 50).await;
-    let res = call_raw(
-        &h.app,
-        Request::get("/api/v1/events")
-            .header("authorization", format!("Bearer {}", h.admin_token))
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(res.status(), 200);
-    let mut body = res.into_body().into_data_stream();
-    let cursor = tokio::time::timeout(Duration::from_secs(5), next_frame(&mut body))
+    let mut body = open_events(&h.app, &h.admin_token, None).await;
+    let cursor = tokio::time::timeout(Duration::from_secs(5), body.next())
         .await
         .expect("cursor")
         .unwrap();
@@ -256,7 +201,7 @@ async fn events_poll_interval_is_configuration() {
             Some(json!({"idempotency_key": format!("poll-{i}"), "title": format!("E{i}")})),
         )
         .await;
-        let frame = tokio::time::timeout(Duration::from_millis(1000), next_frame(&mut body))
+        let frame = tokio::time::timeout(Duration::from_millis(1000), body.next())
             .await
             .unwrap_or_else(|_| panic!("mutation {i} not delivered within 1 s"))
             .unwrap();

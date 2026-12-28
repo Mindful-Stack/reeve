@@ -5,7 +5,7 @@ use crate::{
     state::AppState,
 };
 use axum::{Json, extract::State};
-use reeve_activity::{ActivityEntry, ActivityFilter};
+use reeve_activity::{AccountEntries, ActivityEntry, ActivityFilter};
 use reeve_protocol::{ActivityEntryDto, Me, Response};
 use serde::Deserialize;
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -22,10 +22,11 @@ pub struct ActivityQuery {
     pub limit: Option<i64>,
 }
 
-#[utoipa::path(get, path = "/activity", params(ActivityQuery), responses((status = 200, body = Response<Vec<ActivityEntryDto>>)))]
+#[utoipa::path(get, path = "/activity", params(ActivityQuery), responses((status = 200, body = Response<Vec<ActivityEntryDto>>)),
+    description = "Account entries (entity type `user`) are listed only to admins and to the account the entry is about.")]
 async fn list(
     State(s): State<AppState>,
-    _c: Caller,
+    c: Caller,
     ApiQuery(q): ApiQuery<ActivityQuery>,
 ) -> Result<Json<Response<Vec<ActivityEntryDto>>>, AppError> {
     if let Some(l) = q.limit
@@ -43,16 +44,18 @@ async fn list(
             action: q.action,
             since: q.since,
             limit: q.limit,
-            after_id: None,
+            accounts: AccountEntries::for_reader(c.0.role, &c.0.email),
+            ..Default::default()
         })
         .await
         .map_err(|e| AppError::Internal(e.into()))?;
     Ok(ok(rows.into_iter().map(to_dto).collect()))
 }
 
-/// The wire form of a stored entry; shared by the list and the event stream.
+/// The wire form of a stored entry, worded (`activity_text`); shared by the list, the event stream and the export.
 pub(crate) fn to_dto(e: ActivityEntry) -> ActivityEntryDto {
     ActivityEntryDto {
+        text: super::activity_text::text(&e.action, &e.payload),
         id: e.id.expect("persisted entries have ids"),
         at: e.at,
         actor: e.actor,

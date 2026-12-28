@@ -1,6 +1,6 @@
 mod common;
 use chrono::{Duration, TimeZone, Utc};
-use reeve_activity::{ActivityEntry, ActivityFilter, Via, make_activity_store};
+use reeve_activity::{AccountEntries, ActivityEntry, ActivityFilter, Via, make_activity_store};
 
 #[tokio::test]
 async fn records_inside_the_callers_transaction_and_lists_in_order() {
@@ -146,13 +146,77 @@ async fn identity_events_are_recorded_as_user_entries_with_their_via() {
     .await
     .unwrap();
     tx.commit().await.unwrap();
-    let got = store.list(ActivityFilter::default()).await.unwrap();
+    let got = store
+        .list(ActivityFilter {
+            accounts: AccountEntries::All,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].via, Via::Automation);
     assert_eq!(got[0].entity_type, "user");
     assert_eq!(got[0].entity_key, "dan@example.com");
     assert_eq!(got[0].action, "token_issued");
     assert_eq!(got[0].payload, serde_json::json!({"token_id": 7}));
+}
+
+/// kb/ADR-0019 R6 in the query: an account entry reaches a reader only by `AccountEntries`, judged by its subject.
+/// Catches a default that fails open, a match on the actor, and a filter that lets account entries cut a page short.
+#[tokio::test]
+async fn account_entries_are_listed_by_their_subject_and_hidden_by_default() {
+    use reeve_identity::IdentityEvent;
+    let (_c, pool) = common::pg().await;
+    let store = make_activity_store(pool.clone());
+    let at = Utc.with_ymd_and_hms(2026, 10, 26, 9, 0, 0).unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    store.append(&mut tx, entry("created")).await.unwrap();
+    reeve_identity::IdentityActivity::record(
+        &*store,
+        &mut tx,
+        IdentityEvent {
+            at,
+            actor: "dan@example.com".into(),
+            via: Via::Interactive,
+            subject: "carol@example.com".into(),
+            action: "user_disabled",
+            payload: serde_json::json!({}),
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    // `None` leaves `accounts` to `Default`, so a default that showed account entries would fail the first assert.
+    let list = |accounts: Option<AccountEntries>| {
+        let store = store.clone();
+        async move {
+            let mut filter = ActivityFilter {
+                limit: Some(1),
+                ..Default::default()
+            };
+            if let Some(accounts) = accounts {
+                filter.accounts = accounts;
+            }
+            store
+                .list(filter)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|e| e.action)
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(list(None).await, ["created"]);
+    assert_eq!(
+        list(Some(AccountEntries::About("dan@example.com".into()))).await,
+        ["created"],
+        "the actor is not the account the entry is about"
+    );
+    assert_eq!(
+        list(Some(AccountEntries::About("carol@example.com".into()))).await,
+        ["user_disabled"]
+    );
+    assert_eq!(list(Some(AccountEntries::All)).await, ["user_disabled"]);
 }
 
 fn entry(action: &str) -> ActivityEntry {

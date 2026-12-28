@@ -34,9 +34,11 @@ pub fn not_a_blocker(
 }
 
 /// A story's blocker as the block prints it: its key, and the story itself when the caller has it (`story
-/// context` does; `story show` has only the keys of `blocked_by`).
+/// context` does; `story show` has only the key, and the title `blocked_by_titled` carries).
 pub struct BlockerLine<'a> {
     pub key: &'a Key,
+    /// The blocker's title as the story's own `blocked_by_titled` carries it, printed when `detail` is missing.
+    pub title: &'a str,
     pub detail: Option<&'a StoryDto>,
 }
 
@@ -77,7 +79,7 @@ pub fn relations(blockers: &[BlockerLine<'_>], links: &[ItemLinkDto]) -> Option<
                 crate::render::state_phrase(s.delivery),
                 s.owner.as_deref().map(line).unwrap_or("no owner".into())
             ),
-            None => mark(Level::Story, b.key),
+            None => format!("{} {}", mark(Level::Story, b.key), line(b.title)),
         };
         let _ = write!(out, "\n  {BLOCKED_BY:<width$}  {what}");
     }
@@ -106,8 +108,9 @@ pub fn listing(v: &LinkListingDto) -> String {
     }
 }
 
-/// The `web links:` block: one line per web link, title then URL, oldest first as the server sent them, each with
-/// its control characters escaped (`terminal::line`). None when there are none. Every text form of a web link is
+/// The `web links:` block: one list item per web link, its title in quotes, then its URL, oldest first as the server
+/// sent them, each escaped by `terminal::line`. The item starts with fixed text, so a title cannot open a heading, a
+/// fence, a task or an HTML block of the context document (GRA-994). None when there are none. Every text form of a web link is
 /// this block: `link ls`, `show`, `story context` and the answers of `link add --url` and `link rm --url`.
 pub fn web_links(links: &[WebLinkDto]) -> Option<String> {
     if links.is_empty() {
@@ -115,7 +118,7 @@ pub fn web_links(links: &[WebLinkDto]) -> Option<String> {
     }
     let mut out = String::from("web links:");
     for l in links {
-        let _ = write!(out, "\n  {}  {}", line(&l.title), line(&l.url));
+        let _ = write!(out, "\n  - \"{}\"  {}", line(&l.title), line(&l.url));
     }
     Some(out)
 }
@@ -139,6 +142,18 @@ mod tests {
         }
     }
 
+    /// Each web link's title and URL stay on its row.
+    #[test]
+    fn a_web_links_text_stays_on_its_row() {
+        let v = vec![web(1, "Board", "http://example.com/board")];
+        crate::hostile::assert_shown(
+            &crate::hostile::assert_one_line(&v, &crate::hostile::Paths::none(), |l| {
+                web_links(l).unwrap()
+            }),
+            &["/0/title", "/0/url"],
+        );
+    }
+
     #[test]
     fn web_links_print_title_then_url_and_nothing_when_there_are_none() {
         assert_eq!(web_links(&[]), None);
@@ -149,7 +164,7 @@ mod tests {
             ])
             .as_deref(),
             Some(
-                "web links:\n  Scenario page  https://example.com/wiki/scenario\n  Board  http://example.com/board"
+                "web links:\n  - \"Scenario page\"  https://example.com/wiki/scenario\n  - \"Board\"  http://example.com/board"
             )
         );
     }
@@ -166,7 +181,7 @@ mod tests {
             )])
             .as_deref(),
             Some(
-                "web links:\n  Report\\u{1b}[2J\\u{1b}[Hfake\\noutput\\ttab\\u{0}\\u{9b}K\\u{7f}  http://example.com/a\\u{1b}]0;x\\u{7}\\r"
+                "web links:\n  - \"Report\\u{1b}[2J\\u{1b}[Hfake\\noutput\\ttab\\u{0}\\u{9b}K\\u{7f}\"  http://example.com/a\\u{1b}]0;x\\u{7}\\r"
             )
         );
     }
@@ -177,7 +192,7 @@ mod tests {
     fn a_line_separator_or_a_bidirectional_control_is_printed_escaped() {
         assert_eq!(
             web_links(&[web(1, "Report\u{202e}gnp.exe", "https://example.com/a")]).as_deref(),
-            Some("web links:\n  Report\\u{202e}gnp.exe  https://example.com/a")
+            Some("web links:\n  - \"Report\\u{202e}gnp.exe\"  https://example.com/a")
         );
     }
 
@@ -221,7 +236,7 @@ mod tests {
         };
         assert_eq!(
             listing(&both),
-            "relations:\n  follows  ■ ABC-5 Billing\nweb links:\n  Board  http://example.com/board"
+            "relations:\n  follows  ■ ABC-5 Billing\nweb links:\n  - \"Board\"  http://example.com/board"
         );
         let only_web = LinkListingDto {
             links: vec![],
@@ -229,7 +244,7 @@ mod tests {
         };
         assert_eq!(
             listing(&only_web),
-            "web links:\n  Board  http://example.com/board"
+            "web links:\n  - \"Board\"  http://example.com/board"
         );
         let none = LinkListingDto {
             links: vec![],

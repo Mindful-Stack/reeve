@@ -53,10 +53,14 @@ async fn discovery(
     ApiJson(b): ApiJson<DiscoveryMark>,
 ) -> Result<Json<Response<EpicDto>>, AppError> {
     let key = s.handlers.resolve_ref(&key, ItemType::Epic).await?;
-    s.handlers
-        .mark_discovery(&c.ctx(), ItemType::Epic, &key, b.version, b.complete)
+    let written = s
+        .handlers
+        .mark_epic_discovery(&c.ctx(), &key, b.version, b.complete)
         .await?;
-    Ok(ok(s.handlers.epic_dto(&key, c.ctx().now).await?))
+    Ok(ok(s
+        .handlers
+        .epic_dto_as_written(&written, c.ctx().now)
+        .await?))
 }
 
 /// Advisory findings: computed on read, never stored, never consulted by a move.
