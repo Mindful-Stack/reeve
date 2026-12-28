@@ -204,11 +204,7 @@ impl Handlers {
             horizon,
             &self.settings.horizon_buckets,
             target_month,
-            // A blank owner is no owner, whichever entry made the initiative (lore/knowledge/domain/planning.md,
-            // on initiative owners).
-            owner
-                .map(|e| reeve_protocol::normalise_email(&e))
-                .filter(|e| !e.is_empty()),
+            owner,
         )?
         .with_external_ref(r);
         if !self
@@ -307,9 +303,7 @@ impl Handlers {
             new_horizon,
             &chosen,
             target_month.unwrap_or(cur.target_month().map(String::from)),
-            owner
-                .map(|o| o.map(|e| reeve_protocol::normalise_email(&e)))
-                .unwrap_or(cur.owner().map(String::from)),
+            owner.unwrap_or(cur.owner().map(String::from)),
         )?;
         let mut tx = self.pool.begin().await?;
         let (r, set) = self

@@ -154,30 +154,27 @@ impl Acting<'_> {
     }
 }
 
-/// An owner (a story's, an initiative's) must be an allowed user (allowed by the floor or a database entry): an
-/// owner nobody can sign in as would hold work no one can pick up. The refusal repeats the owner bounded
-/// (`text::echo`), so however long it is, the words after it are still said. An allowed owner must also be an email
-/// address an admin could allow (`parse_email`): an allowed domain admits any local part, a control character too,
-/// which the database would refuse after earlier writes; its refusal repeats the address bounded too. Judged after
-/// the allowlist, so a refused outsider of any length still hears the bounded "not an allowed user".
+/// An owner (a story's, an initiative's) must be an allowed user who is an email address: an owner nobody can sign
+/// in as holds work no one can pick up. The allowlist is judged first, so an outsider hears "not an allowed user".
+pub(super) fn check_owner(policy: &AccessPolicy, owner: &str) -> Result<(), String> {
+    if !policy.is_allowed(owner) {
+        return Err(format!(
+            "{} is not an allowed user",
+            crate::text::echo(&reeve_protocol::normalise_email(owner))
+        ));
+    }
+    reeve_identity::parse_email(owner).map(drop)
+}
+
+/// `check_owner` on a request's optional owner.
 pub(super) fn allowed_owner(
     policy: &AccessPolicy,
     owner: Option<String>,
 ) -> Result<Option<String>, AppError> {
-    match owner {
-        Some(o) if !policy.is_allowed(&o) => {
-            Err(reeve_planning::HandlerError::Validation(format!(
-                "{} is not an allowed user",
-                crate::text::echo(&reeve_protocol::normalise_email(&o))
-            ))
-            .into())
-        }
-        Some(o) => match reeve_identity::parse_email(&o) {
-            Ok(_) => Ok(Some(o)),
-            Err(m) => Err(reeve_planning::HandlerError::Validation(m).into()),
-        },
-        None => Ok(None),
+    if let Some(o) = &owner {
+        check_owner(policy, o).map_err(AppError::Validation)?;
     }
+    Ok(owner)
 }
 
 /// Sets `browse_url` on an already-built decision DTO: `<repo url>/blob/HEAD/<path>`, nothing for a repository

@@ -172,17 +172,10 @@ enum Identity {
 }
 
 impl Handlers {
-    /// Applies a plan and judges no owner: for tests and callers without identity. The server uses
-    /// `apply_plan_judging_owners`.
-    pub async fn apply_plan(&self, c: &Ctx, p: ApplyPlan) -> Result<PlanApplied, HandlerError> {
-        self.apply_plan_judging_owners(c, p, &|_| None).await
-    }
-
-    /// `apply_plan`, with the owner check the caller owns: who is allowed is identity's to say and planning has no
-    /// port to ask it (kb/ADR-0010), so the server hands in `refuse_owner`, which answers why a (non-blank) owner
-    /// is refused. It judges only initiatives the plan still has to create; its answers join the other problems in
-    /// `validate_plan`'s one list.
-    pub async fn apply_plan_judging_owners(
+    /// Applies a plan. Who may own an initiative is identity's to say and planning has no port to ask it
+    /// (kb/ADR-0010), so the caller hands in `refuse_owner`, which answers why a supplied owner is refused; its
+    /// answers join the plan's other problems in `validate_plan`'s one list.
+    pub async fn apply_plan(
         &self,
         c: &Ctx,
         p: ApplyPlan,
@@ -545,23 +538,12 @@ impl Handlers {
                 errors.push(format!("{at}: {e}"));
             }
             // A plan names its initiatives' months as a request does, so the rule for a named month applies
-            // (`named_target_month`). The owner is judged by the caller's `refuse_owner` (who is allowed is
-            // identity's to say); a blank owner is no owner and is not judged.
+            // (`named_target_month`).
             if let Err(e) = named_target_month(i.target_month.clone()) {
                 errors.push(format!("{at}: {e}"));
             }
-            // Only an initiative still to be created: a same-id replay reuses one an earlier apply made and leaves
-            // its owner as stored, so it resumes even after that owner's grant was removed. A name refused above
-            // names no earlier item and is not looked up (it may hold a NUL, which PostgreSQL refuses).
-            if let Some(o) = i.owner.as_deref().filter(|o| !o.trim().is_empty())
-                && let Some(why) = refuse_owner(o)
-                && (!refs.planned.contains_key(&i.name)
-                    || self
-                        .ports
-                        .keys
-                        .find_by_idempotency(ItemType::Initiative, &plan_key(id, &i.name))
-                        .await?
-                        .is_none())
+            if let Some(o) = supplied_owner(i.owner.as_deref())
+                && let Some(why) = refuse_owner(&o)
             {
                 errors.push(format!("{at}: {why}"));
             }

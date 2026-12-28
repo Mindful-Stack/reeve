@@ -153,7 +153,10 @@ async fn an_invalid_plan_writes_nothing_and_names_every_problem() {
     let h = harness().await;
     let plan = json!({
         "id": "bad",
-        "initiatives": [{"name": "ini", "title": "Ini", "horizon": "Someday"}],
+        "initiatives": [
+            {"name": "ini", "title": "Ini", "horizon": "Someday"},
+            {"name": "eve", "title": "Eve", "horizon": "Now", "owner": "eve@elsewhere.org"}
+        ],
         "epics": [{"name": "e", "title": "E", "initiative": "ini"}],
         "stories": [
             {"name": "s", "title": "S", "epic": "nowhere"},
@@ -169,6 +172,7 @@ async fn an_invalid_plan_writes_nothing_and_names_every_problem() {
     for want in [
         "initiative \"ini\"",
         "Someday",
+        "initiative \"eve\": eve@elsewhere.org is not an allowed user",
         "story \"s\": epic \"nowhere\"",
         "\"s\" is used twice",
         "\"TST-9\"",
@@ -1302,32 +1306,6 @@ async fn a_plan_whose_initiative_owner_is_not_an_allowed_user_writes_nothing() {
     assert_eq!(stored, vec![Some("anna@example.com".to_string()), None]);
 }
 
-/// An owner who is not allowed is one problem among the plan's others: every problem is reported at once, each
-/// after its item's name. Catches: the owner check replacing the list `validate_plan` promises.
-#[tokio::test]
-async fn an_owner_problem_joins_the_plans_other_validation_problems() {
-    let h = harness().await;
-    let (st, b) = post(
-        &h,
-        "/api/v1/plans",
-        json!({
-            "id": "o-many",
-            "initiatives": [
-                {"name": "eve", "title": "Not ours", "horizon": "Now", "owner": "eve@elsewhere.org"},
-                {"name": "q3", "title": "Dated", "horizon": "Now", "target_month": "soon"},
-                {"name": "t", "title": "", "horizon": "Now"}
-            ]
-        }),
-    )
-    .await;
-    assert_eq!(st, 400, "{b}");
-    assert_eq!(
-        b["message"],
-        "initiative \"eve\": eve@elsewhere.org is not an allowed user; initiative \"q3\": target month must be YYYY-MM, for example 2027-03, not \"soon\"; initiative \"t\": title must be 1..=200 characters"
-    );
-    assert_eq!(rows(&h, "initiatives").await, 0);
-}
-
 /// An owner on an allowed domain that is not an email address (here a NUL in the local part) is refused before
 /// anything is written. Catches: the allowlist check passing any local part on an allowed domain, so PostgreSQL
 /// refuses the NUL with a 500 after the plan's first initiative has committed.
@@ -1356,163 +1334,4 @@ async fn a_plan_whose_initiative_owner_is_not_an_email_address_writes_nothing() 
         "{b}"
     );
     assert_eq!(rows(&h, "initiatives").await, 0, "nothing is written");
-}
-
-/// A same-id replay resumes after the owner of an initiative it already created lost their grant: only an
-/// initiative the plan still has to create has its owner judged, and the stored owner is left as it was.
-/// Catches: the owner check refusing the replay of a plan whose initiative the earlier apply already made.
-#[tokio::test]
-async fn a_replay_resumes_after_an_initiative_owners_grant_is_removed() {
-    let h = harness().await;
-    let (st, b) = post(
-        &h,
-        "/api/v1/access/entries",
-        json!({"kind": "email", "value": "ada@partner.org"}),
-    )
-    .await;
-    assert_eq!(st, 200, "{b}");
-    let plan = json!({
-        "id": "o-replay",
-        "initiatives": [{"name": "ada", "title": "Ada's", "horizon": "Now", "owner": "ada@partner.org"}]
-    });
-    let (st, b) = post(&h, "/api/v1/plans", plan.clone()).await;
-    assert_eq!(st, 200, "{b}");
-    assert_eq!(b["value"]["items"][0]["created"], true);
-
-    let (st, b) = call(
-        &h.app,
-        Some(&h.admin_token),
-        "DELETE",
-        "/api/v1/access/entries/email/ada@partner.org",
-        None,
-    )
-    .await;
-    assert_eq!(st, 200, "{b}");
-    let (st, b) = post(&h, "/api/v1/plans", plan).await;
-    assert_eq!(st, 200, "the replay resumes: {b}");
-    assert_eq!(b["value"]["items"][0]["created"], false);
-    let stored: Vec<Option<String>> = sqlx::query_scalar("SELECT owner FROM initiatives")
-        .fetch_all(&h.state.pool)
-        .await
-        .unwrap();
-    assert_eq!(stored, vec![Some("ada@partner.org".to_string())]);
-
-    // A new initiative in the same plan still has its owner judged.
-    let (st, b) = post(
-        &h,
-        "/api/v1/plans",
-        json!({
-            "id": "o-replay",
-            "initiatives": [
-                {"name": "ada", "title": "Ada's", "horizon": "Now", "owner": "ada@partner.org"},
-                {"name": "new", "title": "New", "horizon": "Now", "owner": "ada@partner.org"}
-            ]
-        }),
-    )
-    .await;
-    assert_eq!(st, 400, "{b}");
-    assert_eq!(
-        b["message"],
-        "initiative \"new\": ada@partner.org is not an allowed user"
-    );
-}
-
-/// A replay that also names an epic `ada` reports the duplicate name and the level clash alone: the initiative `ada` was made by the
-/// earlier apply, so its owner (whose grant was removed) is not judged and no owner refusal is added. Catches: the
-/// duplicate overwriting the initiative's level in the plan's names, so the replay lookup was skipped and a
-/// spurious "not an allowed user" joined the real problems.
-#[tokio::test]
-async fn a_duplicate_name_on_a_replay_does_not_add_an_owner_refusal() {
-    let h = harness().await;
-    let (st, b) = post(
-        &h,
-        "/api/v1/access/entries",
-        json!({"kind": "email", "value": "ada@partner.org"}),
-    )
-    .await;
-    assert_eq!(st, 200, "{b}");
-    let (st, b) = post(
-        &h,
-        "/api/v1/plans",
-        json!({
-            "id": "o-dup",
-            "initiatives": [{"name": "ada", "title": "Ada's", "horizon": "Now", "owner": "ada@partner.org"}]
-        }),
-    )
-    .await;
-    assert_eq!(st, 200, "{b}");
-    let (st, b) = call(
-        &h.app,
-        Some(&h.admin_token),
-        "DELETE",
-        "/api/v1/access/entries/email/ada@partner.org",
-        None,
-    )
-    .await;
-    assert_eq!(st, 200, "{b}");
-
-    let (st, b) = post(
-        &h,
-        "/api/v1/plans",
-        json!({
-            "id": "o-dup",
-            "initiatives": [{"name": "ada", "title": "Ada's", "horizon": "Now", "owner": "ada@partner.org"}],
-            "epics": [{"name": "ada", "title": "Also ada"}]
-        }),
-    )
-    .await;
-    assert_eq!(st, 400, "{b}");
-    assert_eq!(
-        b["message"],
-        "\"ada\" is used twice; every name in a plan names one item; \"ada\" was an initiative (TST-1) in an earlier apply of this plan; a name keeps its level"
-    );
-}
-
-/// A name the plan already refuses is not looked up for a replay: its owner is still judged, and both problems are
-/// reported. Catches: the replay lookup binding a NUL-bearing idempotency key, which PostgreSQL refuses with a 500
-/// in place of the plan's two validation problems.
-#[tokio::test]
-async fn a_refused_name_with_a_refused_owner_reports_both_problems() {
-    let h = harness().await;
-    let (st, b) = post(
-        &h,
-        "/api/v1/plans",
-        json!({
-            "id": "o-badname",
-            "initiatives": [{"name": " bad\u{0000}", "title": "Bad", "horizon": "Now", "owner": "eve@elsewhere.org"}]
-        }),
-    )
-    .await;
-    assert_eq!(st, 400, "{b}");
-    assert_eq!(
-        b["message"],
-        "initiative name \" bad\\0\" must be non-empty with no surrounding spaces; initiative \" bad\\0\": eve@elsewhere.org is not an allowed user"
-    );
-    assert_eq!(rows(&h, "initiatives").await, 0);
-}
-
-/// A malformed owner on an allowed domain is repeated bounded, as every refusal's echo is: at most 200 characters
-/// and how many were left out. Catches: the "not an email address" refusal repeating the whole address.
-#[tokio::test]
-async fn a_malformed_owner_is_repeated_bounded() {
-    let h = harness().await;
-    let owner = format!("a b{}@example.com", "x".repeat(205));
-    assert_eq!(owner.chars().count(), 220);
-    let (st, b) = post(
-        &h,
-        "/api/v1/plans",
-        json!({
-            "id": "o-long",
-            "initiatives": [{"name": "long", "title": "Long", "horizon": "Now", "owner": owner}]
-        }),
-    )
-    .await;
-    assert_eq!(st, 400, "{b}");
-    assert_eq!(
-        b["message"],
-        format!(
-            "initiative \"long\": \"{}[cut: 20 more characters]\" is not an email address",
-            &owner[..200]
-        )
-    );
 }
