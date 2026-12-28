@@ -5,6 +5,7 @@ use reeve_protocol::{DeliveryState, Key, Reason, Resolution, TokenKind, Via};
 
 impl Handlers {
     /// The gate. Readiness, the two rules, the state change and the activity entry all happen inside one transaction.
+    /// Answers the story as this move left it (the locked row when nothing changes).
     pub async fn move_story(
         &self,
         c: &Ctx,
@@ -82,7 +83,9 @@ impl Handlers {
                 }));
             }
         };
-        self.ports
+        // The answer is the story as this update wrote it, never a read after the commit.
+        let written = self
+            .ports
             .stories
             .set_delivery(&mut tx, &story, version, c.now)
             .await?;
@@ -113,6 +116,6 @@ impl Handlers {
             )
             .await?;
         tx.commit().await?;
-        Ok(self.ports.stories.get_story(key).await?)
+        Ok(written)
     }
 }

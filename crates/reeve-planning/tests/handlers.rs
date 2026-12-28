@@ -246,10 +246,10 @@ async fn the_acceptance_flow_at_handler_level() {
             .any(|r| matches!(r, Reason::AncestorDiscoveryIncomplete { .. }))
     );
 
-    h.mark_discovery(&dan, ItemType::Initiative, ini.key(), 1, true)
+    h.mark_initiative_discovery(&dan, ini.key(), 1, true)
         .await
         .unwrap();
-    h.mark_discovery(&dan, ItemType::Epic, epic.key(), 1, true)
+    h.mark_epic_discovery(&dan, epic.key(), 1, true)
         .await
         .unwrap();
     let d = h
@@ -498,7 +498,7 @@ async fn ready_epic(h: &Handlers, c: &Ctx) -> reeve_protocol::Key {
         .create_epic(c, "ready-epic", "E", None, "", None)
         .await
         .unwrap();
-    h.mark_discovery(c, ItemType::Epic, epic.key(), epic.version(), true)
+    h.mark_epic_discovery(c, epic.key(), epic.version(), true)
         .await
         .unwrap();
     epic.key().clone()
@@ -921,12 +921,12 @@ async fn smaller_use_cases() {
         matches!(h.close_decision(&dan, d.id(), ClosureKind::Withdrawn, "again").await.unwrap_err(), HandlerError::Validation(m) if m == "already closed")
     );
 
-    // mark_discovery: re-marking keeps the first mark and logs nothing; reopening clears it.
+    // mark_initiative_discovery: re-marking keeps the first mark and logs nothing; reopening clears it.
     let ini = h
         .create_initiative(&dan, "i", "Init", "", "Now", None, None, None)
         .await
         .unwrap();
-    h.mark_discovery(&dan, ItemType::Initiative, ini.key(), 1, true)
+    h.mark_initiative_discovery(&dan, ini.key(), 1, true)
         .await
         .unwrap();
     let v = h
@@ -934,18 +934,18 @@ async fn smaller_use_cases() {
         .await
         .unwrap()
         .version;
-    h.mark_discovery(&dan, ItemType::Initiative, ini.key(), v, true)
+    h.mark_initiative_discovery(&dan, ini.key(), v, true)
         .await
         .unwrap();
     assert_eq!(count(&sink, "discovery_marked", &ini.key().to_string()), 1);
     // A stale version is a conflict even when the mark would not change.
     assert!(matches!(
-        h.mark_discovery(&dan, ItemType::Initiative, ini.key(), v - 1, true)
+        h.mark_initiative_discovery(&dan, ini.key(), v - 1, true)
             .await
             .unwrap_err(),
         HandlerError::Conflict { current } if current == v
     ));
-    h.mark_discovery(&dan, ItemType::Initiative, ini.key(), v, false)
+    h.mark_initiative_discovery(&dan, ini.key(), v, false)
         .await
         .unwrap();
     assert_eq!(
@@ -3692,7 +3692,7 @@ async fn list_pairs_each_story_with_its_own_readiness() {
     let (h, _sink) = mk(pool);
     let c = ctx("dan@example.com", false);
     let epic = h.create_epic(&c, "e", "E", None, "", None).await.unwrap();
-    h.mark_discovery(&c, ItemType::Epic, epic.key(), 1, true)
+    h.mark_epic_discovery(&c, epic.key(), 1, true)
         .await
         .unwrap();
     let mk_story = |idem: &'static str| {
@@ -3790,7 +3790,7 @@ async fn snapshot_fixture(
 ) {
     let c = ctx("dan@example.com", false);
     let epic = h.create_epic(&c, "e", "E", None, "", None).await.unwrap();
-    h.mark_discovery(&c, ItemType::Epic, epic.key(), 1, true)
+    h.mark_epic_discovery(&c, epic.key(), 1, true)
         .await
         .unwrap();
     let mut keys = Vec::new();
@@ -5737,7 +5737,7 @@ async fn decision_queue_over_real_readiness() {
         .create_epic(&dan, "q-e3", "E3", Some(ini.key().clone()), "", None)
         .await
         .unwrap();
-    h.mark_discovery(&dan, ItemType::Epic, epic3.key(), epic3.version(), true)
+    h.mark_epic_discovery(&dan, epic3.key(), epic3.version(), true)
         .await
         .unwrap();
     let s5 = story_in(&h, &dan, "q-s5", "S5", epic3.key()).await;
@@ -6154,7 +6154,7 @@ async fn marked_epic_with_stories(
         .create_initiative(c, &format!("{tag}-i"), "I", "", "Now", None, None, None)
         .await
         .unwrap();
-    h.mark_discovery(c, ItemType::Initiative, ini.key(), ini.version(), true)
+    h.mark_initiative_discovery(c, ini.key(), ini.version(), true)
         .await
         .unwrap();
     let epic = h
@@ -6168,7 +6168,7 @@ async fn marked_epic_with_stories(
         )
         .await
         .unwrap();
-    h.mark_discovery(c, ItemType::Epic, epic.key(), epic.version(), true)
+    h.mark_epic_discovery(c, epic.key(), epic.version(), true)
         .await
         .unwrap();
     let mut stories = vec![];
@@ -7421,7 +7421,7 @@ async fn a_mark_never_conflicts_with_an_edit_or_a_move_and_survives_both() {
         )
         .await
         .expect("the mark did not bump the initiative's version");
-    h.mark_discovery(&dan, ItemType::Initiative, i.key(), i2.version(), true)
+    h.mark_initiative_discovery(&dan, i.key(), i2.version(), true)
         .await
         .unwrap();
     let e2 = h
@@ -7436,7 +7436,7 @@ async fn a_mark_never_conflicts_with_an_edit_or_a_move_and_survives_both() {
         )
         .await
         .expect("the mark did not bump the epic's version");
-    h.mark_discovery(&dan, ItemType::Epic, e.key(), e2.version(), true)
+    h.mark_epic_discovery(&dan, e.key(), e2.version(), true)
         .await
         .unwrap();
     let idto = h.initiative_dto(i.key(), now).await.unwrap();
@@ -7472,12 +7472,10 @@ async fn urgency_changes_no_readiness_delivery_or_progress() {
         .create_epic(&dan, "e", "E", Some(i.key().clone()), "", None)
         .await
         .unwrap();
-    h.mark_discovery(&dan, ItemType::Initiative, i.key(), 1, true)
+    h.mark_initiative_discovery(&dan, i.key(), 1, true)
         .await
         .unwrap();
-    h.mark_discovery(&dan, ItemType::Epic, e.key(), 1, true)
-        .await
-        .unwrap();
+    h.mark_epic_discovery(&dan, e.key(), 1, true).await.unwrap();
     let mut keys = Vec::new();
     for (n, criteria) in [
         ("ready", vec!["ok".to_string()]),
@@ -9613,7 +9611,7 @@ async fn a_promise_survives_edits_moves_and_the_discovery_mark() {
         .await
         .expect("the promise did not bump the epic's version");
     assert_eq!(e2.version(), e.version() + 1);
-    h.mark_discovery(&c, ItemType::Epic, e.key(), e2.version(), true)
+    h.mark_epic_discovery(&c, e.key(), e2.version(), true)
         .await
         .unwrap();
     let dto = h.epic_dto(e.key(), c.now).await.unwrap();
@@ -9636,12 +9634,10 @@ async fn promises_change_no_readiness_delivery_progress_or_rank() {
         .create_epic(&c, "e", "E", Some(i.key().clone()), "", None)
         .await
         .unwrap();
-    h.mark_discovery(&c, ItemType::Initiative, i.key(), 1, true)
+    h.mark_initiative_discovery(&c, i.key(), 1, true)
         .await
         .unwrap();
-    h.mark_discovery(&c, ItemType::Epic, e.key(), 1, true)
-        .await
-        .unwrap();
+    h.mark_epic_discovery(&c, e.key(), 1, true).await.unwrap();
     let mut keys = Vec::new();
     for (n, criteria) in [
         ("ready", vec!["ok".to_string()]),
@@ -10561,7 +10557,7 @@ async fn own_unmerged_work_blocks_others_but_not_its_owner() {
     let dan_bot = ctx("dan@example.com", true);
     let mia = ctx("mia@example.com", false);
     let epic = h.create_epic(&dan, "e", "E", None, "", None).await.unwrap();
-    h.mark_discovery(&dan, ItemType::Epic, epic.key(), 1, true)
+    h.mark_epic_discovery(&dan, epic.key(), 1, true)
         .await
         .unwrap();
     let mk_story = |idem: &'static str, owner: Option<&'static str>| {
@@ -11426,12 +11422,8 @@ async fn item_links_and_web_links_change_no_readiness_delivery_progress_rank_or_
         .unwrap()
         .key()
         .clone();
-    h.mark_discovery(&c, ItemType::Initiative, &i, 1, true)
-        .await
-        .unwrap();
-    h.mark_discovery(&c, ItemType::Epic, &e, 1, true)
-        .await
-        .unwrap();
+    h.mark_initiative_discovery(&c, &i, 1, true).await.unwrap();
+    h.mark_epic_discovery(&c, &e, 1, true).await.unwrap();
     let mut keys = Vec::new();
     for (n, criteria) in [
         ("ready", vec!["ok".to_string()]),
@@ -13089,7 +13081,7 @@ async fn an_edit_ahead_of_its_read_never_undoes_a_concurrent_discovery_mark() {
             }
         });
         answered_or_waiting(&pool, &edit).await;
-        // The mark, as `mark_discovery` writes it; committing it lets the edit go on.
+        // The mark, as `mark_epic_discovery` and `mark_initiative_discovery` write it; committing it lets the edit go on.
         sqlx::query(&format!(
             "UPDATE {table} SET discovery_at = now(), discovery_by = 'ann', version = version + 1 WHERE key = $1 AND version = 1"
         ))
@@ -14216,6 +14208,74 @@ async fn a_story_dto_as_written_keeps_the_written_story_and_reads_the_rest() {
         dto.links,
         Some(vec![]),
         "a read of one item carries its item links"
+    );
+}
+
+/// GRA-969: a move's answer agrees with itself when another caller reopens the story between the move's commit and
+/// the answer. The story, marked under a marked epic that holds a promise, is moved to done; then the row is reopened
+/// (delivery, resolution and done_at cleared). The answer keeps the move's `delivery: done` and derives the rest from
+/// it: the story's mark is on a done story, nothing makes it urgent (kb/ADR-0024 R5), and it still inherits the epic's
+/// promise with its done state (kb/ADR-0025 R3, R4). Catches an answer that mixes the written delivery with the
+/// reopened row's done_at and lineage: `urgent_mark.done: false`, the epic as a source, and no promise.
+#[tokio::test]
+async fn a_moves_answer_derives_urgency_and_promise_from_the_row_it_wrote() {
+    let (_c, pool) = common::pg().await;
+    let h = mk_db(pool.clone()).await;
+    let c = promise_ctx();
+    let e = h
+        .create_epic(&c, "rw-e", "E", None, "", None)
+        .await
+        .unwrap()
+        .key()
+        .clone();
+    set_promise(
+        &h,
+        ItemType::Epic,
+        &e,
+        &Promise::from_persisted(nov(20), "pm@x".into(), c.now, None),
+    )
+    .await;
+    let s = plain_story(&h, &c, "rw-s", "S", Some(&e)).await;
+    h.mark_urgent(&c, ItemType::Story, &s, None).await.unwrap();
+    h.mark_urgent(&c, ItemType::Epic, &e, None).await.unwrap();
+    let done = h
+        .move_story(
+            &c,
+            &s,
+            1,
+            DeliveryState::Done,
+            Some(Resolution::Dropped),
+            Some("not needed".into()),
+        )
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE stories SET delivery = 'in_progress', resolution = NULL, done_at = NULL, version = version + 1 \
+         WHERE key = $1",
+    )
+    .bind(s.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let dto = h.story_dto_as_written(&done, c.now).await.unwrap();
+    assert_eq!(dto.delivery, DeliveryState::Done, "{dto:?}");
+    assert_eq!(
+        dto.urgent_mark.as_ref().map(|m| m.done),
+        Some(true),
+        "the mark is on the story the move left done: {dto:?}"
+    );
+    assert!(
+        dto.urgent_sources.is_empty(),
+        "nothing makes a done story urgent: {dto:?}"
+    );
+    let p = dto
+        .promise
+        .as_ref()
+        .expect("the epic's promise is inherited");
+    assert_eq!(
+        (p.on, p.state),
+        (nov(20), Some(reeve_protocol::PromiseState::Dropped)),
+        "{dto:?}"
     );
 }
 

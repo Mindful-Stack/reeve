@@ -192,7 +192,10 @@ pub(crate) async fn create_story(
         )
         .await?;
     Ok((
-        state.handlers.story_dto(story.key(), who.ctx.now).await?,
+        state
+            .handlers
+            .story_dto_as_written(&story, who.ctx.now)
+            .await?,
         created,
     ))
 }
@@ -282,7 +285,10 @@ pub(crate) async fn move_story(
             b.override_reason,
         )
         .await?;
-    Ok(state.handlers.story_dto(story.key(), who.ctx.now).await?)
+    Ok(state
+        .handlers
+        .story_dto_as_written(&story, who.ctx.now)
+        .await?)
 }
 
 #[cfg(test)]

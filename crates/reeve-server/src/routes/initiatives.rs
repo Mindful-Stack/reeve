@@ -54,10 +54,14 @@ async fn discovery(
     ApiJson(b): ApiJson<DiscoveryMark>,
 ) -> Result<Json<Response<InitiativeDto>>, AppError> {
     let key = s.handlers.resolve_ref(&key, ItemType::Initiative).await?;
-    s.handlers
-        .mark_discovery(&c.ctx(), ItemType::Initiative, &key, b.version, b.complete)
+    let written = s
+        .handlers
+        .mark_initiative_discovery(&c.ctx(), &key, b.version, b.complete)
         .await?;
-    Ok(ok(s.handlers.initiative_dto(&key, c.ctx().now).await?))
+    Ok(ok(s
+        .handlers
+        .initiative_dto_as_written(&written, c.ctx().now)
+        .await?))
 }
 
 /// Advisory findings: computed on read, never stored, never consulted by a move.

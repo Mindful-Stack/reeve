@@ -60,6 +60,7 @@ pub struct Story {
     resolution: Option<Resolution>,
     external_ref: Option<String>,
     version: i64,
+    done_at: Option<DateTime<Utc>>,
 }
 
 /// A requested delivery move: the target state, the resolution when entering done, and an override's written reason.
@@ -360,6 +361,7 @@ impl Story {
             resolution: None,
             external_ref: None,
             version: 1,
+            done_at: None,
         })
     }
     #[allow(clippy::too_many_arguments)]
@@ -392,7 +394,17 @@ impl Story {
             resolution,
             external_ref,
             version,
+            done_at: None,
         }
+    }
+    /// When the story entered done, as the store holds it: the store sets it on a move into done and clears it on a
+    /// move out (kb/ADR-0025), so it is only as current as the row this story was read or written from.
+    pub fn with_done_at(mut self, done_at: Option<DateTime<Utc>>) -> Self {
+        self.done_at = done_at;
+        self
+    }
+    pub fn done_at(&self) -> Option<DateTime<Utc>> {
+        self.done_at
     }
     pub fn key(&self) -> &Key {
         &self.key
