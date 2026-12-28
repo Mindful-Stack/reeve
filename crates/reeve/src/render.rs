@@ -2579,7 +2579,7 @@ mod tests {
             answers: Some(5),
             edited_at: None,
             removed_at: None,
-            revision: 1,
+            version: 1,
         }
     }
 

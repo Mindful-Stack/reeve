@@ -10,8 +10,7 @@ use reeve_protocol::{ErrorCode, Reason};
 pub enum AppError {
     Unauthenticated,
     Forbidden,
-    /// 403 `forbidden` with a message that says why, where the reason is the caller's role and saying so helps:
-    /// the general advice for `forbidden` (sign in again) would be wrong.
+    /// 403 `forbidden` saying why (`HandlerError::ForbiddenBecause`).
     ForbiddenBecause(&'static str),
     NotFound,
     MethodNotAllowed,
@@ -33,6 +32,7 @@ impl From<HandlerError> for AppError {
             HandlerError::Validation(m) => Self::Validation(m),
             HandlerError::Refused(r) => Self::Refused(r),
             HandlerError::Forbidden => Self::Forbidden,
+            HandlerError::ForbiddenBecause(why) => Self::ForbiddenBecause(why),
             HandlerError::Db(e) => AppError::from(e),
         }
     }

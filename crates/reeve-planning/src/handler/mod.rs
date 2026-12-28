@@ -98,6 +98,9 @@ pub enum HandlerError {
     /// The caller's role does not allow this. Planning is told the role by the route as a value; it never reads identity.
     #[error("forbidden")]
     Forbidden,
+    /// Forbidden, where saying why helps more than the general advice (sign in again).
+    #[error("forbidden: {0}")]
+    ForbiddenBecause(&'static str),
     #[error(transparent)]
     Db(#[from] sqlx::Error),
 }

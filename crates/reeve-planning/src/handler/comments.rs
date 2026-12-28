@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    Answerer, ChangeRefused, Changer, CommentChange, CommentTarget, Conversation, NewComment,
-    check_answer, check_body, check_change,
+    Answerer, ChangeOutcome, ChangeRefused, Changer, CommentChange, CommentTarget, Conversation,
+    NewComment, check_answer, check_body, check_change,
 };
 use reeve_protocol::Via;
 use reeve_protocol::{CommentDto, Key};
@@ -183,8 +183,7 @@ impl Handlers {
                 &Answerer {
                     email: reeve_protocol::normalise_email(&c.actor),
                     thread_id: conv.reply_to,
-                    interactive: c.via == Via::Interactive,
-                    through_mcp: c.client.is_some(),
+                    in_person: in_person(c),
                     local_agent_session: conv.local_agent_session.is_some(),
                 },
             )
@@ -253,7 +252,9 @@ impl Handlers {
             && reeve_protocol::normalise_email(&facts.asker)
                 != reeve_protocol::normalise_email(&c.actor)
         {
-            return Err(HandlerError::Forbidden);
+            return Err(HandlerError::ForbiddenBecause(
+                "only the asker or an admin can withdraw an ask",
+            ));
         }
         if !facts.open {
             return Err(HandlerError::Validation(
@@ -281,36 +282,22 @@ impl Handlers {
         Ok(())
     }
 
-    /// GRA-1054: the author edits a comment's text. Checked like a new comment's. An ask is never edited (r124: an
-    /// answer names the ask, not the words its person read); an answer only interactively, as it was written
-    /// (kb/ADR-0034 R3). Mentions stay as created and nobody is told. The activity entry holds no text, as a
-    /// removal's does. The same text again writes nothing. Answers what the comment is on.
+    /// GRA-1054: the author edits a comment's text (`check_change` holds the rules). Mentions stay as created and
+    /// nobody is told. Neither the row nor the activity entry keeps the earlier text. With a `version`, an edit of a
+    /// comment at another version is a `Conflict` naming the current one. Answers what the comment is on.
     pub async fn edit_comment(
         &self,
         c: &Ctx,
         id: i64,
         body: &str,
+        version: Option<i64>,
     ) -> Result<CommentTarget, HandlerError> {
-        self.edit_comment_at(c, id, body, None).await
-    }
-
-    /// `edit_comment` from the comment's `revision` as the caller read it: at another revision the edit is a
-    /// `Conflict` naming the current one, unless the text is already `body` (r124).
-    pub async fn edit_comment_at(
-        &self,
-        c: &Ctx,
-        id: i64,
-        body: &str,
-        revision: Option<i64>,
-    ) -> Result<CommentTarget, HandlerError> {
-        self.change_comment(c, id, CommentChange::Edit { body, revision })
+        self.change_comment(c, id, CommentChange::Edit { body, version })
             .await
     }
 
-    /// GRA-1054: the author removes a comment. Its row stays in the thread as a marker (who: its author; when:
-    /// `removed_at`) with its text emptied, so the thread and its replies stay whole. Removing an open ask withdraws
-    /// it first (an `ask_withdrawn` entry). The removal's entry holds no text. A second removal writes nothing.
-    /// Answers what the comment is on.
+    /// GRA-1054: the author removes a comment. Its row stays in the thread as a marker with its text emptied, so the
+    /// thread and its replies stay whole. Answers what the comment is on.
     pub async fn remove_comment(&self, c: &Ctx, id: i64) -> Result<CommentTarget, HandlerError> {
         self.change_comment(c, id, CommentChange::Remove).await
     }
@@ -328,51 +315,39 @@ impl Handlers {
         let email = reeve_protocol::normalise_email(&c.actor);
         let by = Changer {
             email: &email,
-            interactive: c.via == Via::Interactive && c.client.is_none(),
+            in_person: in_person(c),
         };
-        let changes = check_change(&facts, by, change).map_err(|r| match r {
-            ChangeRefused::NotTheAuthor => HandlerError::Forbidden,
+        let outcome = check_change(&facts, by, change).map_err(|r| match r {
+            ChangeRefused::NotTheAuthor => {
+                HandlerError::ForbiddenBecause("only the comment's author can change it")
+            }
             ChangeRefused::Invalid(m) => HandlerError::Validation(m),
             ChangeRefused::Stale { current } => HandlerError::Conflict { current },
         })?;
-        if !changes {
-            tx.rollback().await?;
-            return Ok(on);
-        }
         let (entity, key) = entity_of(&on);
-        let payload = serde_json::json!({"comment_id": id, "thread_id": facts.thread_id});
-        let action = match change {
-            CommentChange::Edit { body, .. } => {
-                self.ports
-                    .comments
-                    .edit_comment(&mut tx, id, body.trim(), c.now)
-                    .await?;
+        let action = match outcome {
+            ChangeOutcome::Nothing => return Ok(on),
+            ChangeOutcome::Edit(body) => {
+                let comments = &self.ports.comments;
+                comments.edit_comment(&mut tx, id, &body, c.now).await?;
                 "comment_edited"
             }
-            CommentChange::Remove => {
-                let withdraws = facts.ask_open == Some(true);
-                if withdraws {
-                    self.ports
-                        .comments
-                        .set_withdrawn(&mut tx, id, &c.actor, c.now)
-                        .await?;
+            ChangeOutcome::Remove { withdraw_ask } => {
+                if withdraw_ask {
+                    let comments = &self.ports.comments;
+                    comments.set_withdrawn(&mut tx, id, &c.actor, c.now).await?;
+                    let withdrawn = serde_json::json!({"comment_id": id});
+                    let rec = self.rec(c, entity, &key, "ask_withdrawn", withdrawn);
+                    self.activity.record(&mut tx, rec).await?;
                 }
                 self.ports
                     .comments
                     .remove_comment(&mut tx, id, c.now)
                     .await?;
-                if withdraws {
-                    let withdrawn = serde_json::json!({"comment_id": id});
-                    self.activity
-                        .record(
-                            &mut tx,
-                            self.rec(c, entity, &key, "ask_withdrawn", withdrawn),
-                        )
-                        .await?;
-                }
                 "comment_removed"
             }
         };
+        let payload = serde_json::json!({"comment_id": id, "thread_id": facts.thread_id});
         self.activity
             .record(&mut tx, self.rec(c, entity, &key, action, payload))
             .await?;
@@ -416,4 +391,9 @@ fn entity_of(on: &CommentTarget) -> (&'static str, String) {
         CommentTarget::Item(ItemType::Initiative, k) => ("initiative", k.to_string()),
         CommentTarget::Decision(id) => ("decision", id.to_string()),
     }
+}
+
+/// The person themself: an interactive token, not acting through a connected app (kb/ADR-0034 R3).
+fn in_person(c: &Ctx) -> bool {
+    c.via == Via::Interactive && c.client.is_none()
 }

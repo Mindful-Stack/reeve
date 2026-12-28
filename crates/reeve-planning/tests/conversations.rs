@@ -939,7 +939,7 @@ async fn only_the_asker_or_an_admin_withdraws() {
     let ask = ask_eva(&h, &dan, &s).await;
     assert!(matches!(
         h.withdraw_ask(&eva, ask, false).await,
-        Err(HandlerError::Forbidden)
+        Err(HandlerError::ForbiddenBecause(_))
     ));
     h.withdraw_ask(&eva, ask, true).await.unwrap();
     assert!(h.waiting_on("eva@example.com").await.unwrap().is_empty());
@@ -1321,7 +1321,9 @@ async fn conversation_writes_change_nothing_the_gate_reads() {
     let ask2 = ask_eva(&h, &dan, &other).await;
     h.withdraw_ask(&dan, ask2, false).await.unwrap();
     // GRA-1054: an edit of a comment and an ask, and a removal of a thread's first comment, change nothing either.
-    h.edit_comment(&dan, root, "schema, again?").await.unwrap();
+    h.edit_comment(&dan, root, "schema, again?", None)
+        .await
+        .unwrap();
     h.remove_comment(&dan, root).await.unwrap();
     let after = snapshot().await;
     assert_eq!(before, after);
@@ -1345,8 +1347,8 @@ async fn plain(h: &Handlers, c: &Ctx, on: &CommentTarget, body: &str, reply: Opt
     h.comment_on(c, on, body, None, &conv, &[]).await.unwrap().0
 }
 
-/// Catches (GRA-1054): an edit that does not change the text, is not marked edited in the thread, or is logged
-/// with text in its entry; on a story and on a required decision alike.
+/// Catches (GRA-1054): an edit that does not change the text, is not marked edited in the thread, re-reads mentions
+/// from the new text, or is logged with text in its entry; on a story and on a required decision alike.
 #[tokio::test]
 async fn the_author_edits_a_comment_and_the_thread_shows_it_edited() {
     let (_db, pool) = common::pg().await;
@@ -1357,14 +1359,22 @@ async fn the_author_edits_a_comment_and_the_thread_shows_it_edited() {
         .require_decision(&dan, "d", &s, "Pick", "dan@example.com", None, None)
         .await
         .unwrap();
+    let mention = Conversation {
+        mentions: vec!["bo@example.com".into()],
+        ..Default::default()
+    };
     for on in [on_story(&s), CommentTarget::Decision(d.id())] {
-        let id = plain(&h, &dan, &on, "teh plan", None).await;
+        let (id, _) = h
+            .comment_on(&dan, &on, "teh plan, bo", None, &mention, &[])
+            .await
+            .unwrap();
         let edited_at = Utc.with_ymd_and_hms(2026, 12, 21, 9, 0, 0).unwrap();
         let later = Ctx {
             now: edited_at,
             ..ctx("DAN@example.com")
         };
-        assert_eq!(h.edit_comment(&later, id, "  the plan ").await.unwrap(), on);
+        let edit = h.edit_comment(&later, id, "  the plan ", None).await;
+        assert_eq!(edit.unwrap(), on);
         let all = match &on {
             CommentTarget::Decision(d) => h.comments_for_decision(*d).await.unwrap(),
             _ => h.comments_for_story(&s).await.unwrap(),
@@ -1374,6 +1384,11 @@ async fn the_author_edits_a_comment_and_the_thread_shows_it_edited() {
         assert_eq!(c.edited_at, Some(edited_at));
         assert_eq!(c.removed_at, None);
         assert_eq!(c.at, dan.now, "an edit keeps the comment's own time");
+        assert_eq!(
+            c.mentions,
+            vec!["bo@example.com".to_string()],
+            "mentions stay as created"
+        );
     }
     let edits = actions(&sink, "comment_edited");
     assert_eq!(edits.len(), 2);
@@ -1382,8 +1397,8 @@ async fn the_author_edits_a_comment_and_the_thread_shows_it_edited() {
     assert_eq!(keys, ["comment_id", "thread_id"], "{}", edits[0]);
 }
 
-/// Catches (GRA-1054): someone other than the author editing or removing a comment. The handler takes no admin flag,
-/// so no caller has more power than another; a refusal writes nothing and logs nothing.
+/// Catches (GRA-1054): the author rule not reaching the handler (the handler takes no admin flag, so no caller has
+/// more power than another), a refusal that writes or logs, or a missing comment not found.
 #[tokio::test]
 async fn only_the_author_edits_or_removes_a_comment() {
     let (_db, pool) = common::pg().await;
@@ -1393,24 +1408,12 @@ async fn only_the_author_edits_or_removes_a_comment() {
     let id = plain(&h, &dan, &on_story(&s), "mine", None).await;
     let before = sink.0.lock().unwrap().len();
     assert!(matches!(
-        h.edit_comment(&eva, id, "hers now").await,
-        Err(HandlerError::Forbidden)
-    ));
-    assert!(matches!(
         h.remove_comment(&eva, id).await,
-        Err(HandlerError::Forbidden)
+        Err(HandlerError::ForbiddenBecause(_))
     ));
     let c = &h.comments_for_story(&s).await.unwrap()[0];
-    assert_eq!(
-        (c.body.as_str(), c.edited_at, c.removed_at),
-        ("mine", None, None)
-    );
+    assert_eq!((c.body.as_str(), c.removed_at), ("mine", None));
     assert_eq!(sink.0.lock().unwrap().len(), before);
-    // A comment that does not exist is not found, for edit and removal alike.
-    assert!(matches!(
-        h.edit_comment(&dan, id + 100, "x").await,
-        Err(HandlerError::NotFound)
-    ));
     assert!(matches!(
         h.remove_comment(&dan, id + 100).await,
         Err(HandlerError::NotFound)
@@ -1468,10 +1471,6 @@ async fn a_removed_comment_stays_as_a_marker_without_its_text() {
     // A retried removal is answered as done and logs nothing more.
     h.remove_comment(&dan, root).await.unwrap();
     assert_eq!(actions(&sink, "comment_removed").len(), 1);
-    assert!(matches!(
-        h.edit_comment(&dan, root, "back again").await,
-        Err(HandlerError::Validation(m)) if m.contains("removed")
-    ));
     // A reply can still join the thread whose first comment was removed.
     plain(&h, &eva, &on_story(&s), "still here", Some(root)).await;
 }
@@ -1499,72 +1498,6 @@ async fn removing_an_open_ask_withdraws_it() {
     assert_eq!(a.asked, vec!["eva@example.com".to_string()]);
     assert_eq!(actions(&sink, "ask_withdrawn").len(), 1);
     assert_eq!(actions(&sink, "comment_removed").len(), 1);
-}
-
-/// Catches (r124): an ask edited at all. An answer names the ask, not the words its person read, so an edit could make
-/// an answer close a question nobody answered; an ask is removed (which withdraws it) and asked again instead.
-#[tokio::test]
-async fn an_ask_is_never_edited() {
-    let (_db, pool) = common::pg().await;
-    let (h, sink) = mk(pool);
-    let (dan, eva) = (ctx("dan@example.com"), ctx("eva@example.com"));
-    let s = story(&h, &dan).await;
-    let open = ask_eva(&h, &dan, &s).await;
-    let answered = ask_eva(&h, &dan, &s).await;
-    let all = h.comments_for_story(&s).await.unwrap();
-    let root = all.iter().find(|c| c.id == answered).unwrap().thread_id;
-    let answer = Conversation {
-        reply_to: root,
-        answers: Some(answered),
-        ..Default::default()
-    };
-    h.comment_on(&eva, &on_story(&s), "slug", None, &answer, &[])
-        .await
-        .unwrap();
-    for ask in [open, answered] {
-        assert!(matches!(
-            h.edit_comment(&dan, ask, "something else").await,
-            Err(HandlerError::Validation(m)) if m.contains("an ask can't be edited")
-        ));
-    }
-    let w = h.waiting_on("eva@example.com").await.unwrap();
-    assert_eq!((w.len(), w[0].excerpt.as_str()), (1, "which column?"));
-    assert!(actions(&sink, "comment_edited").is_empty());
-}
-
-/// Catches (GRA-1054): an edit that skips the new-comment checks (blank, too long), or an unchanged text that
-/// marks the comment edited and logs an entry (a retry must write nothing). Mentions stay as created.
-#[tokio::test]
-async fn an_edit_is_checked_like_a_new_comment_and_a_repeat_writes_nothing() {
-    let (_db, pool) = common::pg().await;
-    let (h, sink) = mk(pool);
-    let dan = ctx("dan@example.com");
-    let s = story(&h, &dan).await;
-    let mention = Conversation {
-        mentions: vec!["bo@example.com".into()],
-        ..Default::default()
-    };
-    let (id, _) = h
-        .comment_on(&dan, &on_story(&s), "hi bo", None, &mention, &[])
-        .await
-        .unwrap();
-    for bad in ["   ".to_string(), "x".repeat(BODY_MAX_CHARS + 1)] {
-        assert!(matches!(
-            h.edit_comment(&dan, id, &bad).await,
-            Err(HandlerError::Validation(_))
-        ));
-    }
-    h.edit_comment(&dan, id, " hi bo ").await.unwrap();
-    let c = &h.comments_for_story(&s).await.unwrap()[0];
-    assert_eq!(c.edited_at, None, "the same text is no edit");
-    assert!(actions(&sink, "comment_edited").is_empty());
-    h.edit_comment(&dan, id, "hi eva").await.unwrap();
-    let c = &h.comments_for_story(&s).await.unwrap()[0];
-    assert_eq!(
-        c.mentions,
-        vec!["bo@example.com".to_string()],
-        "mentions stay as created"
-    );
 }
 
 /// Catches (GRA-1054): a migration that lets a removed comment keep its text.
@@ -1612,7 +1545,7 @@ async fn an_answer_is_changed_only_interactively() {
         ctx_via("eva@example.com", Via::Interactive, Some("claude.ai")),
     ] {
         assert!(matches!(
-            h.edit_comment(&c, ans, "id").await,
+            h.edit_comment(&c, ans, "id", None).await,
             Err(HandlerError::Validation(m)) if m.contains("interactively")
         ));
         assert!(matches!(
@@ -1634,32 +1567,30 @@ async fn an_answer_is_changed_only_interactively() {
         .unwrap();
     assert_eq!((c.body.as_str(), c.removed_at), ("slug", None));
     // Interactively, the person who answered still may.
-    h.edit_comment(&eva, ans, "slug, lower case").await.unwrap();
+    h.edit_comment(&eva, ans, "slug, lower case", None)
+        .await
+        .unwrap();
 }
 
-/// Catches (r124): a stale edit (another tab's, or a delayed retry) overwriting newer text. An edit may name the
-/// revision it read; a different one is a conflict naming the current revision, unless the text is already the one
-/// sent (a retry of the edit that made it). Without a revision an edit is applied as before.
+/// Catches (r124): a stale edit (another tab's, or a delayed retry) overwriting newer text through the repo, or a
+/// change that does not count up the comment's version.
 #[tokio::test]
-async fn an_edit_from_a_stale_revision_is_a_conflict() {
+async fn an_edit_from_a_stale_version_is_a_conflict() {
     let (_db, pool) = common::pg().await;
     let (h, sink) = mk(pool);
     let dan = ctx("dan@example.com");
     let s = story(&h, &dan).await;
     let id = plain(&h, &dan, &on_story(&s), "v1", None).await;
-    assert_eq!(h.comments_for_story(&s).await.unwrap()[0].revision, 1);
-    h.edit_comment_at(&dan, id, "v2", Some(1)).await.unwrap();
-    assert_eq!(h.comments_for_story(&s).await.unwrap()[0].revision, 2);
+    let version = || async { h.comments_for_story(&s).await.unwrap()[0].version };
+    assert_eq!(version().await, 1);
+    h.edit_comment(&dan, id, "v2", Some(1)).await.unwrap();
+    assert_eq!(version().await, 2);
     assert!(matches!(
-        h.edit_comment_at(&dan, id, "v2 from the other tab", Some(1))
+        h.edit_comment(&dan, id, "v2 from the other tab", Some(1))
             .await,
         Err(HandlerError::Conflict { current: 2 })
     ));
-    h.edit_comment_at(&dan, id, "v2", Some(1)).await.unwrap();
-    let c = &h.comments_for_story(&s).await.unwrap()[0];
-    assert_eq!((c.body.as_str(), c.revision), ("v2", 2));
     assert_eq!(actions(&sink, "comment_edited").len(), 1);
-    h.edit_comment_at(&dan, id, "v3", None).await.unwrap();
     h.remove_comment(&dan, id).await.unwrap();
-    assert_eq!(h.comments_for_story(&s).await.unwrap()[0].revision, 4);
+    assert_eq!(version().await, 3);
 }
