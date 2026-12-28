@@ -59,12 +59,14 @@ export function blankBriefTemplates(level: Level, key: string, net: Net, open: (
 			expect(net.patches[0]).not.toHaveProperty('template');
 		});
 
-		it('keeps the picker after the author types', async () => {
+		it('asks before a brief template replaces text the author typed', async () => {
 			await editBrief();
 			textarea().value = 'Mine';
 			textarea().dispatchEvent(new Event('input', { bubbles: true }));
 			flushSync();
-			expect(select()).not.toBeNull();
+			choose('2');
+			expect(textarea().value).toBe('Mine');
+			expect(document.body.querySelector('form.brief-edit [role="alert"]')).not.toBeNull();
 		});
 
 		it('offers none to a brief that is not blank', async () => {
