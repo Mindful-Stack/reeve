@@ -51,8 +51,8 @@
 	/** What is listed: the host's lists. A write's answer is assigned over them and shows until the host passes its
 	 *  next read, which replaces it. An answer that arrives after the host passed a read is not assigned: that read is
 	 *  the newer one (a live reload, with what someone else added meanwhile), and it stays while the refetch that
-	 *  `onchanged` asks for runs, and if that refetch fails. An add then puts the one row it added on that read, so a
-	 *  confirmed addition is never hidden (by a read from before it, or by an equal read). */
+	 *  `onchanged` asks for runs, and if that refetch fails. When that read lacks the row an add wrote, one fresh read
+	 *  of this item's links replaces it: the row may be new since that read, or removed since the write. */
 	let shownLinks = $derived(hostLinks);
 	let shownWeb = $derived(hostWeb);
 	const groups = $derived(groupLinks(shownLinks));
@@ -157,15 +157,21 @@
 			if (focusIsFree(linkForm())) linkForm()?.querySelector<HTMLElement>(PICKER_INPUT)?.focus();
 			return;
 		}
-		busy = false;
+		const mine = (l: ItemLink) => l.type === sent.type && l.item.key === other.key && l.direction === sent.direction;
 		if (hostLinks === under) shownLinks = answer;
-		else {
-			// The host passed a newer list meanwhile (by identity, so possibly an equal one): it stays, with the one row
-			// this write added. No other row of the answer comes back: someone may have removed it since.
-			const mine = (l: ItemLink) => l.type === sent.type && l.item.key === other.key && l.direction === sent.direction;
-			const added = answer.find(mine);
-			if (added && !hostLinks.some(mine)) shownLinks = [...hostLinks, added];
+		else if (!hostLinks.some(mine)) {
+			// The host passed a newer list meanwhile without this row: read from before the add, or after someone removed
+			// it. One fresh read decides; if it fails or the host passes another list during it, the host list stays and
+			// the refetch (`onchanged`) settles it. No other row of the answer comes back: someone may have removed it.
+			const before = hostLinks;
+			try {
+				const read = (await unwrap(api.GET('/api/v1/items/{key}/links', { params: { path: { key: itemKey } } }))).links;
+				if (hostLinks === before) shownLinks = read;
+			} catch {
+				// The host list stays.
+			}
 		}
+		busy = false;
 		note = followsNote(sent.type, sent.direction, itemKey, level, other);
 		await closeLink();
 		onchanged?.();

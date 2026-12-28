@@ -71,6 +71,11 @@ describe('linkHint', () => {
 	it('has no hint for relates_to: it reads the same from both sides', () => {
 		expect(linkHint(relates, 'epic')).toBe('');
 	});
+	it('has no hint for a name in the server\'s table that the web has none for, rather than throwing', () => {
+		const [blocks, blockedBy] = linkChoices([{ type: 'blocks' as never, out: 'blocks', in: 'is blocked by', directed: true }]);
+		expect(linkHint(blocks, 'story')).toBe('');
+		expect(linkHint(blockedBy, 'story')).toBe('');
+	});
 });
 
 describe('groupLinks', () => {

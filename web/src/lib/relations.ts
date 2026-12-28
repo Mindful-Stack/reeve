@@ -53,9 +53,10 @@ const HINTS = {
 	} satisfies Record<ItemLinkType, string>
 };
 
-/** What the Add form says above its controls once `choice` is chosen, in the words of the item's level; '' for none. */
+/** What the Add form says above its controls once `choice` is chosen, in the words of the item's level; '' for none,
+ *  and for a name in the server's table that this file has no entry for. */
 export function linkHint(choice: LinkChoice, level: ItemType): string {
-	return HINTS[choice.direction][choice.type].replaceAll('{level}', level);
+	return (HINTS[choice.direction][choice.type] ?? '').replaceAll('{level}', level);
 }
 
 export type LinkGroup = { id: string; label: string; links: ItemLink[] };

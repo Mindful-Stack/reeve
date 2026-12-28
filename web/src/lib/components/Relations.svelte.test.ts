@@ -18,6 +18,8 @@ const net = vi.hoisted(() => ({
 	calls: [] as Call[],
 	/** What `GET /search` answers. */
 	hits: [] as unknown[],
+	/** What `GET /items/{key}/links` answers, when a test expects that read. */
+	read: null as ((c: Call) => unknown) | null,
 	/** What the next writes answer; a test that expects a write sets it. */
 	answer: (c: Call): unknown => {
 		throw new Error(`unexpected ${c.method} ${c.path}`);
@@ -29,6 +31,7 @@ vi.mock('#lib/api/client.ts', async (orig) => {
 	installFetch((c) => {
 		net.calls.push(c);
 		if (c.method === 'GET' && c.path === '/api/v1/search') return net.hits;
+		if (c.method === 'GET' && net.read && c.path.endsWith('/links')) return net.read(c);
 		if (c.method === 'GET') throw new Error(`unexpected GET ${c.path}`);
 		return net.answer(c);
 	});
@@ -51,6 +54,7 @@ afterEach(() => {
 	document.body.innerHTML = '';
 	net.calls.length = 0;
 	net.hits = [];
+	net.read = null;
 	net.answer = noWrite;
 	session.config = null;
 });
@@ -488,10 +492,13 @@ describe('Relations: item links', () => {
 		const f = await openForm('Relations', '+ Add item link', 'Add item link');
 		await pick('ABC-11', 'ABC-11');
 		const g = gate();
+		const mine = itemLink({ type: 'follows', direction: 'out', label: 'follows', item: to('ABC-11') });
 		net.answer = async () => {
 			await g.opened;
-			return [itemLink({ type: 'follows', direction: 'out', label: 'follows', item: to('ABC-11') })];
+			return [mine];
 		};
+		// The host list lacks the row, so this item's links are read once more.
+		net.read = () => ({ links: [mine], web_links: [] });
 		submit(f);
 		await vi.waitFor(() => expect(writes()).toHaveLength(1));
 		// An unrelated live refresh: a new array with the same (empty) content.
@@ -506,7 +513,7 @@ describe('Relations: item links', () => {
 		expect(form('Add item link')).toBeNull();
 	});
 
-	it('adds only its own row to a newer host list: another person\'s new row stays, and what they removed meanwhile is not brought back', async () => {
+	it('reads again when a newer host list lacks its row: another person\'s new row stays, and what they removed meanwhile is not brought back', async () => {
 		net.hits = [searchHit({ key: 'ABC-11' })];
 		const removed = itemLink({ type: 'duplicates', direction: 'out', label: 'duplicates', item: to('ABC-7') });
 		const theirs = itemLink({ type: 'follows', direction: 'out', label: 'follows', item: to('ABC-3', 'epic') });
@@ -523,6 +530,7 @@ describe('Relations: item links', () => {
 			// As the server wrote it: with the row another person removed meanwhile.
 			return [removed, itemLink({ type: 'relates_to', direction: 'out', label: 'relates to', item: to('ABC-11') })];
 		};
+		net.read = () => ({ links: [theirs, itemLink({ type: 'relates_to', direction: 'out', label: 'relates to', item: to('ABC-11') })], web_links: [] });
 		submit(f);
 		await vi.waitFor(() => expect(writes()).toHaveLength(1));
 		expect(writes()[0].body).toEqual({ type: 'relates_to', to: 'ABC-11', direction: 'out' });
@@ -536,6 +544,61 @@ describe('Relations: item links', () => {
 			['follows', ['/epics/ABC-3']],
 			['relates to', ['/board?story=ABC-11']]
 		]);
+	});
+
+	it('does not put back a link deleted while its add was out: a host list without the row is settled by one fresh read', async () => {
+		net.hits = [searchHit({ key: 'ABC-11' })];
+		const theirs = itemLink({ type: 'relates_to', direction: 'out', label: 'relates to', item: to('ABC-3', 'epic') });
+		const mine = itemLink({ type: 'duplicates', direction: 'in', label: 'is duplicated by', item: to('ABC-11') });
+		const { props, changed } = render({ links: [theirs] });
+		const f = await openForm('Relations', '+ Add item link', 'Add item link');
+		const select = f.querySelector('select')!;
+		select.value = 'duplicates-in';
+		select.dispatchEvent(new Event('change', { bubbles: true }));
+		flushSync();
+		await pick('ABC-11', 'ABC-11');
+		const g = gate();
+		net.answer = async () => {
+			await g.opened;
+			return [theirs, mine];
+		};
+		// The link was added, then someone removed it: the host's reload and the fresh read both lack it.
+		net.read = () => ({ links: [theirs], web_links: [] });
+		submit(f);
+		await vi.waitFor(() => expect(writes()).toHaveLength(1));
+		props.links = [theirs];
+		flushSync();
+		g.release();
+		await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+		await settle();
+		flushSync();
+		expect(groups()).toEqual([['relates to', ['/epics/ABC-3']]]);
+		expect(net.calls.filter((c) => c.method === 'GET' && c.path === '/api/v1/items/ABC-10/links')).toHaveLength(1);
+	});
+
+	it('keeps the host list when the fresh read after an add fails: the host refetch settles it', async () => {
+		net.hits = [searchHit({ key: 'ABC-11' })];
+		const theirs = itemLink({ type: 'relates_to', direction: 'out', label: 'relates to', item: to('ABC-3', 'epic') });
+		const { props, changed } = render();
+		const f = await openForm('Relations', '+ Add item link', 'Add item link');
+		await pick('ABC-11', 'ABC-11');
+		const g = gate();
+		net.answer = async () => {
+			await g.opened;
+			return [itemLink({ type: 'follows', direction: 'out', label: 'follows', item: to('ABC-11') })];
+		};
+		net.read = () => {
+			throw new Error('the read failed');
+		};
+		submit(f);
+		await vi.waitFor(() => expect(writes()).toHaveLength(1));
+		props.links = [theirs];
+		flushSync();
+		g.release();
+		await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+		await settle();
+		flushSync();
+		expect(groups()).toEqual([['relates to', ['/epics/ABC-3']]]);
 	});
 
 	it('disables Add again when something else is typed after a pick, and sends nothing for the item picked before', async () => {
