@@ -1763,7 +1763,7 @@ pub fn sprint_planning(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::hostile::{Paths, assert_no_stored_text, assert_one_line, assert_shown};
     use chrono::TimeZone;
@@ -2116,7 +2116,7 @@ mod tests {
     }
 
     /// A sprint goal with every optional field set.
-    fn full_sprint_goal() -> GoalDto {
+    pub(crate) fn full_sprint_goal() -> GoalDto {
         GoalDto {
             id: 12,
             sprint_id: 4,
@@ -2295,6 +2295,13 @@ mod tests {
     fn a_reasons_text_stays_on_its_line() {
         assert_eq!(
             assert_one_line(&text_reasons(), &reasons_paths(), |rs| reasons(rs)).len(),
+            11
+        );
+        assert_eq!(
+            assert_one_line(&text_reasons(), &reasons_paths(), |rs| {
+                rs.iter().map(reason).collect::<Vec<_>>().join("\n")
+            })
+            .len(),
             11
         );
         let r = Readiness {

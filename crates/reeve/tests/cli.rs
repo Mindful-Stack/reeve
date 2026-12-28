@@ -2004,7 +2004,7 @@ fn assert_repo_name_refused_on_one_line(repo: &str, out: &std::process::Output) 
         "{repo:?}: {stderr:?}"
     );
     assert!(
-        lines[0].contains("is not a single directory name"),
+        lines[0].contains("` is refused: a record's repository must be one plain directory name"),
         "{repo:?}: {stderr:?}"
     );
     assert!(
@@ -2103,7 +2103,7 @@ fn assert_path_refused_on_one_line(path: &str, out: &std::process::Output) {
         "{path:?}: {stderr:?}"
     );
     assert!(
-        lines[0].ends_with("` is empty or not one clean line; nothing recorded"),
+        lines[0].ends_with("` is refused: a record's path must be one line of plain text (no tabs, line breaks or direction characters); nothing recorded"),
         "{path:?}: {stderr:?}"
     );
     for c in ['\u{1b}', '\u{202e}', '\r'] {

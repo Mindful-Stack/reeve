@@ -54,6 +54,7 @@ pub async fn cli() -> i32 {
         Ok(c) => c,
         Err(e) => {
             let code = if e.use_stderr() { 1 } else { 0 };
+            #[allow(clippy::disallowed_methods)] // clap's own help, version and usage output
             let _ = e.print();
             return code;
         }

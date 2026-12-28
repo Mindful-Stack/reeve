@@ -1,8 +1,8 @@
 //! What reaches the reader's terminal: two rules for server-supplied text (`line`, `block`), and the writers every
-//! command's output goes through (`out`, `err`, `exact`, `document`). `tests/print_sites.rs` refuses a print macro or
-//! an opened standard stream anywhere else in the crate, with two writers that are not a command's output: the TUI's
-//! own terminal, `tui/term.rs` (the alternate screen, the ratatui backend, the clipboard sequence), and clap's help,
-//! version and usage output (`e.print()` in `lib.rs`).
+//! command's output goes through (`out`, `err`, `exact`, `document`). Clippy refuses a print macro or an opened
+//! standard stream anywhere else in the crate (`clippy.toml`), with two allowed writers that are not a command's
+//! output: the TUI's own terminal, `tui/term.rs` (the alternate screen, the ratatui backend, the clipboard sequence),
+//! and clap's help, version and usage output (`e.print()` in `lib.rs`).
 //!
 //! Text mode is for reading. `--json` carries the server's values exactly: an envelope never passes through `line` or
 //! `block`. An envelope field that is a sentence the CLI wrote (an error it reports, a refusal's reasons in words)
@@ -14,6 +14,7 @@
 //! error is ignored. Two command writes are outside the rule: `reeve update`'s answer after the binary is replaced,
 //! whose write result is ignored so that an installed update never reports failure (`commands/update.rs`), and
 //! clap's help, version and usage output, which clap writes itself.
+#![allow(clippy::disallowed_methods)] // the one module that opens standard output and standard error
 use std::borrow::Cow;
 use std::io::{self, Write};
 
@@ -73,32 +74,10 @@ pub fn block(s: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// Whether `s` stays on one line wherever it is printed raw: it holds no control character, line or paragraph
-/// separator or bidirectional control. This is the rule for text the CLI hands to another program (a git argument,
-/// which git may echo in an error); it is narrower than what `line` escapes for display, so a file name with an
-/// invisible character (a soft hyphen) is still a name git can read, and only its display is escaped.
-pub fn stays_on_line(s: &str) -> bool {
-    !s.chars().any(breaks_line)
-}
-
-/// The characters that break a line or reorder it: what `line` escapes, less the invisible ones.
-fn breaks_line(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{2028}'
-                | '\u{2029}'
-                | '\u{061c}'
-                | '\u{200e}'
-                | '\u{200f}'
-                | '\u{202a}'..='\u{202e}'
-                | '\u{2066}'..='\u{2069}'
-        )
-}
-
-/// What `line` escapes.
+/// What `line` escapes: what breaks or reorders a line (`reeve_protocol::is_off_the_line`) and the invisible
+/// characters.
 fn escaped_in_line(c: char) -> bool {
-    breaks_line(c) || reeve_protocol::is_invisible(c)
+    reeve_protocol::is_off_the_line(c) || reeve_protocol::is_invisible(c)
 }
 
 /// What `block` escapes: what `line` does, less the line break, the tab and the three direction marks. A carriage
@@ -298,13 +277,13 @@ mod tests {
         }
     }
 
-    /// The characters that break or reorder a line (`breaks_line`): all 65 of Unicode `Cc`, the two separators and the
+    /// The characters that break or reorder a line (`reeve_protocol::is_off_the_line`): all 65 of Unicode `Cc`, the two separators and the
     /// twelve bidirectional controls, the count and sum `crates/reeve/tests/tui_scripted.rs` pins on its copy, because
     /// this module is private. The sum tells one character swapped for another, which the count alone would not.
     #[test]
     fn line_escapes_79_characters_as_the_tui_pins_copy_says() {
         let breaking: Vec<u32> = (0..=0x10FFFF)
-            .filter(|&c| char::from_u32(c).is_some_and(breaks_line))
+            .filter(|&c| char::from_u32(c).is_some_and(reeve_protocol::is_off_the_line))
             .collect();
         assert_eq!(breaking.len(), 79);
         assert_eq!(breaking.iter().sum::<u32>(), 114_019);

@@ -131,6 +131,18 @@ mod tests {
         }
     }
 
+    /// Each web link's title and URL stay on its row.
+    #[test]
+    fn a_web_links_text_stays_on_its_row() {
+        let v = vec![web(1, "Board", "http://example.com/board")];
+        crate::hostile::assert_shown(
+            &crate::hostile::assert_one_line(&v, &crate::hostile::Paths::none(), |l| {
+                web_links(l).unwrap()
+            }),
+            &["/0/title", "/0/url"],
+        );
+    }
+
     #[test]
     fn web_links_print_title_then_url_and_nothing_when_there_are_none() {
         assert_eq!(web_links(&[]), None);
