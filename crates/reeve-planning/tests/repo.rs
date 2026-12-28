@@ -1286,7 +1286,10 @@ async fn the_backfill_dates_native_done_stories_only() {
 /// differing from the Jira importer's: a break run is one space, a direction character is deleted, ordinary spaces
 /// are kept, the ends are trimmed of what Rust's `trim` takes (a no-break space too), an emptied title is `untitled`
 /// and an emptied criterion is dropped. Also two template names at one level that clean to one key aborting the
-/// migration (unique per level since 1015): both are kept, the later one numbered.
+/// migration (unique per level since 1015): both are kept, the later one given the next free number (`Spec (2)` is
+/// taken) and shortened so it stays within the edit handler's 100 characters. And a changed row keeping its version,
+/// so a write conditioned on the version read before the upgrade overwrites the cleaned text: each changed row
+/// moves on by one, a story whose title and criteria both changed by one too, and an unchanged row keeps its own.
 #[tokio::test]
 async fn migration_1019_makes_stored_one_line_text_clean() {
     let (_c, pool) = common::pg_unmigrated().await;
@@ -1307,6 +1310,7 @@ async fn migration_1019_makes_stored_one_line_text_clean() {
         "INSERT INTO epics (key, title, created_at, updated_at) VALUES ('ABC-4', E'\\u200F', $1, $1)",
         "INSERT INTO epics (key, title, created_at, updated_at) VALUES ('ABC-5', E'\\u200E\\u00A0\\u200E', $1, $1)",
         "INSERT INTO epics (key, title, created_at, updated_at) VALUES ('ABC-6', E'\\u00A0Go\\u3000\\u200E', $1, $1)",
+        "INSERT INTO epics (key, title, created_at, updated_at) VALUES ('ABC-7', 'Clean', $1, $1)",
         "INSERT INTO stories (key, title, kind, criteria, created_at, updated_at) VALUES ('ABC-3', E'Fix\\u2028it', 'story', \
            jsonb_build_array(jsonb_build_object('text', E'one\\r\\ntwo', 'done', true), \
                              jsonb_build_object('text', E'\\u202A', 'done', false), \
@@ -1316,6 +1320,9 @@ async fn migration_1019_makes_stored_one_line_text_clean() {
         "INSERT INTO brief_templates (level, name, name_key, body) VALUES ('epic', E'Scen\\u200Eario', E'scen\\u200Eario', 'b')",
         "INSERT INTO brief_templates (level, name, name_key, body) VALUES ('epic', E'S\\u200Epec', E's\\u200Epec', 'b')",
         "INSERT INTO brief_templates (level, name, name_key, body) VALUES ('epic', 'Spec', 'spec', 'b')",
+        "INSERT INTO brief_templates (level, name, name_key, body) VALUES ('epic', 'Spec (2)', 'spec (2)', 'b')",
+        "INSERT INTO brief_templates (level, name, name_key, body) VALUES ('epic', repeat('X', 99), repeat('x', 99), 'b')",
+        "INSERT INTO brief_templates (level, name, name_key, body) VALUES ('epic', repeat('X', 99) || E'\\u200E', repeat('x', 99) || E'\\u200E', 'b')",
         "INSERT INTO brief_templates (level, name, name_key, body) VALUES ('initiative', E'\\u200E', E'\\u200E', 'b')",
         "INSERT INTO brief_templates (level, name, name_key, body) VALUES ('initiative', E'\\u200F', E'\\u200F', 'b')",
     ];
@@ -1335,7 +1342,7 @@ async fn migration_1019_makes_stored_one_line_text_clean() {
     assert_eq!(text("SELECT title FROM initiatives").await, ["Grow sales"]);
     assert_eq!(
         text("SELECT title FROM epics ORDER BY key").await,
-        ["Sign  up now", "untitled", "untitled", "Go"]
+        ["Sign  up now", "untitled", "untitled", "Go", "Clean"]
     );
     assert_eq!(text("SELECT title FROM stories").await, ["Fix it"]);
     assert_eq!(text("SELECT title FROM web_links").await, ["Spec page"]);
@@ -1343,11 +1350,37 @@ async fn migration_1019_makes_stored_one_line_text_clean() {
         text("SELECT name || '/' || name_key FROM brief_templates ORDER BY id").await,
         [
             "Scenario/scenario",
-            "Spec (2)/spec (2)",
+            "Spec (3)/spec (3)",
             "Spec/spec",
+            "Spec (2)/spec (2)",
+            format!("{}/{}", "X".repeat(99), "x".repeat(99)).as_str(),
+            format!("{} (2)/{} (2)", "X".repeat(96), "x".repeat(96)).as_str(),
             "untitled/untitled",
             "untitled (2)/untitled (2)"
         ]
+    );
+    let versions = |q: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(q)
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(versions("SELECT version FROM initiatives").await, [2]);
+    assert_eq!(
+        versions("SELECT version FROM epics ORDER BY key").await,
+        [2, 2, 2, 2, 1]
+    );
+    assert_eq!(
+        versions("SELECT version FROM stories").await,
+        [2],
+        "title and criteria: one write"
+    );
+    assert_eq!(
+        versions("SELECT version FROM brief_templates ORDER BY id").await,
+        [2, 2, 1, 1, 1, 2, 2, 2]
     );
     let criteria: serde_json::Value = sqlx::query_scalar("SELECT criteria FROM stories")
         .fetch_one(&pool)
