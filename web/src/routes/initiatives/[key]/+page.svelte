@@ -209,10 +209,10 @@
 			stories = s.filter((x) => !!x.story.epic && keys.has(x.story.epic));
 			loadError = null;
 			staleNotice = null;
-			// Advisory reads: each fails to an empty list rather than failing the page.
+			// Advisory reads: each fails to an empty list (the comments: to the last good one) rather than failing the page.
 			const [f, t, a] = await Promise.all([
 				unwrap(api.GET('/api/v1/initiatives/{key}/findings', { params: { path: { key: k } } })).catch(() => []),
-				unwrap(api.GET('/api/v1/items/{key}/comments', { params: { path: { key: k } } })).catch(() => []),
+				unwrap(api.GET('/api/v1/items/{key}/comments', { params: { path: { key: k } } })).catch(() => comments),
 				unwrap(api.GET('/api/v1/activity', { params: { query: { entity_type: 'initiative', entity_key: i.key } } })).catch(
 					() => []
 				)

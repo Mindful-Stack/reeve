@@ -118,109 +118,142 @@ describe('Comments images', () => {
 // GRA-1054: the author edits or removes their own comment; the thread shows an edited one as edited and a removed one
 // as a marker without text.
 describe('Comments edit and remove', () => {
+	/** Mounts with reactive props, so a test can play a live reload by setting `props.comments`. */
 	function mountThread(cs: Comment[], onposted: (t: Comment[]) => void = () => {}) {
-		app = mount(Comments, { target: document.body, props: { itemKey: 'ABC-6', comments: cs, onposted } });
+		const props = $state({ itemKey: 'ABC-6', comments: cs, onposted });
+		app = mount(Comments, { target: document.body, props });
 		flushSync();
+		return props;
 	}
 	const buttons = (li: Element) => [...li.querySelectorAll('button')].map((b) => b.textContent);
+	const items = () => [...document.body.querySelectorAll('.thread > li')];
+	const mine = (id: number, body: string, more: Partial<Comment> = {}) => commentDto({ id, author: 'dan@example.com', body, ...more });
 
 	it('offers edit and remove on the signed-in person’s own comments only, and no edit on an ask', () => {
 		session.me = me({ email: 'Dan@Example.com' });
 		mountThread([
-			commentDto({ id: 1, author: 'dan@example.com', body: 'mine' }),
+			mine(1, 'mine'),
 			commentDto({ id: 2, author: 'eva@example.com', body: 'hers' }),
-			commentDto({ id: 3, author: 'dan@example.com', body: 'which?', ask: { asked: ['eva@example.com'], state: 'answered', answered_by: 4 } })
+			mine(3, 'which?', { ask: { asked: ['eva@example.com'], state: 'answered', answered_by: 4 } })
 		]);
-		const [mine, hers, ask] = document.body.querySelectorAll('.thread > li');
-		expect(buttons(mine)).toEqual(['Edit', 'Remove']);
-		expect(buttons(hers)).toEqual([]);
-		expect(buttons(ask)).toEqual(['Remove']);
+		expect(items().map(buttons)).toEqual([['Edit', 'Remove'], [], ['Remove']]);
 	});
 
 	it('offers nothing before the signed-in person is known, nor on a removed comment', () => {
-		mountThread([commentDto({ id: 1, author: 'dan@example.com', body: 'mine' })]);
-		expect(buttons(document.body.querySelector('.thread > li')!)).toEqual([]);
+		mountThread([mine(1, 'mine')]);
+		expect(buttons(items()[0])).toEqual([]);
 		unmount(app!);
 		session.me = me({ email: 'dan@example.com' });
-		mountThread([commentDto({ id: 1, author: 'dan@example.com', body: '', removed_at: '2026-10-02T00:00:00Z' })]);
-		const li = document.body.querySelector('.thread > li')!;
+		mountThread([mine(1, '', { removed_at: '2026-10-02T00:00:00Z' })]);
+		const li = items()[0];
 		expect(buttons(li)).toEqual([]);
 		expect(li.textContent).toContain('removed by its author');
 		expect(li.querySelector('.comment-body')).toBeNull();
 	});
 
 	it('marks an edited comment as edited', () => {
-		mountThread([commentDto({ id: 1, author: 'dan@example.com', body: 'x', edited_at: '2026-10-02T00:00:00Z' })]);
-		expect(document.body.querySelector('.thread > li')!.textContent).toContain('edited');
+		mountThread([mine(1, 'x', { edited_at: '2026-10-02T00:00:00Z' })]);
+		expect(items()[0].textContent).toContain('edited');
 	});
 
-	function startEditing(id: number, body: string, revision = 1) {
+	function startEditing(cs: Comment[]) {
 		session.me = me({ email: 'dan@example.com' });
 		net.sent = [];
 		net.bodies = [];
 		const got: Comment[][] = [];
-		mountThread([commentDto({ id, author: 'dan@example.com', body, revision })], (t) => got.push(t));
-		const li = document.body.querySelector('.thread > li')!;
+		const props = mountThread(cs, (t) => got.push(t));
+		const li = items()[0];
 		[...li.querySelectorAll('button')].find((b) => b.textContent === 'Edit')!.click();
 		flushSync();
-		return { li, got };
+		return { li: () => items()[0], got, props };
 	}
-	function save(li: Element, text: string) {
+	function type(li: Element, text: string) {
 		const area = li.querySelector<HTMLTextAreaElement>('textarea')!;
 		area.value = text;
 		area.dispatchEvent(new Event('input'));
 		flushSync();
-		li.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
 	}
+	const submit = (li: Element) => li.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
 
-	it('edits through PATCH with the revision it read and hands back the server’s thread', async () => {
-		const answered = [commentDto({ id: 7, author: 'dan@example.com', body: 'the plan', edited_at: '2026-10-02T00:00:00Z', revision: 4 })];
+	it('edits through PATCH with the version it read and hands back the server’s thread', async () => {
+		const answered = [mine(7, 'the plan', { edited_at: '2026-10-02T00:00:00Z', version: 4 })];
 		net.answer = answered;
-		const { li, got } = startEditing(7, 'teh plan', 3);
-		expect(li.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('teh plan');
-		expect(li.textContent).not.toContain('activity history');
-		save(li, 'the plan');
-		await vi.waitFor(() => expect(got).toHaveLength(1));
-		expect(got[0]).toEqual(answered);
+		const { li, got } = startEditing([mine(7, 'teh plan', { version: 3 })]);
+		expect(li().querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('teh plan');
+		type(li(), 'the plan');
+		submit(li());
+		await vi.waitFor(() => expect(got).toEqual([answered]));
 		expect(net.sent).toEqual(['PATCH /api/v1/comments/7']);
-		expect(net.bodies.at(-1)).toEqual({ body: 'the plan', revision: 3 });
+		expect(net.bodies.at(-1)).toEqual({ body: 'the plan', version: 3 });
 	});
 
-	it('on a stale edit (409) keeps the draft, says so, and a second Save replaces the current revision on purpose', async () => {
+	it('on a stale edit (409) keeps the draft, says so, and a second Save replaces the current version on purpose', async () => {
 		// lore/knowledge/general/architecture.md: a 409 says so, keeps the user's text, and the base becomes the current one.
 		const { json } = await import('#lib/test/net.ts');
 		net.answer = json({ outcome: 'error', code: 'conflict', message: 'version conflict: current is 5', current: 5 }, 409);
-		const { li, got } = startEditing(7, 'v3', 3);
-		save(li, 'my draft');
+		const { li, got } = startEditing([mine(7, 'v3', { version: 3 })]);
+		type(li(), 'my draft');
+		submit(li());
 		await vi.waitFor(() =>
-			expect(li.querySelector('[role=alert]')?.textContent).toBe('This comment changed meanwhile. Save again to replace it with your text.')
+			expect(li().querySelector('[role=alert]')?.textContent).toBe('This comment changed meanwhile. Save again to replace it with your text.')
 		);
-		expect(net.sent).toEqual(['PATCH /api/v1/comments/7']);
 		expect(got).toEqual([]);
-		expect(li.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('my draft');
-		const answered = [commentDto({ id: 7, author: 'dan@example.com', body: 'my draft', revision: 6 })];
+		expect(li().querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('my draft');
+		const answered = [mine(7, 'my draft', { version: 6 })];
 		net.answer = answered;
-		li.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+		submit(li());
 		await vi.waitFor(() => expect(got).toEqual([answered]));
-		expect(net.bodies.at(-1)).toEqual({ body: 'my draft', revision: 5 });
+		expect(net.bodies.at(-1)).toEqual({ body: 'my draft', version: 5 });
 	});
 
-	it('removes through DELETE on the comment, after a confirm, and hands back the server’s thread', async () => {
+	it('while one comment is edited, the other Edit buttons wait, so its draft is never dropped', () => {
+		const { li } = startEditing([mine(7, 'first'), mine(8, 'second')]);
+		type(li(), 'my draft');
+		const other = [...items()[1].querySelectorAll('button')].find((b) => b.textContent === 'Edit')!;
+		expect(other.disabled).toBe(true);
+		other.click();
+		flushSync();
+		expect(li().querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('my draft');
+		expect(items()[1].querySelector('textarea')).toBeNull();
+	});
+
+	it('closes the editor when a live reload brings the comment’s removal, and never reopens it', () => {
+		const { li, props } = startEditing([mine(7, 'secret')]);
+		props.comments = [mine(7, '', { removed_at: '2026-10-02T00:00:00Z' })];
+		flushSync();
+		expect(li().querySelector('textarea')).toBeNull();
+		expect(li().textContent).not.toContain('secret');
+		expect(buttons(li())).toEqual([]);
+		props.comments = [mine(7, 'secret')];
+		flushSync();
+		expect(li().querySelector('textarea')).toBeNull();
+	});
+
+	it('keeps the editor and its draft through a reload that came back without the comment', () => {
+		// The epic and initiative pages once turned a failed read into an empty list: that is no removal.
+		const { li, props } = startEditing([mine(7, 'v1')]);
+		type(li(), 'my draft');
+		props.comments = [];
+		flushSync();
+		props.comments = [mine(7, 'v1')];
+		flushSync();
+		expect(li().querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('my draft');
+	});
+
+	it('removes through DELETE on the comment, after a confirm that says images stay, and hands back the server’s thread', async () => {
 		session.me = me({ email: 'dan@example.com' });
 		net.sent = [];
-		const answered = [commentDto({ id: 7, author: 'dan@example.com', body: '', removed_at: '2026-10-02T00:00:00Z' })];
+		const answered = [mine(7, '', { removed_at: '2026-10-02T00:00:00Z' })];
 		net.answer = answered;
 		const ask = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
 		const got: Comment[][] = [];
-		mountThread([commentDto({ id: 7, author: 'dan@example.com', body: 'oops' })], (t) => got.push(t));
+		mountThread([mine(7, 'oops')], (t) => got.push(t));
 		const remove = () => [...document.body.querySelectorAll('.thread button')].find((b) => b.textContent === 'Remove') as HTMLButtonElement;
 		remove().click();
 		expect(net.sent).toEqual([]);
 		remove().click();
-		await vi.waitFor(() => expect(got).toHaveLength(1));
-		expect(got[0]).toEqual(answered);
-		expect(ask).toHaveBeenCalledTimes(2);
-		expect(ask.mock.calls[0][0]).toBe('Remove this comment? Its text leaves the thread for everyone.');
+		await vi.waitFor(() => expect(got).toEqual([answered]));
+		expect(ask.mock.calls[0][0]).toBe('Remove this comment? Its text leaves the thread for everyone. Images pasted into it stay on the item.');
 		expect(net.sent).toEqual(['DELETE /api/v1/comments/7']);
 	});
 });

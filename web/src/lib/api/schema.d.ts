@@ -238,7 +238,7 @@ export interface paths {
         head?: never;
         /**
          * GRA-1054: the author edits a comment's text; anyone else, admins included, is refused (403). Answers the comments
-         *     on what it is on, as an add does. The same text again writes nothing. A `revision` the comment is no longer at is
+         *     on what it is on, as an add does. The same text again writes nothing. A `version` the comment is no longer at is
          *     a conflict (409) naming the current one.
          */
         patch: operations["comment_edit"];
@@ -1823,12 +1823,6 @@ export interface components {
             removed_at?: string | null;
             /**
              * Format: int64
-             * @description Counts the comment's changes: 1 as written, one more per edit or removal. An edit may name the revision it read
-             *     (`EditComment::revision`).
-             */
-            revision?: number;
-            /**
-             * Format: int64
              * @description On a thread's first comment: the comment this conversation split from, on any item.
              */
             split_from?: number | null;
@@ -1838,6 +1832,12 @@ export interface components {
              *     a thread of its own.
              */
             thread_id?: number | null;
+            /**
+             * Format: int64
+             * @description Counts the comment's changes: 1 as written, one more per edit or removal. An edit may name the version it read
+             *     (`EditComment::version`).
+             */
+            version?: number;
         };
         /** @enum {string} */
         Confidence: "on_track" | "at_risk" | "off_track";
@@ -2147,10 +2147,10 @@ export interface components {
             body: string;
             /**
              * Format: int64
-             * @description The comment's `revision` as the caller read it. When the comment is at another one the edit is refused with a
-             *     conflict (409, `current` the comment's revision), unless its text is already `body`. Absent: no check.
+             * @description The comment's `version` as the caller read it. When the comment is at another one the edit is refused with a
+             *     conflict (409, `current` the comment's version), unless its text is already `body`. Absent: no check.
              */
-            revision?: number | null;
+            version?: number | null;
         };
         /**
          * @description Edits a required decision's planner-side fields (kb/ADR-0004 R2). The record reference is set with `link`, the check
@@ -4461,12 +4461,6 @@ export interface components {
                 removed_at?: string | null;
                 /**
                  * Format: int64
-                 * @description Counts the comment's changes: 1 as written, one more per edit or removal. An edit may name the revision it read
-                 *     (`EditComment::revision`).
-                 */
-                revision?: number;
-                /**
-                 * Format: int64
                  * @description On a thread's first comment: the comment this conversation split from, on any item.
                  */
                 split_from?: number | null;
@@ -4476,6 +4470,12 @@ export interface components {
                  *     a thread of its own.
                  */
                 thread_id?: number | null;
+                /**
+                 * Format: int64
+                 * @description Counts the comment's changes: 1 as written, one more per edit or removal. An edit may name the version it read
+                 *     (`EditComment::version`).
+                 */
+                version?: number;
             }[];
         } | {
             /** @enum {string} */
