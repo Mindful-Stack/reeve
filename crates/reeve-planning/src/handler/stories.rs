@@ -1,6 +1,6 @@
 use super::dto::{story_promise_field, urgent_fields};
 use super::epics::epic_dto_of;
-use super::import::{Claim, with_ref};
+use super::import::{Claim, edited_payload, with_ref};
 use super::*;
 use crate::domain::promise::{self, Clock, StoryFacts, StoryPromise, story_promise};
 use crate::domain::{items::*, readiness::compute_readiness, urgency::Urgency};
@@ -353,10 +353,7 @@ impl Handlers {
             .map(|o| o.map(|e| reeve_protocol::normalise_email(&e)))
             .unwrap_or(cur.owner().map(String::from));
         let labels = labels.unwrap_or_else(|| cur.labels().to_vec());
-        // The entry names every field the edit changed, as an epic's does (`fields`; an external reference is
-        // recorded beside it by `with_ref`). Only a move to another epic or out of one carries values, the epic it
-        // left and joined (null for none): it changes which discovery mark and required decisions this story waits
-        // on, and a bare `edited` would not tell it from a retitle. Other fields are named, never copied.
+        // The entry names every field the edit changed (`edited_payload`); other fields are named, never copied.
         let mut fields: Vec<&str> = [
             ("title", title != cur.title()),
             ("description", description != cur.description()),
@@ -369,11 +366,6 @@ impl Handlers {
         .into_iter()
         .filter_map(|(field, changed)| changed.then_some(field))
         .collect();
-        let moved_epic = epic.as_ref() != cur.epic();
-        let (left, joined) = (
-            cur.epic().map(ToString::to_string),
-            epic.as_ref().map(ToString::to_string),
-        );
         let mut tx = self.pool.begin().await?;
         let (r, set) = self
             .set_ref(&mut tx, key, cur.external_ref(), external_ref)
@@ -390,14 +382,8 @@ impl Handlers {
                 fields.push("rank");
             }
         }
-        let mut payload = serde_json::json!({});
-        if !fields.is_empty() {
-            payload["fields"] = serde_json::json!(fields);
-        }
-        if moved_epic {
-            payload["from"] = serde_json::json!({"epic": left});
-            payload["to"] = serde_json::json!({"epic": joined});
-        }
+        let moved = (epic.as_ref() != cur.epic()).then(|| ("epic", cur.epic(), epic.as_ref()));
+        let payload = edited_payload(fields, set.as_deref(), moved);
         let next = Story::from_persisted(
             cur.key().clone(),
             title,
@@ -426,13 +412,7 @@ impl Handlers {
         self.activity
             .record(
                 &mut tx,
-                self.rec(
-                    c,
-                    "story",
-                    &key.to_string(),
-                    "edited",
-                    with_ref(payload, set.as_deref()),
-                ),
+                self.rec(c, "story", &key.to_string(), "edited", payload),
             )
             .await?;
         tx.commit().await?;

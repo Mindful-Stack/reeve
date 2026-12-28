@@ -14751,3 +14751,76 @@ async fn blocked_by_carries_each_blockers_title() {
         "the list carries them too"
     );
 }
+
+/// Codex, final review of PR #111: `fields` names every field an edit changed, so an edit that gives a story or an epic
+/// its external reference for the first time names `external_ref` there too; a repeat of the same reference changed
+/// nothing and names nothing. Goes red if the first assignment's entry has the reference but no `fields`.
+#[tokio::test]
+async fn an_edit_that_first_sets_the_external_reference_names_it_in_fields() {
+    let (_db, pool) = common::pg().await;
+    let (h, sink) = mk(pool);
+    let dan = ctx("dan@example.com", false);
+    let epic = ready_epic(&h, &dan).await;
+    let s = h
+        .create_story(
+            &dan,
+            "s",
+            "S",
+            Kind::Story,
+            None,
+            "",
+            vec!["works".into()],
+            vec![],
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let last = || sink.0.lock().unwrap().last().unwrap().payload.clone();
+    for (n, r) in ["SCRUM-11", "SCRUM-11"].into_iter().enumerate() {
+        h.edit_story(
+            &dan,
+            s.key(),
+            s.version() + n as i64,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(r.into()),
+        )
+        .await
+        .unwrap();
+        let want =
+            (n == 0).then(|| serde_json::json!({"fields": ["external_ref"], "external_ref": r}));
+        assert_eq!(
+            last(),
+            want.unwrap_or(serde_json::json!({})),
+            "story, edit {n}"
+        );
+    }
+    let version = h.ports.epics.get_epic(&epic).await.unwrap().version();
+    for (n, r) in ["SCRUM-12", "SCRUM-12"].into_iter().enumerate() {
+        h.edit_epic(
+            &dan,
+            &epic,
+            version + n as i64,
+            None,
+            None,
+            None,
+            Some(r.into()),
+        )
+        .await
+        .unwrap();
+        let want =
+            (n == 0).then(|| serde_json::json!({"fields": ["external_ref"], "external_ref": r}));
+        assert_eq!(
+            last(),
+            want.unwrap_or(serde_json::json!({})),
+            "epic, edit {n}"
+        );
+    }
+}
