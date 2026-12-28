@@ -904,9 +904,9 @@
 					<p class="muted">Nothing blocks this story.</p>
 				{:else}
 					<ul class="blockers" aria-labelledby={label}>
-						{#each s.blocked_by as b (b)}
+						{#each s.blocked_by_titled as { key: b, title } (b)}
 							<li>
-								<a data-sveltekit-reset="false" href={storyHref(page.url, b)}><Glyph level="story" />{b}</a>
+								<a data-sveltekit-reset="false" href={storyHref(page.url, b)}><Glyph level="story" />{b} {title}</a>
 								<button type="button" aria-label="Remove block by {b}" disabled={busy} onclick={() => removeBlocker(b)}>Remove</button>
 							</li>
 						{/each}

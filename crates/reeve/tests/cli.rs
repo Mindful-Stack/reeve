@@ -337,7 +337,7 @@ fn story_edit_sends_description() {
 fn story_edit_adds_and_removes_labels() {
     let story = serde_json::json!({
         "key": "TST-1", "title": "T", "kind": "story", "epic": null, "description": "", "criteria": [],
-        "owner": null, "labels": ["migrated", "legacy-import"], "rank": 0, "blocked_by": [], "delivery": "todo",
+        "owner": null, "labels": ["migrated", "legacy-import"], "rank": 0, "blocked_by": [], "blocked_by_titled": [], "delivery": "todo",
         "resolution": null, "external_ref": null, "version": 4, "prs": []
     });
     let (url, server) = serve(vec![
@@ -1414,7 +1414,7 @@ fn show_prints_the_item_when_the_findings_request_fails() {
 fn keys_carry_a_glyph_with_an_ascii_fallback() {
     let story = serde_json::json!({
         "key": "TST-1", "title": "T", "kind": "chore", "epic": null, "description": "", "criteria": [],
-        "owner": null, "labels": [], "rank": 0, "blocked_by": [], "delivery": "todo", "resolution": null,
+        "owner": null, "labels": [], "rank": 0, "blocked_by": [], "blocked_by_titled": [], "delivery": "todo", "resolution": null,
         "external_ref": null, "version": 1, "prs": []
     });
     let run = |args: &[&str], env: Option<(&str, &str)>| {
@@ -3660,7 +3660,7 @@ fn sprint_show_adds_at_close_only_when_a_number_changed() {
     let closed_entry = |counts: serde_json::Value| {
         ok(
             serde_json::json!([{"id":9,"at":"2026-11-17T09:00:00Z","actor":"dan@example.com","via":"interactive",
-            "entity_type":"sprint","entity_key":"4","action":"closed","payload":{"counts":counts}}]),
+            "entity_type":"sprint","entity_key":"4","action":"closed","payload":{"counts":counts},"text":"closed"}]),
         )
     };
     let show = |at_close: serde_json::Value, args: &[&str]| {
@@ -3704,6 +3704,76 @@ fn sprint_show_adds_at_close_only_when_a_number_changed() {
         text.contains("Counts the work completed in this sprint; work started but not finished shows as in flight."),
         "{text}"
     );
+}
+
+/// `<level> activity` reads the item, so an external reference resolves to the instance key an entry records, then
+/// lists the entries of that level's entity type in the server's words, newest first, at every level. Hostile text
+/// stays on its line. Catches an activity view that asks for the key as typed (no entries for an external reference),
+/// asks for another level's entity type, or prints stored text raw.
+#[test]
+fn activity_lists_the_entries_of_the_instance_key_at_every_level() {
+    for (level, route) in [
+        ("story", "stories"),
+        ("epic", "epics"),
+        ("initiative", "initiatives"),
+    ] {
+        let entries = ok(serde_json::json!([
+            {"id":10,"at":"2026-12-26T11:00:00Z","actor":"bot@example.com","via":"automation","entity_type":level,
+             "entity_key":"TST-5","action":"override","payload":{"to":"in_progress","reason":"ship\u{1b}[2J it"},"text":"override"},
+            {"id":9,"at":"2026-12-26T10:03:00Z","actor":"ann@example.com","via":"interactive","entity_type":level,
+             "entity_key":"TST-5","action":"blocked_by","payload":{},"text":"added blocker TST-8\u{1b}[2J\nforged"},
+            {"id":8,"at":"2026-12-25T09:00:00Z","actor":"dan@example.com","via":"interactive","entity_type":level,
+             "entity_key":"TST-5","action":"edited","payload":{},"text":"edited and moved from epic TST-2 to TST-3"},
+            {"id":7,"at":"2026-12-24T09:00:00Z","actor":"dan@example.com","via":"interactive","entity_type":level,
+             "entity_key":"TST-5","action":"moved","payload":{},"text":"moved to in progress, now owned by dan@example.com"}
+        ]));
+        let (url, server) = serve(vec![
+            (
+                Box::leak(format!("GET /api/v1/{route}/SCRUM-11").into_boxed_str()),
+                200,
+                ok(serde_json::json!({"key":"TST-5"})),
+            ),
+            (
+                Box::leak(
+                    format!("GET /api/v1/activity?entity_type={level}&entity_key=TST-5&limit=50")
+                        .into_boxed_str(),
+                ),
+                200,
+                entries,
+            ),
+        ]);
+        let out = reeve_at(&url, &[level, "activity", "SCRUM-11"]);
+        server.join().unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{level}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = String::from_utf8(out.stdout).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 4, "{level}: {text}");
+        assert_eq!(
+            lines[0],
+            "2026-12-26 11:00  bot@example.com  override: \"ship\\u{1b}[2J it\" [automation]",
+            "{level}"
+        );
+        assert_eq!(
+            lines[1], "2026-12-26 10:03  ann@example.com  added blocker TST-8\\u{1b}[2J\\nforged",
+            "{level}"
+        );
+        assert_eq!(
+            lines[2],
+            "2026-12-25 09:00  dan@example.com  edited and moved from epic TST-2 to TST-3",
+            "{level}"
+        );
+        assert_eq!(
+            lines[3],
+            "2026-12-24 09:00  dan@example.com  moved to in progress, now owned by dan@example.com",
+            "{level}"
+        );
+        assert!(!text.contains('\u{1b}'), "{level}: {text:?}");
+    }
 }
 
 /// `goal unlink` sends one DELETE per key and stops at the first failure, exiting with its code.
@@ -3816,7 +3886,7 @@ fn a_closed_entry_without_counts_is_an_error() {
             200,
             ok(
                 serde_json::json!([{"id":9,"at":"2026-11-17T09:00:00Z","actor":"dan@example.com","via":"interactive",
-                "entity_type":"sprint","entity_key":"4","action":"closed","payload":{}}]),
+                "entity_type":"sprint","entity_key":"4","action":"closed","payload":{},"text":"closed"}]),
             ),
         ),
     ]);
@@ -3884,6 +3954,7 @@ fn urgent_story(sources: Vec<reeve_protocol::ItemRefDto>) -> reeve_protocol::Sto
         labels: vec![],
         rank: 1,
         blocked_by: vec![],
+        blocked_by_titled: vec![],
         delivery: reeve_protocol::DeliveryState::Todo,
         resolution: None,
         external_ref: None,
@@ -5854,7 +5925,7 @@ fn an_unstamped_build_never_gets_the_notice() {
 fn the_notice_is_printed_once_however_many_requests_a_command_makes() {
     let story = serde_json::json!({
         "key": "TST-1", "title": "T", "kind": "story", "epic": null, "description": "", "criteria": [],
-        "owner": null, "labels": [], "rank": 0, "blocked_by": [], "delivery": "todo",
+        "owner": null, "labels": [], "rank": 0, "blocked_by": [], "blocked_by_titled": [], "delivery": "todo",
         "resolution": null, "external_ref": null, "version": 4, "prs": []
     });
     let first = story.clone();
@@ -6853,7 +6924,7 @@ const OPENINGS: &str = "GET /api/v1/activity?entity_type=sprint&action=opened&si
 
 fn opened_entry(id: i64, left_out: &[i64]) -> serde_json::Value {
     serde_json::json!({"id":id,"at":"2026-11-04T09:00:00Z","actor":"dan@example.com","via":"interactive",
-        "entity_type":"sprint","entity_key":"4","action":"opened","payload":{"left_out":left_out}})
+        "entity_type":"sprint","entity_key":"4","action":"opened","payload":{"left_out":left_out},"text":"opened"})
 }
 
 /// `sprint planning`'s text with this answer to the left-out read: its exit status and output.
@@ -7192,7 +7263,7 @@ fn hostile_story() -> serde_json::Value {
     serde_json::json!({
         "key": "TST-1", "title": HOSTILE, "kind": "chore", "epic": null, "description": HOSTILE,
         "criteria": [{"text": HOSTILE, "done": false}], "owner": HOSTILE, "labels": [HOSTILE], "rank": 0,
-        "blocked_by": [], "delivery": "todo", "resolution": null, "external_ref": HOSTILE, "version": 1, "prs": []
+        "blocked_by": [], "blocked_by_titled": [], "delivery": "todo", "resolution": null, "external_ref": HOSTILE, "version": 1, "prs": []
     })
 }
 

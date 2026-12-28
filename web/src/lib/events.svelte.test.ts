@@ -31,7 +31,7 @@ class FakeEventSource {
 	}
 }
 
-const entry = { id: 7, action: 'moved', entity_type: 'story', entity_key: 'ABC-1' };
+const entry = { id: 7, action: 'moved', entity_type: 'story', entity_key: 'ABC-1', text: 'moved' };
 
 beforeEach(() => {
 	vi.stubGlobal('EventSource', FakeEventSource);
@@ -95,7 +95,7 @@ describe('connect', () => {
 		flushSync();
 		vi.advanceTimersByTime(RECENT_MS - 1);
 		flushSync();
-		expect(note).toBe('erik moved this \u00b7 just now');
+		expect(note).toBe('erik moved \u00b7 just now');
 		vi.advanceTimersByTime(1);
 		flushSync();
 		expect(note).toBeNull();

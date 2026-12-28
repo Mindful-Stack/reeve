@@ -114,7 +114,7 @@ mod tests {
             "story": {
                 "key": format!("TST-{n}"), "title": "A story", "kind": "story", "epic": null,
                 "description": "", "criteria": [], "owner": null, "labels": ["l".repeat(label)],
-                "rank": 0, "blocked_by": [], "delivery": "todo", "resolution": null,
+                "rank": 0, "blocked_by": [], "blocked_by_titled": [], "delivery": "todo", "resolution": null,
                 "external_ref": null, "version": 1, "prs": []
             },
             "readiness": {"ready": true, "reasons": []}

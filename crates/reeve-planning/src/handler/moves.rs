@@ -55,7 +55,7 @@ impl Handlers {
             token,
             &actor,
         );
-        let (from, override_reason) = match outcome {
+        let (from, override_reason, took_owner) = match outcome {
             Ok(Moved::Unchanged) => {
                 tx.rollback().await?;
                 return Ok(story);
@@ -63,7 +63,8 @@ impl Handlers {
             Ok(Moved::Moved {
                 from,
                 override_reason,
-            }) => (from, override_reason),
+                took_owner,
+            }) => (from, override_reason, took_owner),
             Err(e) => {
                 tx.rollback().await?;
                 return Err(HandlerError::Refused(match e {
@@ -100,16 +101,15 @@ impl Handlers {
                 )
                 .await?;
         }
+        let mut moved = serde_json::json!({"from": from, "to": story.delivery(), "resolution": story.resolution()});
+        // A move that made its mover the owner (kb/ADR-0027 R6) names the new owner.
+        if took_owner {
+            moved["owner"] = serde_json::json!(story.owner());
+        }
         self.activity
             .record(
                 &mut tx,
-                self.rec(
-                    c,
-                    "story",
-                    &key.to_string(),
-                    "moved",
-                    serde_json::json!({"from": from, "to": story.delivery(), "resolution": story.resolution()}),
-                ),
+                self.rec(c, "story", &key.to_string(), "moved", moved),
             )
             .await?;
         tx.commit().await?;

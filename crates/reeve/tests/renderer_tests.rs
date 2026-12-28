@@ -1,9 +1,9 @@
-//! Every renderer has a hostile test. A function in `render.rs`, `relations.rs`, `promise.rs` or `urgency.rs` that is
-//! `pub` or `pub(crate)` and returns text (`String`, `Option<String>` or `Vec<String>`) must be called, handed over as
-//! the last argument, or mapped over (`.map(row)`) inside a call to `assert_one_line` or `assert_no_stored_text` (which
+//! Every renderer has a hostile test. A function in `render.rs`, `relations.rs`, `promise.rs`, `urgency.rs` or
+//! `activity.rs` that is `pub` or `pub(crate)` and returns text (`String`, `Option<String>` or `Vec<String>`) must be
+//! called, handed over as the last argument, or mapped over (`.map(row)`) inside a call to `assert_one_line` or `assert_no_stored_text` (which
 //! make every string of the input hostile), or be on `EXEMPT` with the reason it needs none.
 //!
-//! Its reach is those four files. A command's human output reaches the terminal only through `terminal::out` / `err`,
+//! Its reach is those five files. A command's human output reaches the terminal only through `terminal::out` / `err`,
 //! which escape the characters that drive a terminal (clippy refuses any other writer, `clippy.toml`; the TUI draws
 //! through its own backend). A forged line break in a one-line value elsewhere is caught only by the hostile tests
 //! someone wrote. The match is by name, not Rust's resolution: a call to another function of the same name counts.
@@ -14,7 +14,13 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 /// The files whose renderers are checked.
-const RENDERERS: [&str; 4] = ["render.rs", "relations.rs", "promise.rs", "urgency.rs"];
+const RENDERERS: [&str; 5] = [
+    "render.rs",
+    "relations.rs",
+    "promise.rs",
+    "urgency.rs",
+    "activity.rs",
+];
 
 /// The hostile helper's two checks.
 const HOSTILE: [&str; 2] = ["assert_one_line", "assert_no_stored_text"];

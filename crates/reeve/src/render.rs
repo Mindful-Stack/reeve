@@ -163,11 +163,12 @@ pub fn story_with_relations(s: &StoryDto, blockers: &[StoryDto]) -> String {
     lines.extend(stale_hint(ItemType::Story, s.urgent_mark.as_ref(), &s.key));
     lines.extend(s.promise.as_ref().map(promise::line_text));
     let blocked_by: Vec<BlockerLine<'_>> = s
-        .blocked_by
+        .blocked_by_titled
         .iter()
-        .map(|key| BlockerLine {
-            key,
-            detail: blockers.iter().find(|b| b.key == *key),
+        .map(|b| BlockerLine {
+            key: &b.key,
+            title: &b.title,
+            detail: blockers.iter().find(|x| x.key == b.key),
         })
         .collect();
     with_block(
@@ -1768,6 +1769,13 @@ pub(crate) mod tests {
     use crate::hostile::{Paths, assert_no_stored_text, assert_one_line, assert_shown};
     use chrono::TimeZone;
 
+    fn blocker_of(key: &str) -> BlockerDto {
+        BlockerDto {
+            key: key.parse().unwrap(),
+            title: "Earlier".into(),
+        }
+    }
+
     fn dto(prs: Vec<PullRequestDto>) -> StoryDto {
         StoryDto {
             key: "ABC-1".parse().unwrap(),
@@ -1780,6 +1788,7 @@ pub(crate) mod tests {
             labels: vec![],
             rank: 1,
             blocked_by: vec![],
+            blocked_by_titled: vec![],
             delivery: DeliveryState::Todo,
             resolution: None,
             external_ref: None,
@@ -2067,6 +2076,7 @@ pub(crate) mod tests {
             owner: Some("dan@example.com".into()),
             labels: vec!["web".into(), "api".into()],
             blocked_by: vec!["ABC-8".parse().unwrap()],
+            blocked_by_titled: vec![blocker_of("ABC-8")],
             external_ref: Some("SCRUM-1".into()),
             goals: vec![GoalRefDto {
                 id: 12,
@@ -2147,6 +2157,7 @@ pub(crate) mod tests {
             owner: Some("eva@example.com".into()),
             delivery: DeliveryState::InProgress,
             blocked_by: vec!["ABC-9".parse().unwrap()],
+            blocked_by_titled: vec![blocker_of("ABC-9")],
             ..full_story(promised(true, false))
         }
     }
@@ -4211,6 +4222,7 @@ pub(crate) mod tests {
                 .iter()
                 .map(|b| BlockerLine {
                     key: &b.key,
+                    title: &b.title,
                     detail: Some(b),
                 })
                 .collect();
@@ -5499,6 +5511,7 @@ pub(crate) mod tests {
         ];
         let s = StoryDto {
             blocked_by: vec!["ABC-28".parse().unwrap()],
+            blocked_by_titled: vec![blocker_of("ABC-28")],
             links: Some(links.clone()),
             ..dto(vec![])
         };
@@ -5506,7 +5519,7 @@ pub(crate) mod tests {
         assert_eq!(
             out,
             format!(
-                "{}\nrelations:\n  blocked by      ● ABC-28\n  follows         ● ABC-25 Billing account\n  is followed by  ● ABC-31 Dunning\n  relates to      ■ ABC-40 Reminder emails",
+                "{}\nrelations:\n  blocked by      ● ABC-28 Earlier\n  follows         ● ABC-25 Billing account\n  is followed by  ● ABC-31 Dunning\n  relates to      ■ ABC-40 Reminder emails",
                 story(&s)
             )
         );
@@ -5563,6 +5576,16 @@ pub(crate) mod tests {
         let c = StoryContextDto {
             story: StoryDto {
                 blocked_by: vec![blocker.key.clone(), unowned.key.clone()],
+                blocked_by_titled: vec![
+                    BlockerDto {
+                        key: blocker.key.clone(),
+                        title: blocker.title.clone(),
+                    },
+                    BlockerDto {
+                        key: unowned.key.clone(),
+                        title: unowned.title.clone(),
+                    },
+                ],
                 links: Some(vec![item_link(
                     ItemLinkType::Duplicates,
                     ItemLinkDirection::In,
@@ -5606,12 +5629,16 @@ pub(crate) mod tests {
         let block = "web links:\n  - \"Scenario page\"  https://example.com/wiki/scenario";
         let s = StoryDto {
             blocked_by: vec!["ABC-28".parse().unwrap()],
+            blocked_by_titled: vec![blocker_of("ABC-28")],
             web_links: Some(vec![page.clone()]),
             ..dto(vec![])
         };
         assert_eq!(
             story_show(&s),
-            format!("{}\nrelations:\n  blocked by  ● ABC-28\n{block}", story(&s))
+            format!(
+                "{}\nrelations:\n  blocked by  ● ABC-28 Earlier\n{block}",
+                story(&s)
+            )
         );
         let e = EpicDto {
             web_links: Some(vec![page.clone()]),

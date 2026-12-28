@@ -58,6 +58,28 @@ pub(super) fn with_ref(mut payload: serde_json::Value, r: Option<&str>) -> serde
     payload
 }
 
+/// An `edited` entry's payload: `fields` names every field the edit changed (none: no `fields`), an external reference
+/// set for the first time among them and beside them; a move to another parent (`level` is `epic` or `initiative`)
+/// carries the key it left and joined, null for none, since it changes what the item's stories wait on.
+pub(super) fn edited_payload(
+    mut fields: Vec<&str>,
+    set: Option<&str>,
+    moved: Option<(&str, Option<&Key>, Option<&Key>)>,
+) -> serde_json::Value {
+    if set.is_some() {
+        fields.push("external_ref");
+    }
+    let mut payload = serde_json::json!({});
+    if !fields.is_empty() {
+        payload["fields"] = serde_json::json!(fields);
+    }
+    if let Some((level, from, to)) = moved {
+        payload["from"] = serde_json::json!({ level: from.map(ToString::to_string) });
+        payload["to"] = serde_json::json!({ level: to.map(ToString::to_string) });
+    }
+    with_ref(payload, set)
+}
+
 /// What `claim_ref` found: the (validated) reference is free to record, or a retry of this create already holds it.
 pub(super) enum Claim {
     Free(Option<String>),

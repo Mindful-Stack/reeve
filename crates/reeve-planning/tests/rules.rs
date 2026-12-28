@@ -338,7 +338,7 @@ async fn move_entries_carry_the_state_before_the_move() {
             ),
             (
                 "moved",
-                json!({"from": "todo", "to": "in_progress", "resolution": null})
+                json!({"from": "todo", "to": "in_progress", "resolution": null, "owner": "dan@example.com"})
             ),
             (
                 "moved",
