@@ -305,6 +305,54 @@ pub async fn call_raw(
     app.clone().oneshot(req).await.unwrap()
 }
 
+/// An event stream's body and the bytes read past the last frame, kept so a chunk holding two frames loses neither.
+pub struct Frames {
+    body: axum::body::BodyDataStream,
+    buf: String,
+}
+
+impl Frames {
+    pub fn new(res: axum::http::Response<axum::body::Body>) -> Self {
+        Self {
+            body: res.into_body().into_data_stream(),
+            buf: String::new(),
+        }
+    }
+
+    /// Reads chunks until a blank line ends a frame, skipping keep-alive comments; `None` when the body ends.
+    pub async fn next(&mut self) -> Option<String> {
+        use futures_util::StreamExt;
+        loop {
+            while let Some(end) = self.buf.find("\n\n") {
+                let raw: String = self.buf.drain(..end + 2).collect();
+                let frame = raw
+                    .lines()
+                    .filter(|l| !l.is_empty() && !l.starts_with(':'))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !frame.is_empty() {
+                    return Some(frame);
+                }
+            }
+            let chunk = self.body.next().await?.ok()?;
+            self.buf
+                .push_str(&String::from_utf8_lossy(&chunk).replace("\r\n", "\n"));
+        }
+    }
+}
+
+/// Opens `GET /api/v1/events` as `token`, resuming after `resume` when given, and expects 200.
+pub async fn open_events(app: &axum::Router, token: &str, resume: Option<i64>) -> Frames {
+    let mut req = axum::http::Request::get("/api/v1/events")
+        .header("authorization", format!("Bearer {token}"));
+    if let Some(id) = resume {
+        req = req.header("last-event-id", id.to_string());
+    }
+    let res = call_raw(app, req.body(axum::body::Body::empty()).unwrap()).await;
+    assert_eq!(res.status(), 200);
+    Frames::new(res)
+}
+
 pub async fn body_json(res: axum::http::Response<axum::body::Body>) -> serde_json::Value {
     use http_body_util::BodyExt;
     let bytes = res.into_body().collect().await.unwrap().to_bytes();

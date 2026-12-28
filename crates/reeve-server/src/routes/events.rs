@@ -11,9 +11,8 @@ use axum::{
         sse::{Event, KeepAlive, Sse},
     },
 };
-use chrono::Utc;
 use futures_util::StreamExt;
-use reeve_activity::ActivityFilter;
+use reeve_activity::{AccountEntries, ActivityFilter};
 use serde::Deserialize;
 use std::{convert::Infallible, time::Duration};
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -29,7 +28,7 @@ pub struct EventsQuery {
 }
 
 #[utoipa::path(get, path = "/events", params(EventsQuery),
-    responses((status = 200, description = "text/event-stream: first an `event: cursor` frame carrying the start id, then `event: activity` frames whose `id` is the entry id and whose data is ActivityEntryDto JSON", content_type = "text/event-stream")))]
+    responses((status = 200, description = "text/event-stream: first an `event: cursor` frame carrying the start id, then `event: activity` frames whose `id` is the entry id and whose data is ActivityEntryDto JSON. Account entries (entity type `user`) reach only admins and the account the entry is about.", content_type = "text/event-stream")))]
 async fn events(
     State(s): State<AppState>,
     c: Caller,
@@ -55,47 +54,46 @@ async fn events(
     let poll = Duration::from_millis(s.config.events.poll_ms);
     let polls = futures_util::stream::unfold(
         (start, s, secret, true),
-        move |(mut last, s, secret, catch_up)| async move {
+        move |(last, s, secret, catch_up)| async move {
             // Sleep between polls, except for the first and after a full batch: more rows are probably waiting.
             if !catch_up {
                 tokio::time::sleep(poll).await;
             }
-            // The browser's EventSource reconnects, gets 401 and goes to sign-in.
-            // Every batch re-reads the policy (kb/ADR-0015 R5): a removal or a load failure ends the stream.
-            let policy = match s.access.load(&s.identity).await {
-                Ok(policy) => policy,
+            // The browser's EventSource reconnects, gets 401 and goes to sign-in. A removal or a load failure ends it.
+            let viewer = match Viewer::now(&s, &secret).await {
+                Ok(viewer) => viewer,
                 Err(e) => {
-                    tracing::warn!(error = %e, "event stream ended: the access policy could not be read");
+                    if let AppError::Internal(e) = e {
+                        tracing::warn!(error = ?e, "event stream ended: the reader could not be checked");
+                    }
                     return None;
                 }
             };
-            if reeve_identity::authenticate_api(&*s.tokens, &policy, &secret, Utc::now())
-                .await
-                .is_err()
-            {
-                return None;
-            }
             // Any read error ends the stream too; the client reconnects with Last-Event-ID and misses nothing.
             let rows = s
                 .activity
                 .list(ActivityFilter {
                     after_id: Some(last),
+                    up_to_id: Some(viewer.ceiling),
                     limit: Some(BATCH),
+                    accounts: viewer.accounts,
                     ..Default::default()
                 })
                 .await
                 .ok()?;
             let full = rows.len() as i64 >= BATCH;
-            let mut events: Vec<Result<Event, Infallible>> = Vec::with_capacity(rows.len());
-            for r in rows {
-                let dto = super::activity::to_dto(r);
-                last = last.max(dto.id);
-                events.push(Ok(Event::default()
-                    .event("activity")
-                    .id(dto.id.to_string())
-                    .json_data(&dto)
-                    .expect("ActivityEntryDto serialises")));
-            }
+            let last = rows.last().and_then(|r| r.id).unwrap_or(last);
+    let events: Vec<Result<Event, Infallible>> = rows
+                .into_iter()
+                .map(|r| {
+                    let dto = super::activity::to_dto(r);
+                    Ok(Event::default()
+                        .event("activity")
+                        .id(dto.id.to_string())
+                        .json_data(&dto)
+                        .expect("ActivityEntryDto serialises"))
+                })
+                .collect();
             Some((futures_util::stream::iter(events), (last, s, secret, full)))
         },
     )
@@ -112,6 +110,32 @@ async fn events(
         .keep_alive(KeepAlive::new().interval(KEEP_ALIVE).text("keep-alive"));
     // Tell reverse proxies (nginx and friends) not to buffer the stream.
     Ok(([("x-accel-buffering", "no")], sse))
+}
+
+/// What a stream's next batch may hold (kb/ADR-0015 R5, kb/ADR-0019 R6): the newest id committed before the reader's
+/// role was read again, and the account entries that role allows. Reading the id first bounds the batch by it, so an
+/// entry written after a demotion never reaches the demoted reader (ids commit in order). The clock is read after
+/// both, so a token that expired while they waited is refused, not sent entries committed since.
+struct Viewer {
+    ceiling: i64,
+    accounts: AccountEntries,
+}
+
+impl Viewer {
+    async fn now(s: &AppState, secret: &str) -> Result<Self, AppError> {
+        let ceiling = s
+            .activity
+            .max_id()
+            .await
+            .map_err(|e| AppError::Internal(e.into()))?;
+        let policy = s.access.load(&s.identity).await?;
+        let at = s.clock.now();
+        let p = reeve_identity::authenticate_api(&*s.tokens, &policy, secret, at).await?;
+        Ok(Self {
+            ceiling,
+            accounts: AccountEntries::for_reader(p.role, &p.email),
+        })
+    }
 }
 
 pub fn router() -> OpenApiRouter<AppState> {
