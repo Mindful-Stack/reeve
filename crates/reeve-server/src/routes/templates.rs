@@ -15,6 +15,9 @@ use reeve_protocol::*;
 use serde::Deserialize;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
+/// What `require_admin` tells a member who tries to change one.
+const ADMIN_ONLY: &str = "only an admin can change brief templates";
+
 /// The query of `GET /api/v1/brief-templates`.
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -43,7 +46,7 @@ async fn create_brief_template(
     c: Caller,
     ApiJson(b): ApiJson<CreateBriefTemplate>,
 ) -> Result<Json<Response<BriefTemplateDto>>, AppError> {
-    require_admin(&c)?;
+    require_admin(&c, ADMIN_ONLY)?;
     Ok(ok(s
         .handlers
         .create_brief_template(&c.ctx(), b.level, &b.name, &b.body)
@@ -69,7 +72,7 @@ async fn edit_brief_template(
     ApiPath(id): ApiPath<i64>,
     ApiJson(b): ApiJson<EditBriefTemplate>,
 ) -> Result<Json<Response<BriefTemplateDto>>, AppError> {
-    require_admin(&c)?;
+    require_admin(&c, ADMIN_ONLY)?;
     Ok(ok(s
         .handlers
         .edit_brief_template(&c.ctx(), id, b.version, b.name, b.body)
@@ -77,7 +80,7 @@ async fn edit_brief_template(
 }
 
 /// Removes the template. Briefs already made from it do not change; if it was its level's default, the level has
-/// none.
+/// none. Removing a template that is not there (already removed) answers ok and changes nothing.
 #[utoipa::path(delete, path = "/brief-templates/{id}", params(("id" = i64, Path)),
     responses((status = 200, body = Response<Empty>), (status = 403, description = "admins only")))]
 async fn remove_brief_template(
@@ -85,7 +88,7 @@ async fn remove_brief_template(
     c: Caller,
     ApiPath(id): ApiPath<i64>,
 ) -> Result<Json<Response<Empty>>, AppError> {
-    require_admin(&c)?;
+    require_admin(&c, ADMIN_ONLY)?;
     s.handlers.remove_brief_template(&c.ctx(), id).await?;
     Ok(ok(Empty {}))
 }
@@ -99,7 +102,7 @@ async fn set_default_brief_template(
     c: Caller,
     ApiPath(id): ApiPath<i64>,
 ) -> Result<Json<Response<BriefTemplateDto>>, AppError> {
-    require_admin(&c)?;
+    require_admin(&c, ADMIN_ONLY)?;
     Ok(ok(s
         .handlers
         .mark_brief_template_default(&c.ctx(), id, true)
@@ -114,7 +117,7 @@ async fn clear_default_brief_template(
     c: Caller,
     ApiPath(id): ApiPath<i64>,
 ) -> Result<Json<Response<BriefTemplateDto>>, AppError> {
-    require_admin(&c)?;
+    require_admin(&c, ADMIN_ONLY)?;
     Ok(ok(s
         .handlers
         .mark_brief_template_default(&c.ctx(), id, false)

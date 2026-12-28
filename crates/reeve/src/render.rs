@@ -2472,7 +2472,7 @@ pub(crate) mod tests {
                 ItemLinkType::RelatesTo,
                 ItemLinkDirection::Out,
                 "ABC-9",
-                ItemType::Epic,
+                ItemType::Story,
                 "Other",
             )]),
             web_links: Some(vec![web_link()]),
@@ -2498,7 +2498,7 @@ pub(crate) mod tests {
                 ItemLinkType::Duplicates,
                 ItemLinkDirection::In,
                 "ABC-9",
-                ItemType::Epic,
+                ItemType::Story,
                 "Other",
             )]),
             web_links: Some(vec![web_link()]),
@@ -5475,6 +5475,7 @@ pub(crate) mod tests {
             item: LinkedItemDto {
                 key: key.parse().unwrap(),
                 level,
+                kind: (level == ItemType::Story).then_some(Kind::Story),
                 title: title.into(),
             },
         }

@@ -10916,7 +10916,7 @@ async fn every_entry_of_a_write_made_through_a_client_names_the_client() {
 
 /// kb/ADR-0031 R1, R4, R7. An item link joins items of any level, is added once (a repeat writes and logs
 /// nothing), is logged on both items with the same payload, reads from each end with that side's wording and the
-/// other item's level and title, and is removed only by its forward form; `relates_to` is one link from either
+/// other item's level, kind (a story's; null for an epic) and title, and is removed only by its forward form; `relates_to` is one link from either
 /// end. An automation caller may do all of it.
 #[tokio::test]
 async fn item_links_are_added_once_logged_on_both_items_and_read_from_either_end() {
@@ -10943,7 +10943,7 @@ async fn item_links_are_added_once_logged_on_both_items_and_read_from_either_end
             &dan,
             "s",
             "Template",
-            Kind::Story,
+            Kind::Bug,
             Some(e.clone()),
             "",
             vec![],
@@ -10996,12 +10996,12 @@ async fn item_links_are_added_once_logged_on_both_items_and_read_from_either_end
     assert_eq!(
         links(&s).await,
         json!([{"type": "follows", "direction": "out", "label": "follows",
-                "item": {"key": e, "level": "epic", "title": "Invoices"}}])
+                "item": {"key": e, "level": "epic", "kind": null, "title": "Invoices"}}])
     );
     assert_eq!(
         links(&e).await,
         json!([{"type": "follows", "direction": "in", "label": "is followed by",
-                "item": {"key": s, "level": "story", "title": "Template"}}])
+                "item": {"key": s, "level": "story", "kind": "bug", "title": "Template"}}])
     );
 
     // The reader behind a write's answer gives the same item links as the listing, and nothing else.
@@ -11023,7 +11023,7 @@ async fn item_links_are_added_once_logged_on_both_items_and_read_from_either_end
     assert_eq!(
         links(&i).await,
         json!([{"type": "relates_to", "direction": "out", "label": "relates to",
-                "item": {"key": s, "level": "story", "title": "Template"}}])
+                "item": {"key": s, "level": "story", "kind": "bug", "title": "Template"}}])
     );
     let related = json!({"type": "relates_to", "from": i, "to": s});
     assert_eq!(entries("item_link_added").len(), 4);
@@ -13512,11 +13512,10 @@ async fn brief_template_writes_log_who_changed_what_and_never_the_body() {
         .unwrap();
 
     h.remove_brief_template(&dan, t.id).await.unwrap();
-    // A template that is gone is not found, by every path.
-    assert!(matches!(
-        h.remove_brief_template(&dan, t.id).await,
-        Err(HandlerError::NotFound)
-    ));
+    // Removing it again answers ok, writes nothing and logs nothing (the log below has one removal), as removing an
+    // item link that is gone does: the caller's wish holds (GRA-915).
+    h.remove_brief_template(&dan, t.id).await.unwrap();
+    // Every other path does not find a template that is gone.
     assert!(matches!(
         h.brief_template(t.id).await,
         Err(HandlerError::NotFound)

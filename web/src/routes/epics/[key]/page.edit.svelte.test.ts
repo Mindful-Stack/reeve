@@ -1267,7 +1267,7 @@ describe('epic page: relations', () => {
 	it('lists the item links and web links its read carries, under headings of the page\'s level, with no blocked-by group', async () => {
 		net.epic = {
 			...net.fresh(),
-			links: [{ type: 'relates_to', direction: 'out', label: 'relates to', item: { key: 'ABC-9', level: 'initiative', title: 'Billing' } }],
+			links: [{ type: 'relates_to', direction: 'out', label: 'relates to', item: { key: 'ABC-9', level: 'initiative', kind: null, title: 'Billing' } }],
 			web_links: [{ id: 4, title: 'Scenario page', url: 'https://example.com/wiki/scenario' }]
 		};
 		await open();

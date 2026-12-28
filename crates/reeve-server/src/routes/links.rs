@@ -24,9 +24,10 @@ async fn list_item_links(
     ))
 }
 
-/// Says that the item in the path follows, duplicates or relates to `to`. Informational: it holds no work back
-/// (a story is held back with `POST /stories/{key}/blocks`). Adding a link that exists answers ok and changes
-/// nothing. Answers the item's links.
+/// Says that the item in the path follows, duplicates or relates to `to`, or with `direction: in` that `to` does
+/// ("is followed by"): the link is stored in its forward form. Informational: it holds no work back (a story is
+/// held back with `POST /stories/{key}/blocks`). Adding a link that exists answers ok and changes nothing. Answers
+/// the item's links.
 #[utoipa::path(post, path = "/items/{key}/links", params(("key" = String, Path)), request_body = AddItemLink, responses((status = 200, body = Response<Vec<ItemLinkDto>>)))]
 async fn add_item_link(
     State(s): State<AppState>,

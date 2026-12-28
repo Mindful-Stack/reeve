@@ -756,6 +756,15 @@ async fn config_returns_the_instance_settings_and_is_gated() {
     assert_eq!(b["value"]["done_window_days"], 14);
     // The harness serves no CLI bundle.
     assert_eq!(b["value"]["cli_offered"], false);
+    // The item link names with each side's wording, so the web client words none of its own (GRA-883).
+    assert_eq!(
+        b["value"]["item_link_names"],
+        json!([
+            {"type": "follows", "out": "follows", "in": "is followed by", "directed": true},
+            {"type": "duplicates", "out": "duplicates", "in": "is duplicated by", "directed": true},
+            {"type": "relates_to", "out": "relates to", "in": "relates to", "directed": false},
+        ])
+    );
 }
 
 #[tokio::test]

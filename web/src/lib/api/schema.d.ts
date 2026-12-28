@@ -186,7 +186,7 @@ export interface paths {
         post?: never;
         /**
          * Removes the template. Briefs already made from it do not change; if it was its level's default, the level has
-         *     none.
+         *     none. Removing a template that is not there (already removed) answers ok and changes nothing.
          */
         delete: operations["remove_brief_template"];
         options?: never;
@@ -889,9 +889,10 @@ export interface paths {
         get: operations["list_item_links"];
         put?: never;
         /**
-         * Says that the item in the path follows, duplicates or relates to `to`. Informational: it holds no work back
-         *     (a story is held back with `POST /stories/{key}/blocks`). Adding a link that exists answers ok and changes
-         *     nothing. Answers the item's links.
+         * Says that the item in the path follows, duplicates or relates to `to`, or with `direction: in` that `to` does
+         *     ("is followed by"): the link is stored in its forward form. Informational: it holds no work back (a story is
+         *     held back with `POST /stories/{key}/blocks`). Adding a link that exists answers ok and changes nothing. Answers
+         *     the item's links.
          */
         post: operations["add_item_link"];
         delete?: never;
@@ -1570,10 +1571,13 @@ export interface components {
             split_from?: number | null;
         };
         /**
-         * @description `POST /items/{key}/links`: the item in the path follows, duplicates or relates to `to`. Always the forward
-         *     form; there is no way to write the reverse wording. Any other field is refused rather than ignored.
+         * @description `POST /items/{key}/links`: the item in the path follows, duplicates or relates to `to` (`direction` out, the
+         *     default), or, with `direction: in`, is followed or duplicated by `to`. The server stores the forward form either
+         *     way. Any other field is refused rather than ignored.
          */
         AddItemLink: {
+            /** @description The side the path item reads the link from. `in` for `relates_to` names the same link as `out`. */
+            direction?: components["schemas"]["ItemLinkDirection"];
             /** @description A key or an external reference of an item of any level. */
             to: components["schemas"]["KeyRef"];
             type: components["schemas"]["ItemLinkType"];
@@ -2510,6 +2514,11 @@ export interface components {
             horizon_buckets: string[];
             /** @description `[import] enabled`: the import endpoints answer 404 unless this is true. */
             import_enabled?: boolean;
+            /**
+             * @description The item link names with their wording for each side, in display order (`ItemLinkType::table`): a client words
+             *     no name of its own.
+             */
+            item_link_names: components["schemas"]["ItemLinkNameDto"][];
             key_prefix: string;
             repos: string[];
             sign_in_configured: boolean;
@@ -2537,6 +2546,19 @@ export interface components {
             item: components["schemas"]["LinkedItemDto"];
             /** @description Display text for this side ("is followed by"), from the name table. */
             label: string;
+            type: components["schemas"]["ItemLinkType"];
+        };
+        /**
+         * @description One row of the name table on the wire (`GET /config`'s `item_link_names`), so a client words no name of its own:
+         *     an Add form offers each side's wording and sends the side chosen as `AddItemLink`'s `direction`.
+         */
+        ItemLinkNameDto: {
+            /** @description Whether the two items have different roles. False for `relates_to`, which has one wording and is always `out`. */
+            directed: boolean;
+            /** @description Read from the other item (`direction: in`): "is followed by". The same as `out` for a name with no direction. */
+            in: string;
+            /** @description Read from the item that follows, duplicates or relates (`direction: out`): "follows". */
+            out: string;
             type: components["schemas"]["ItemLinkType"];
         };
         /**
@@ -2584,6 +2606,7 @@ export interface components {
          */
         LinkedItemDto: {
             key: components["schemas"]["Key"];
+            kind: null | components["schemas"]["Kind"];
             level: components["schemas"]["ItemType"];
             title: string;
         };
@@ -3698,6 +3721,11 @@ export interface components {
                 horizon_buckets: string[];
                 /** @description `[import] enabled`: the import endpoints answer 404 unless this is true. */
                 import_enabled?: boolean;
+                /**
+                 * @description The item link names with their wording for each side, in display order (`ItemLinkType::table`): a client words
+                 *     no name of its own.
+                 */
+                item_link_names: components["schemas"]["ItemLinkNameDto"][];
                 key_prefix: string;
                 repos: string[];
                 sign_in_configured: boolean;

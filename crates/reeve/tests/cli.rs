@@ -673,7 +673,7 @@ fn decision_link_exits_0_when_its_immediate_check_is_held() {
                 "GET /api/v1/config",
                 200,
                 ok(
-                    serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true}),
+                    serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true,"item_link_names":[]}),
                 ),
             ),
             ("POST /api/v1/decisions/7/check", 403, forbidden()),
@@ -725,7 +725,7 @@ fn decision_link_exits_1_when_a_refused_check_is_not_accepted() {
             "GET /api/v1/config",
             200,
             ok(
-                serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true}),
+                serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true,"item_link_names":[]}),
             ),
         ),
         ("POST /api/v1/decisions/7/check", 403, forbidden()),
@@ -820,7 +820,7 @@ fn decision_link_keeps_its_result_when_the_read_back_fails() {
                 "GET /api/v1/config",
                 200,
                 ok(
-                    serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true}),
+                    serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true,"item_link_names":[]}),
                 ),
             ),
             ("POST /api/v1/decisions/7/check", 403, forbidden()),
@@ -1943,7 +1943,7 @@ fn link_to_an_unconfigured_repository_is_kept_and_not_checked() {
         serde_json::json!({"kind":"unchecked"}),
     );
     d["record"]["repo"] = "infra".into();
-    let config = serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true});
+    let config = serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true,"item_link_names":[]});
     let (url, server) = serve(vec![
         ("POST /api/v1/decisions/7/link", 200, ok(d.clone())),
         ("GET /api/v1/config", 200, ok(config)),
@@ -2051,7 +2051,7 @@ fn decision_link_refuses_a_hostile_stored_repository_name_on_one_line() {
         let hh = household();
         let mut d = decision("adrs/0001.md", serde_json::json!({"kind":"unchecked"}));
         d["record"]["repo"] = repo.into();
-        let config = serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":[repo],"sign_in_configured":true});
+        let config = serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":[repo],"sign_in_configured":true,"item_link_names":[]});
         let (url, server) = serve(vec![
             ("POST /api/v1/decisions/7/link", 200, ok(d.clone())),
             ("GET /api/v1/config", 200, ok(config)),
@@ -2142,7 +2142,7 @@ fn decision_link_refuses_a_hostile_stored_record_path_on_one_line() {
     for path in HOSTILE_PATHS {
         let hh = household();
         let d = decision(path, serde_json::json!({"kind":"unchecked"}));
-        let config = serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true});
+        let config = serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true,"item_link_names":[]});
         let (url, server) = serve(vec![
             ("POST /api/v1/decisions/7/link", 200, ok(d.clone())),
             ("GET /api/v1/config", 200, ok(config)),
@@ -2322,7 +2322,7 @@ fn import_admin() -> serde_json::Value {
 fn the_import_mapping_refusal_names_the_servers_horizons_on_one_line() {
     let bucket = format!("Now{FORGED}");
     let config = serde_json::json!({"key_prefix":"TST","horizon_buckets":[bucket, "Next"],"repos":[],
-        "sign_in_configured":true});
+        "sign_in_configured":true,"item_link_names":[]});
     let mapping = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../jira-import.example.toml"
@@ -2364,7 +2364,7 @@ fn the_import_fetch_failure_names_jiras_answer_on_one_line() {
         let body = body.clone();
         let config = ok(
             serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now","Next","Upcoming",
-            "Later","Won't do"],"repos":[],"sign_in_configured":true}),
+            "Later","Won't do"],"repos":[],"sign_in_configured":true,"item_link_names":[]}),
         );
         let (url, server) = serve_texts(vec![
             ("GET /api/v1/me", 200, import_admin().to_string()),
@@ -2509,7 +2509,7 @@ fn link_read_back(json: bool, status: u16, answer: serde_json::Value) -> std::pr
             "GET /api/v1/config",
             200,
             ok(
-                serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true}),
+                serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true,"item_link_names":[]}),
             ),
         ),
         ("POST /api/v1/decisions/7/check", 403, forbidden()),
@@ -6148,8 +6148,10 @@ fn item_link_json(
     level: &str,
     title: &str,
 ) -> serde_json::Value {
+    // As the server sends it: a story's kind beside its level (every story here is of kind story), null otherwise.
+    let kind = (level == "story").then_some("story");
     serde_json::json!({"type": t, "direction": direction, "label": label,
-                       "item": {"key": key, "level": level, "title": title}})
+                       "item": {"key": key, "level": level, "kind": kind, "title": title}})
 }
 
 /// A fake that expects nothing and refuses nothing: it answers every request that arrives with `answer` (status
@@ -7137,6 +7139,11 @@ fn template_commands_refuse_bad_arguments_before_any_request() {
         "cannot be used with",
     );
     refused(&["template", "edit", "7", "--name", "S"], "--version");
+    // An edit that changes nothing is a usage error, as `decision edit`'s is (GRA-915).
+    refused(
+        &["template", "edit", "7", "--version", "3"],
+        "required arguments were not provided",
+    );
     refused(&["template", "show", "scenario"], "invalid");
 }
 
@@ -7149,6 +7156,8 @@ fn a_create_asks_for_the_default_template_unless_told_otherwise() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("brief.md");
     std::fs::write(&file, "").unwrap();
+    let blank = dir.path().join("blank.md");
+    std::fs::write(&blank, "  \n\n\t\n").unwrap();
     for base in [
         &[
             "initiative",
@@ -7189,11 +7198,16 @@ fn a_create_asks_for_the_default_template_unless_told_otherwise() {
             "{none}"
         );
 
-        // A brief flag is a brief given, whatever it holds: an empty --brief and an empty file ask for no default.
+        // A brief flag is a brief given, whatever it holds: an empty or whitespace-only --brief or file asks for no
+        // default, and is sent as it is (the server stores a blank one empty). A blank brief on create is an empty brief
+        // by choice (GRA-915): a skill whose brief write failed gets an empty brief the `empty_brief` finding reports,
+        // never the admin's default.
         for (given, brief) in [
             (vec!["--brief", "Mine"], "Mine"),
             (vec!["--brief", ""], ""),
+            (vec!["--brief", " \n\t"], " \n\t"),
             (vec!["--brief-file", file.to_str().unwrap()], ""),
+            (vec!["--brief-file", blank.to_str().unwrap()], "  \n\n\t\n"),
             (vec!["--brief", "Mine", "--no-template"], "Mine"),
         ] {
             let mine = body(&given);
