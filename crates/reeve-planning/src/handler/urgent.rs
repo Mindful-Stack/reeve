@@ -2,6 +2,7 @@
 use super::*;
 use crate::domain::items::{Epic, Initiative, Story};
 use crate::domain::urgency::{Lineage, MarkState, Urgency, UrgentMark, urgency};
+use reeve_protocol::DeliveryState;
 use std::collections::HashMap;
 
 const MAX_REASON: usize = 200;
@@ -45,7 +46,38 @@ impl Handlers {
         tx: &mut Transaction<'_, Postgres>,
         now: DateTime<Utc>,
     ) -> Result<Urgency, HandlerError> {
-        let marks = self.ports.urgency.urgent_marks_in(tx).await?;
+        self.urgency_with_in(tx, now, None).await
+    }
+
+    /// `urgency_in`, with `story`'s epic and whether it is done taken from `story` rather than the snapshot, so a
+    /// story's answer shows the urgency of the delivery and epic it carries (kb/ADR-0024 R5) when `story` is a write's
+    /// row and the store has moved on since. On a story read in the same snapshot it changes nothing.
+    pub(crate) async fn urgency_of_story_in(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        now: DateTime<Utc>,
+        story: &Story,
+    ) -> Result<Urgency, HandlerError> {
+        self.urgency_with_in(tx, now, Some(story)).await
+    }
+
+    async fn urgency_with_in(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        now: DateTime<Utc>,
+        story: Option<&Story>,
+    ) -> Result<Urgency, HandlerError> {
+        let mut marks = self.ports.urgency.urgent_marks_in(tx).await?;
+        let as_given = story.map(|s| (s.key(), s.epic(), s.delivery() == DeliveryState::Done));
+        if let Some((key, epic, done)) = as_given {
+            for m in marks
+                .iter_mut()
+                .filter(|m| m.item == ItemType::Story && &m.key == key)
+            {
+                m.parent = epic.cloned();
+                m.done = done;
+            }
+        }
         let mut epics = Vec::new();
         let mut initiatives = Vec::new();
         for m in &marks {
@@ -60,11 +92,18 @@ impl Handlers {
                 ItemType::Story => epics.extend(m.parent.clone()),
             }
         }
-        let lineage = self
+        let mut lineage = self
             .ports
             .reads
             .urgency_lineage_in(tx, &epics, &initiatives)
             .await?;
+        // The story under its epic as given, so an epic's or initiative's mark reaches it as the answer says.
+        if let Some((key, epic, done)) = as_given {
+            lineage.stories.retain(|(s, _, _)| s != key);
+            lineage
+                .stories
+                .extend(epic.map(|e| (key.clone(), e.clone(), done)));
+        }
         Ok(urgency(
             &marks,
             &lineage,

@@ -13975,6 +13975,74 @@ async fn a_story_dto_as_written_keeps_the_written_story_and_reads_the_rest() {
     );
 }
 
+/// GRA-969: a move's answer agrees with itself when another caller reopens the story between the move's commit and
+/// the answer. The story, marked under a marked epic that holds a promise, is moved to done; then the row is reopened
+/// (delivery, resolution and done_at cleared). The answer keeps the move's `delivery: done` and derives the rest from
+/// it: the story's mark is on a done story, nothing makes it urgent (kb/ADR-0024 R5), and it still inherits the epic's
+/// promise with its done state (kb/ADR-0025 R3, R4). Catches an answer that mixes the written delivery with the
+/// reopened row's done_at and lineage: `urgent_mark.done: false`, the epic as a source, and no promise.
+#[tokio::test]
+async fn a_moves_answer_derives_urgency_and_promise_from_the_row_it_wrote() {
+    let (_c, pool) = common::pg().await;
+    let h = mk_db(pool.clone()).await;
+    let c = promise_ctx();
+    let e = h
+        .create_epic(&c, "rw-e", "E", None, "", None)
+        .await
+        .unwrap()
+        .key()
+        .clone();
+    set_promise(
+        &h,
+        ItemType::Epic,
+        &e,
+        &Promise::from_persisted(nov(20), "pm@x".into(), c.now, None),
+    )
+    .await;
+    let s = plain_story(&h, &c, "rw-s", "S", Some(&e)).await;
+    h.mark_urgent(&c, ItemType::Story, &s, None).await.unwrap();
+    h.mark_urgent(&c, ItemType::Epic, &e, None).await.unwrap();
+    let done = h
+        .move_story(
+            &c,
+            &s,
+            1,
+            DeliveryState::Done,
+            Some(Resolution::Dropped),
+            Some("not needed".into()),
+        )
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE stories SET delivery = 'in_progress', resolution = NULL, done_at = NULL, version = version + 1 \
+         WHERE key = $1",
+    )
+    .bind(s.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let dto = h.story_dto_as_written(&done, c.now).await.unwrap();
+    assert_eq!(dto.delivery, DeliveryState::Done, "{dto:?}");
+    assert_eq!(
+        dto.urgent_mark.as_ref().map(|m| m.done),
+        Some(true),
+        "the mark is on the story the move left done: {dto:?}"
+    );
+    assert!(
+        dto.urgent_sources.is_empty(),
+        "nothing makes a done story urgent: {dto:?}"
+    );
+    let p = dto
+        .promise
+        .as_ref()
+        .expect("the epic's promise is inherited");
+    assert_eq!(
+        (p.on, p.state),
+        (nov(20), Some(reeve_protocol::PromiseState::Dropped)),
+        "{dto:?}"
+    );
+}
+
 /// The same for an epic: what the `Epic` carries (title, initiative, version, external reference) is the written
 /// one; its urgent mark and its promise (on the epic's row but in no aggregate, set after the edit) and its web
 /// links are read from the store. Catches an answer that re-reads the epic's row, and one that drops what only a

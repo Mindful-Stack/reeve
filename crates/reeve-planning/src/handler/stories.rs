@@ -872,7 +872,7 @@ impl Handlers {
         story: &Story,
         now: DateTime<Utc>,
     ) -> Result<StoryDto, HandlerError> {
-        let urg = self.urgency_in(tx, now).await?;
+        let urg = self.urgency_of_story_in(tx, now, story).await?;
         let clock = self.promise_clock_in(tx, now).await?;
         let mut dto = self
             .story_dtos_in(tx, std::slice::from_ref(story), &urg, &clock)
@@ -922,7 +922,13 @@ impl Handlers {
         let mut blockers = self.ports.reads.blockers_of_many(tx, &keys).await?;
         let mut prs = self.ports.reads.pull_requests_for_many(tx, &keys).await?;
         let mut goals = self.ports.reads.active_goals_of_stories(tx, &keys).await?;
-        let promises = self.ports.reads.promise_facts_in(tx, &keys, &[]).await?;
+        // The story's own promise is read here; its delivery, done_at and epic are the ones `s` carries, and the
+        // epic's promise is that epic's, so the promise agrees with the rest of the answer even when `s` is a write's
+        // row and the store has moved on since (kb/ADR-0025 R3, R4).
+        let mut epics: Vec<Key> = stories.iter().filter_map(|s| s.epic().cloned()).collect();
+        epics.sort_by_key(|k| k.to_string());
+        epics.dedup();
+        let promises = self.ports.reads.promise_facts_in(tx, &keys, &epics).await?;
         // `promise_facts_in` answers every listed story that has a row, promised or not; a story read in this snapshot
         // always has one, so the empty row is only a guard.
         let no_row = StoryPromiseRow::default();
@@ -948,9 +954,9 @@ impl Handlers {
                 let facts = StoryFacts {
                     delivery: s.delivery(),
                     resolution: s.resolution(),
-                    done_at: row.done_at,
+                    done_at: s.done_at(),
                     own: row.own.as_ref(),
-                    epic: row.epic.as_ref().map(|(k, p)| (k, p)),
+                    epic: s.epic().and_then(|k| promises.epics.get(k).map(|p| (k, p))),
                 };
                 let sp = story_promise(&facts, clock);
                 dto.promise = story_promise_field(sp.as_ref());
