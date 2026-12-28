@@ -18254,7 +18254,7 @@
             "bearer": []
           }
         ],
-        "summary": "Says that the item in the path follows, duplicates or relates to `to`. Informational: it holds no work back\n(a story is held back with `POST /stories/{key}/blocks`). Adding a link that exists answers ok and changes\nnothing. Answers the item's links."
+        "summary": "Says that the item in the path follows, duplicates or relates to `to`, or with `direction: in` that `to` does\n(\"is followed by\"): the link is stored in its forward form. Informational: it holds no work back (a story is\nheld back with `POST /stories/{key}/blocks`). Adding a link that exists answers ok and changes nothing. Answers\nthe item's links."
       }
     },
     "/api/v1/items/{key}/links/{type}/{to}": {
