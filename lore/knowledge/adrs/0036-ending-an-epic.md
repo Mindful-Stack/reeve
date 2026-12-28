@@ -3,7 +3,7 @@ id: kb/ADR-0036
 title: "ADR-0036: An epic closes with a resolution of its own, apart from story delivery"
 description: "We decided that an epic closes with its own resolution (completed, dropped, or merged into another open epic), not a delivery state, and only once it holds no open story unless a merge moves them, because finished and merged epics must leave the active lists without losing their history or stranding work."
 tags: [adr, reeve, planning, domain, hierarchy]
-status: proposed
+status: accepted
 date: 2026-12-27
 decided_by: [Daniel Thyselius]
 consulted: []
@@ -24,6 +24,7 @@ rfc:
 
 ## Status
 Proposed 2026-12-27.
+Accepted 2026-12-28 by Daniel Thyselius.
 
 ## Context
 An epic had no end. Once its work was finished, given up, or folded into another epic, it stayed in every epic list and picker, and teams marked it by renaming it ("Merged into …"). Stories have a delivery state and, on entering done, a resolution of `completed` or `dropped` (kb/ADR-0002 R4); epics have no delivery state, and kb/ADR-0024 R2 keeps a done state off epics for urgency's sake. An epic that disappears entirely would lose its history, its links and the keys other items and documents name.
