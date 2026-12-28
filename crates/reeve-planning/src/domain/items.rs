@@ -323,6 +323,14 @@ impl Epic {
             None => Ok(()),
         }
     }
+    /// A closed epic takes no new brief (kb/ADR-0036 R7), refused as it refuses a story; a brief equal to the
+    /// stored one is not a change and passes.
+    pub fn takes_brief(&self, brief: &str) -> Result<(), Reason> {
+        if brief == self.brief {
+            return Ok(());
+        }
+        self.takes_stories()
+    }
     /// Closes the epic as `how` says (kb/ADR-0036 R1, R2), given the epic a merge goes into and the keys of its stories
     /// that are not done: the closing to write, or `None` when it is already closed this way (nothing to do). Refused
     /// when it is closed another way, when the merge's epic is closed, and while it has open stories unless a merge
@@ -666,6 +674,23 @@ mod tests {
             Some(EpicResolution::Completed)
         );
         assert_eq!(open.reopen(), None);
+    }
+
+    /// A closed epic refuses a new brief the way it refuses a story; reopened, it takes one again. Catches a closed
+    /// brief that can still be rewritten, and an unchanged brief (a form that sends every field) refused.
+    #[test]
+    fn a_closed_epic_refuses_a_new_brief_until_it_is_reopened() {
+        let closing = epic_at(1, None)
+            .close(&Closing::Completed, None, vec![], "dan", Utc::now())
+            .unwrap()
+            .unwrap();
+        let closed = epic_at(2, Some(closing));
+        assert_eq!(
+            closed.takes_brief("new"),
+            Err(Reason::EpicClosed { epic: k(2) })
+        );
+        assert_eq!(closed.takes_brief(""), Ok(()));
+        assert_eq!(epic_at(2, None).takes_brief("new"), Ok(()));
     }
 
     /// The one rule for a month a request names. Catches: a shape other than YYYY-MM accepted; a missing month

@@ -122,6 +122,49 @@ async fn closing_with_open_stories_is_refused_naming_them() {
     }
 }
 
+/// kb/ADR-0036 R7: a closed epic refuses a new brief with the refusal a closed epic gives a story;
+/// reopened, its brief is editable again. Catches a brief rewritten on a closed epic, and one still refused after a
+/// reopen.
+#[tokio::test]
+async fn a_closed_epic_refuses_a_new_brief_until_it_is_reopened() {
+    let h = harness().await;
+    let e = epic(&h, "Shut").await;
+    let (st, b) = post(
+        &h,
+        &format!("/api/v1/epics/{e}/close"),
+        json!({"resolution": "completed"}),
+    )
+    .await;
+    assert_eq!(st, 200, "{b}");
+    let path = format!("/api/v1/epics/{e}");
+    let patch = |version: i64| {
+        call(
+            &h.app,
+            Some(&h.admin_token),
+            "PATCH",
+            &path,
+            Some(json!({"version": version, "brief": "rewritten"})),
+        )
+    };
+    let (st, b) = patch(2).await;
+    assert_eq!(st, 422, "{b}");
+    assert_eq!(
+        b,
+        json!({"outcome": "refused", "overridable": false,
+               "reasons": [{"reason": "epic_closed", "epic": e}]})
+    );
+    assert_eq!(
+        get(&h, &format!("/api/v1/epics/{e}")).await["value"]["brief"],
+        ""
+    );
+
+    let (st, b) = post(&h, &format!("/api/v1/epics/{e}/reopen"), json!({})).await;
+    assert_eq!(st, 200, "{b}");
+    let (st, b) = patch(3).await;
+    assert_eq!(st, 200, "{b}");
+    assert_eq!(b["value"]["brief"], "rewritten");
+}
+
 /// The production activity writer, paused once after it records the first entry whose action is `pause_on`: the
 /// activity log's advisory lock and every row lock its transaction took are then held.
 struct GateOverStore {

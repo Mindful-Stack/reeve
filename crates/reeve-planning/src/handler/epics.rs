@@ -271,6 +271,10 @@ impl Handlers {
                 current: cur.version(),
             });
         }
+        if let Some(b) = &brief {
+            cur.takes_brief(b)
+                .map_err(|r| HandlerError::Refused(vec![r]))?;
+        }
         let ini = initiative.unwrap_or(cur.initiative().cloned());
         if let Some(ik) = &ini {
             self.ports.initiatives.get_initiative(ik).await?;

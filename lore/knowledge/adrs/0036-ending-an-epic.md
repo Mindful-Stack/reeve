@@ -48,6 +48,7 @@ We decided that an epic closes with a resolution of its own, `completed`, `dropp
 - **R4** Closing MUST NOT change any story's delivery state or resolution, and MUST NOT add a delivery rule.
 - **R5** Reopening MUST clear the whole closing, the merge target included; stories a merge moved MUST stay where they went.
 - **R6** A closed epic MUST stay readable by key and findable by search; lists MAY leave it out unless asked for closed ones.
+- **R7** A change to a closed epic's brief MUST be refused `epic_closed`, as a story is under R3; a reopen makes it editable again.
 
 ## Consequences
 - Finished and merged epics drop out of the default lists and pickers, and the closing says why.
