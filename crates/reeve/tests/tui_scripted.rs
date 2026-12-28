@@ -522,8 +522,8 @@ async fn an_epic_mark_elsewhere_refetches_and_marks_the_descendant() {
 const COUNT: usize = 79;
 const SUM: u32 = 114_019;
 
-/// What `terminal::line` escapes. This mirrors `escaped_in_line` in `crates/reeve/src/terminal.rs` (a private module,
-/// so it is copied) and must be kept equal to it.
+/// What `terminal::line` escapes but its invisible characters, which the TUI does not drop the same way (GRA-1481).
+/// This mirrors `reeve_protocol::is_off_the_line` and must be kept equal to it.
 fn escaped_in_line(c: char) -> bool {
     c.is_control()
         || matches!(

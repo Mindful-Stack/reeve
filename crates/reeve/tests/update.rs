@@ -214,6 +214,20 @@ fn installed(dir: &Path) -> PathBuf {
     p
 }
 
+/// Spawns a copied binary. While another test thread forks, the child inherits the still-open write handle of a copy
+/// made a moment earlier, and exec fails with ETXTBSY until it closes: retry that briefly, nothing else.
+async fn spawn(c: &mut tokio::process::Command) -> tokio::process::Child {
+    for _ in 0..100 {
+        match c.spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            r => return r.unwrap(),
+        }
+    }
+    c.spawn().unwrap()
+}
+
 struct Ran {
     code: i32,
     stdout: String,
@@ -245,7 +259,10 @@ async fn update(exe: &Path, url: &str, build: &str, env: &[(&str, &str)], args: 
     for (k, v) in env {
         c.env(k, v);
     }
-    let out = tokio::time::timeout(std::time::Duration::from_secs(60), c.output())
+    c.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let child = spawn(&mut c).await;
+    let out = tokio::time::timeout(std::time::Duration::from_secs(60), child.wait_with_output())
         .await
         .unwrap()
         .unwrap();
@@ -339,10 +356,15 @@ async fn a_stamped_cli_takes_the_offered_build_without_sending_a_credential() {
             "executable, writable by its owner only"
         );
     }
-    let v = std::process::Command::new(&exe)
-        .arg("--version")
-        .output()
-        .unwrap();
+    let v = spawn(
+        tokio::process::Command::new(&exe)
+            .arg("--version")
+            .stdout(std::process::Stdio::piped()),
+    )
+    .await
+    .wait_with_output()
+    .await
+    .unwrap();
     assert!(
         String::from_utf8_lossy(&v.stdout).starts_with("reeve-planner"),
         "the new binary runs"
@@ -688,7 +710,7 @@ async fn a_running_old_build_does_not_block_the_next_update() {
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped());
-    let mut held = held.spawn().unwrap();
+    let mut held = spawn(&mut held).await;
     {
         // Running once it has printed its prompt.
         use tokio::io::AsyncReadExt;
@@ -716,13 +738,18 @@ async fn no_server_url_says_how_to_set_one() {
     let dir = tmp();
     let exe = installed(dir.path());
     let cfg = tmp();
-    let out = isolated(&mut tokio::process::Command::new(&exe))
-        .args(["update", "--json"])
-        .env_remove("REEVE_URL")
-        .env("REEVE_CONFIG_DIR", cfg.path())
-        .output()
-        .await
-        .unwrap();
+    let out = spawn(
+        isolated(&mut tokio::process::Command::new(&exe))
+            .args(["update", "--json"])
+            .env_remove("REEVE_URL")
+            .env("REEVE_CONFIG_DIR", cfg.path())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped()),
+    )
+    .await
+    .wait_with_output()
+    .await
+    .unwrap();
     assert_eq!(out.status.code(), Some(1));
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["code"], "validation");

@@ -385,16 +385,16 @@ fn default_buckets() -> Vec<String> {
 impl ServerConfig {
     /// What `reeve-server repos` prints: `name<TAB>url` for each `[[repos]]` entry with a non-blank url, in configuration
     /// order, and one warning for each entry without one. The listing is read line by line and split at the tab, so a
-    /// name or url holding a tab or a line break is an error rather than a listing that names another repository.
+    /// url holding a tab or a line break is an error rather than a listing that names another repository (a name
+    /// holding one never loads).
     pub fn repo_listing(&self) -> anyhow::Result<(String, Vec<String>)> {
         let mut listing = String::new();
         let mut warnings = Vec::new();
         for r in &self.repos {
             let url = r.url.as_deref().map(str::trim).filter(|u| !u.is_empty());
-            let bad = |s: &str| s.contains(['\t', '\n', '\r']);
-            if bad(&r.name) || url.is_some_and(bad) {
+            if url.is_some_and(|u| u.contains(['\t', '\n', '\r'])) {
                 anyhow::bail!(
-                    "[[repos]] entry {:?}: name and url must not contain tabs or line breaks",
+                    "[[repos]] entry {:?}: the url must not contain tabs or line breaks",
                     r.name
                 );
             }
@@ -457,10 +457,9 @@ impl ServerConfig {
         }
         for r in &self.repos {
             let n = r.name.as_str();
-            if n.is_empty() || n.starts_with(['.', '-']) || n.contains(['/', '\\']) {
-                anyhow::bail!(
-                    "[[repos]] name {n:?} must be a single directory name: not empty, not starting with '.' or '-', without '/' or '\\'"
-                );
+            // The rule a linked record's repository follows; whether a name is configured is another question.
+            if let Some(rule) = reeve_protocol::record_repo_problem(n) {
+                anyhow::bail!("[[repos]] name {n:?} is refused: {rule}");
             }
             if let Some(b) = &r.browse_url
                 && crate::state::explicit_browse_base(b).is_none()
@@ -749,13 +748,8 @@ mod tests {
     }
 
     #[test]
-    fn repo_listing_refuses_a_tab_or_line_break_in_a_name_or_url() {
-        for (name, url) in [
-            ("a\\tb", "u"),
-            ("a\\nb", "u"),
-            ("a", "u\\tv"),
-            ("a", "u\\rv"),
-        ] {
+    fn repo_listing_refuses_a_tab_or_line_break_in_a_url() {
+        for (name, url) in [("a", "u\\tv"), ("a", "u\\rv")] {
             let c = cfg(&format!(
                 "[[repos]]\nname = \"{name}\"\nurl = \"{url}\"\nadr_dir = \"x\""
             ))
@@ -770,13 +764,24 @@ mod tests {
 
     #[test]
     fn a_repository_name_must_be_a_single_directory_name() {
-        for name in ["", ".", "..", ".hidden", "a/b", "a\\\\b", "-c", "../x"] {
+        for name in [
+            "",
+            ".",
+            "..",
+            ".hidden",
+            "a/b",
+            "a\\\\b",
+            "-c",
+            "../x",
+            "team docs",
+            "k\\u202e",
+        ] {
             let err = cfg(&format!(
                 "[[repos]]\nname = \"{name}\"\nurl = \"u\"\nadr_dir = \"x\""
             ))
             .unwrap_err();
             assert!(
-                err.to_string().contains("single directory name"),
+                err.to_string().contains("one plain directory name"),
                 "{name:?}: {err}"
             );
         }

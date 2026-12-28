@@ -98,18 +98,46 @@ pub enum ItemError {
     Horizon(String),
     #[error("a criterion must not be blank")]
     BlankCriterion,
+    /// A title holds a character `reeve_protocol::is_off_the_line` names.
+    #[error(
+        "a title must be one line of plain text (no tabs, line breaks or direction characters)"
+    )]
+    UnsafeTitle,
+    /// Criterion number `n` (counting from 1) holds one.
+    #[error(
+        "criterion {0} must be one line of plain text (no tabs, line breaks or direction characters)"
+    )]
+    UnsafeCriterion(usize),
     /// The value is the caller's, cut by `reeve_protocol::echo`.
     #[error("target month must be YYYY-MM, for example 2027-03, not {0:?}")]
     TargetMonth(String),
 }
 
+/// A title: 1 to 200 characters, on one line (the rule of a web link's title and a template's name,
+/// `reeve_protocol::is_off_the_line`). Every write judges it; migration 1019 cleaned the stored ones.
 pub(crate) fn check_title(t: &str) -> Result<(), ItemError> {
     let n = t.trim().chars().count();
-    if (1..=200).contains(&n) {
-        Ok(())
-    } else {
+    if !(1..=200).contains(&n) {
         Err(ItemError::Title)
+    } else if !reeve_protocol::is_one_line(t.trim()) {
+        Err(ItemError::UnsafeTitle)
+    } else {
+        Ok(())
     }
+}
+
+/// A story's criteria, each judged trimmed: not blank, and on one line (a refusal numbers it from 1).
+pub fn check_criteria<'a>(criteria: impl IntoIterator<Item = &'a str>) -> Result<(), ItemError> {
+    for (i, c) in criteria.into_iter().enumerate() {
+        let c = c.trim();
+        if c.is_empty() {
+            return Err(ItemError::BlankCriterion);
+        }
+        if !reeve_protocol::is_one_line(c) {
+            return Err(ItemError::UnsafeCriterion(i + 1));
+        }
+    }
+    Ok(())
 }
 
 /// A horizon the initiative already has is always valid (its bucket may have been unlisted since); a different one
@@ -304,9 +332,7 @@ impl Story {
         labels: Vec<String>,
     ) -> Result<Self, ItemError> {
         check_title(title)?;
-        if criteria.iter().any(|c| c.trim().is_empty()) {
-            return Err(ItemError::BlankCriterion);
-        }
+        check_criteria(criteria.iter().map(String::as_str))?;
         Ok(Self {
             key,
             title: title.trim().into(),
@@ -514,6 +540,61 @@ mod tests {
             e.to_string().chars().count()
         );
     }
+    const UNSAFE: [&str; 6] = [
+        "a\tb",
+        "a\nb",
+        "a\u{1b}[2Jb",
+        "a\u{2028}b",
+        "a\u{202e}b",
+        "a\0b",
+    ];
+
+    /// Catches: a title or criterion with a control character, line or paragraph separator or bidirectional control
+    /// being stored from a create, at the item levels the constructors serve.
+    #[test]
+    fn a_new_item_refuses_an_unsafe_title_or_criterion() {
+        let b = vec!["Now".to_string()];
+        for bad in UNSAFE {
+            let k = || "ABC-1".parse().unwrap();
+            assert_eq!(
+                Initiative::new(k(), bad, "", "Now", &b, None, None).unwrap_err(),
+                ItemError::UnsafeTitle,
+                "{bad:?}"
+            );
+            assert_eq!(
+                Epic::new(k(), bad, None, "").unwrap_err(),
+                ItemError::UnsafeTitle
+            );
+            assert_eq!(
+                Story::new(k(), bad, Kind::Story, None, "", vec![], None, vec![]).unwrap_err(),
+                ItemError::UnsafeTitle
+            );
+            assert_eq!(
+                Story::new(
+                    k(),
+                    "t",
+                    Kind::Story,
+                    None,
+                    "",
+                    vec!["ok".into(), bad.into()],
+                    None,
+                    vec![]
+                )
+                .unwrap_err(),
+                ItemError::UnsafeCriterion(2)
+            );
+        }
+        assert!(
+            Epic::new(
+                "ABC-1".parse().unwrap(),
+                "Åke \u{200d} 😀",
+                None,
+                "multi\nline brief"
+            )
+            .is_ok()
+        );
+    }
+
     #[test]
     fn new_validates_title_and_horizon() {
         let b = vec!["Now".to_string(), "Later".to_string()];
