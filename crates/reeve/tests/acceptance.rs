@@ -1795,13 +1795,13 @@ async fn flow() {
             "item": {"key": theirs, "level": "story", "title": "Also built on it"}}]),
         "{seen}"
     );
-    // `story show`: the blocker first (its key and nothing after it; a story holds no more of it), then the item
+    // `story show`: the blocker first (its key and title, which `blocked_by` carries; no more of it), then the item
     // link. Foundation is in testing here, so it holds `theirs` back no longer (kb/ADR-0027 R5): the block lists
     // it all the same and says nothing about readiness.
     let shown = text(&["story", "show", &theirs]);
     assert!(
         shown.contains(&format!(
-            "relations:\n  blocked by  [S] {base_key}\n  follows     [S] {mine} Built on the foundation"
+            "relations:\n  blocked by  [S] {base_key} Foundation\n  follows     [S] {mine} Built on the foundation"
         )),
         "{shown}"
     );
@@ -1892,7 +1892,7 @@ async fn flow() {
     assert_eq!(web["value"][0]["url"], "https://example.com/wiki/scenario");
     let shown = text(&["story", "show", &mine]);
     assert!(
-        shown.ends_with("web links:\n  Scenario page  https://example.com/wiki/scenario\n"),
+        shown.ends_with("web links:\n  - \"Scenario page\"  https://example.com/wiki/scenario\n"),
         "{shown}"
     );
     let listed = ok(reeve(&member).args(["link", "ls", &mine]).output().unwrap());

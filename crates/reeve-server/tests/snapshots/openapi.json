@@ -108,6 +108,10 @@
             "type": "integer"
           },
           "payload": {},
+          "text": {
+            "description": "What changed, in words, as every client shows it (\"moved to in progress, now owned by ann@example.com\"), with\n\" via <client>\" for a write made through an MCP client. Stored text put together: escape it as such.",
+            "type": "string"
+          },
           "via": {
             "$ref": "#/components/schemas/Via"
           }
@@ -120,7 +124,8 @@
           "entity_type",
           "entity_key",
           "action",
-          "payload"
+          "payload",
+          "text"
         ],
         "type": "object"
       },
@@ -470,6 +475,22 @@
         },
         "required": [
           "blocker"
+        ],
+        "type": "object"
+      },
+      "BlockerDto": {
+        "description": "A story that blocks another, with its title, so a row can say what it is waiting on without a second read.",
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/Key"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "title"
         ],
         "type": "object"
       },
@@ -8171,6 +8192,13 @@
                     },
                     "type": "array"
                   },
+                  "blocked_by_titled": {
+                    "description": "The same stories, in the same order, each with its title (GRA-885).",
+                    "items": {
+                      "$ref": "#/components/schemas/BlockerDto"
+                    },
+                    "type": "array"
+                  },
                   "criteria": {
                     "items": {
                       "$ref": "#/components/schemas/CriterionDto"
@@ -8311,6 +8339,7 @@
                   "labels",
                   "rank",
                   "blocked_by",
+                  "blocked_by_titled",
                   "delivery",
                   "version",
                   "prs",
@@ -8514,6 +8543,10 @@
                       "type": "integer"
                     },
                     "payload": {},
+                    "text": {
+                      "description": "What changed, in words, as every client shows it (\"moved to in progress, now owned by ann@example.com\"), with\n\" via <client>\" for a write made through an MCP client. Stored text put together: escape it as such.",
+                      "type": "string"
+                    },
                     "via": {
                       "$ref": "#/components/schemas/Via"
                     }
@@ -8526,7 +8559,8 @@
                     "entity_type",
                     "entity_key",
                     "action",
-                    "payload"
+                    "payload",
+                    "text"
                   ],
                   "type": "object"
                 },
@@ -11435,6 +11469,13 @@
             },
             "type": "array"
           },
+          "blocked_by_titled": {
+            "description": "The same stories, in the same order, each with its title (GRA-885).",
+            "items": {
+              "$ref": "#/components/schemas/BlockerDto"
+            },
+            "type": "array"
+          },
           "criteria": {
             "items": {
               "$ref": "#/components/schemas/CriterionDto"
@@ -11575,6 +11616,7 @@
           "labels",
           "rank",
           "blocked_by",
+          "blocked_by_titled",
           "delivery",
           "version",
           "prs",

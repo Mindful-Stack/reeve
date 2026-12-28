@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
-// The account activity page words each entry through `actionLabel`, without the key (the row shows it beside the action):
-// a promise from its payload, an attachment by its file.
+// The account activity page shows each entry in the server's words, without the key (the row shows it beside them).
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { activity } from '#lib/test/fixtures.ts';
@@ -21,9 +20,9 @@ vi.mock('#lib/api/client.ts', async (orig) => {
 	installFetch((c: Call) => {
 		if (c.method === 'GET' && c.path === '/api/v1/activity')
 			return [
-				activity({ id: 2, entity_key: 'ABC-12', action: 'promised', payload: { item_type: 'story', on: '2026-11-20', to: 'Acme', previous: null } }),
-				activity({ id: 1, entity_key: 'ABC-9', action: 'attachment_added', payload: { attachment_id: 'x', filename: 'shot.png' } }),
-				activity({ id: 0, entity_type: 'brief_template', entity_key: '3', action: 'brief_template_created', payload: { level: 'initiative', name: 'Scenario' } })
+				activity({ id: 2, entity_key: 'ABC-12', action: 'promised', text: 'promised by 20 Nov 2026 to Acme' }),
+				activity({ id: 1, entity_key: 'ABC-9', action: 'attachment_added', text: 'added attachment shot.png' }),
+				activity({ id: 0, entity_type: 'brief_template', entity_key: '3', action: 'brief_template_created', text: 'created the initiative brief template Scenario' })
 			];
 		throw new Error(`unexpected ${c.method} ${c.path}`);
 	});
@@ -38,7 +37,7 @@ afterEach(() => {
 });
 
 describe('account activity', () => {
-	it('words a promise and an attachment through actionLabel', async () => {
+	it("shows each entry in the server's words", async () => {
 		app = mount(Page, { target: document.body });
 		await vi.waitFor(() => {
 			flushSync();

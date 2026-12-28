@@ -49,18 +49,20 @@ pub trait DecisionRepo: Send + Sync {
         tx: &mut Transaction<'_, Postgres>,
         include_closed: bool,
     ) -> Result<Vec<RequiredDecision>, RepoError>;
-    /// Writes the row only if `version` still equals `d.version`, then bumps it; Conflict otherwise.
+    /// Writes the row only if `version` still equals `d.version`, then bumps it; Conflict otherwise. Answers the row
+    /// as the update wrote it (`RETURNING`), never a later read, so it is this write's whatever commits afterwards.
     async fn save_decision(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         d: &RequiredDecision,
-    ) -> Result<(), RepoError>;
+    ) -> Result<RequiredDecision, RepoError>;
     /// Sets `checked_at` only, leaving the version as it is: for a check whose result equals the stored one. The caller
-    /// holds the row lock (`get_decision_for_update`) and has compared the version.
+    /// holds the row lock (`get_decision_for_update`) and has compared the version. Answers the row as the update
+    /// wrote it.
     async fn touch_decision_checked(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         id: i64,
         at: DateTime<Utc>,
-    ) -> Result<(), RepoError>;
+    ) -> Result<RequiredDecision, RepoError>;
 }

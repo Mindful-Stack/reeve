@@ -366,12 +366,11 @@ pub fn clean_filename(raw: &str) -> String {
     format!("{stem}{ext}")
 }
 
-/// Format characters and line and paragraph separators (Unicode Cf, Zl, Zp): bidirectional overrides that make a name
-/// read differently from what it is, zero-width characters, and line breaks.
+/// The invisible characters (`reeve_protocol::is_invisible`), the line and paragraph separators, the joiners and the
+/// direction marks and overrides that make a name read differently from what it is.
 fn invisible(c: char) -> bool {
-    matches!(c,
-        '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}'
-        | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')
+    reeve_protocol::is_invisible(c)
+        || matches!(c, '\u{061C}' | '\u{200C}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
 /// The stored chunks of a file, in order (kb/ADR-0022 R1).
@@ -534,6 +533,11 @@ mod tests {
         assert_eq!(clean_filename("one\u{2028}two\u{2029}.png"), "onetwo.png");
         assert_eq!(clean_filename("\u{200B}"), "image");
         assert_eq!(clean_filename("skärmbild ✓.png"), "skärmbild ✓.png");
+        // Text hidden in tag characters or the variation selectors supplement (GRA-993) is dropped too.
+        assert_eq!(
+            clean_filename("a\u{E0069}\u{E007F}b\u{E0100}.png"),
+            "ab.png"
+        );
     }
 
     #[test]

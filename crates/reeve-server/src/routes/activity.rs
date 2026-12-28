@@ -52,9 +52,10 @@ async fn list(
     Ok(ok(rows.into_iter().map(to_dto).collect()))
 }
 
-/// The wire form of a stored entry; shared by the list and the event stream.
+/// The wire form of a stored entry, worded (`activity_text`); shared by the list, the event stream and the export.
 pub(crate) fn to_dto(e: ActivityEntry) -> ActivityEntryDto {
     ActivityEntryDto {
+        text: super::activity_text::text(&e.action, &e.payload),
         id: e.id.expect("persisted entries have ids"),
         at: e.at,
         actor: e.actor,

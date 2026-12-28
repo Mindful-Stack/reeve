@@ -1,6 +1,7 @@
 //! The event stream: connect, resume with the last event id, reconnect with backoff, and
 //! after any entry or (re)connect ask the board to refetch, debounced as the web client is (`web/src/lib/events.svelte.ts`:
 //! 500 ms after the last change, at most 5 s after the first of a burst).
+use crate::terminal;
 use crate::tui::effect::{Effect, Ended, StreamEvent};
 use crate::tui::generation::Gen;
 use crate::tui::note::{Note, Out};
@@ -139,56 +140,14 @@ impl State {
             format!("{} {k}", e.entity_type)
         };
         let k = &who_what;
-        let mut text = match e.action.as_str() {
-            "override" => {
-                self.override_for = Some(k.clone());
-                format!("{k} override · {who}")
-            }
-            "moved" => {
-                let to = e.payload["to"].as_str().unwrap_or("?").replace('_', " ");
-                let to = match e.payload["resolution"].as_str() {
-                    Some(r) if to == "done" => format!("{to} ({})", r.replace('_', " ")),
-                    _ => to,
-                };
-                let tag = if self.override_for.as_deref() == Some(k.as_str()) {
-                    " (override)"
-                } else {
-                    ""
-                };
-                self.override_for = None;
-                format!("{k} → {to}{tag} · {who}")
-            }
-            "urgent_marked" => {
-                self.override_for = None;
-                format!("{k} marked urgent · {who}")
-            }
-            "urgent_cleared" => {
-                self.override_for = None;
-                format!("{k} urgent mark cleared · {who}")
-            }
-            "urgent_renewed" => {
-                self.override_for = None;
-                format!("{k} urgent mark renewed · {who}")
-            }
-            // A promise's words are the web's activity note's (`actionLabel`), the actor first, as `freshNote` reads.
-            "promised" | "promise_cleared" => {
-                self.override_for = None;
-                let words = crate::promise::activity_words(&e.action, &e.payload, Some(k))
-                    .unwrap_or_else(|| e.action.replace('_', " "));
-                format!("{who} {words}")
-            }
-            other => {
-                self.override_for = None;
-                format!("{k} {} · {who}", other.replace('_', " "))
-            }
+        // A move right after an override is tagged with it.
+        let tag = if e.action == "moved" && self.override_for.as_deref() == Some(k.as_str()) {
+            " (override)"
+        } else {
+            ""
         };
-        // kb/ADR-0029 R9: a write made through an MCP client names it, as the web's activity views do.
-        if let Some(client) = e.payload["client"]
-            .as_str()
-            .filter(|client| !client.is_empty())
-        {
-            text.push_str(&format!(" via {client}"));
-        }
+        self.override_for = (e.action == "override").then(|| k.clone());
+        let text = format!("{k} {}{tag} · {who}", terminal::line(&e.text));
         self.ticker = Some(Ticker { text, at: now });
         // The mark is on the entry's story until the next entry, whatever that entry is about.
         self.last_changed = if e.entity_type == "story" {
@@ -294,6 +253,7 @@ mod tests {
         let dto = serde_json::json!({
             "id": id, "at": "2026-10-28T10:00:00Z", "actor": "anna@example.com", "via": "interactive",
             "entity_type": "story", "entity_key": key, "action": action, "payload": payload,
+            "text": action.replace('_', " "),
         });
         StreamEvent::Frame(Frame {
             event: Some("activity".into()),
@@ -308,11 +268,11 @@ mod tests {
             data: data.into(),
         })
     }
-    fn ticker_after(action: &str, entity: &str, key: &str, payload: serde_json::Value) -> String {
+    fn ticker_after(entity: &str, key: &str, text: &str) -> String {
         let (mut l, epoch) = open();
         let dto = serde_json::json!({
             "id": 6, "at": "2026-10-28T10:00:00Z", "actor": "anna@example.com", "via": "interactive",
-            "entity_type": entity, "entity_key": key, "action": action, "payload": payload,
+            "entity_type": entity, "entity_key": key, "action": "moved", "payload": {}, "text": text,
         });
         let ev = StreamEvent::Frame(Frame {
             event: Some("activity".into()),
@@ -321,54 +281,6 @@ mod tests {
         });
         let _ = l.update(Msg::Stream { epoch, ev }, &cx());
         l.ticker.unwrap().text
-    }
-    /// kb/ADR-0029 R9: a write made through a client says so in the ticker, whatever the action.
-    #[test]
-    fn the_ticker_names_the_client_a_write_was_made_through() {
-        let cases = [
-            (
-                "moved",
-                "story",
-                "ABC-1",
-                serde_json::json!({"from": "todo", "to": "in_progress"}),
-            ),
-            (
-                "commented",
-                "decision",
-                "17",
-                serde_json::json!({"comment_id": 4}),
-            ),
-            ("edited", "story", "ABC-1", serde_json::json!({})),
-            (
-                "promise_cleared",
-                "story",
-                "ABC-1",
-                serde_json::json!({"item_type": "story", "previous": {"on": "2026-11-20", "to": null}}),
-            ),
-            (
-                "override",
-                "story",
-                "ABC-1",
-                serde_json::json!({"reason": "agreed"}),
-            ),
-        ];
-        for (action, entity, key, payload) in cases {
-            let plain = ticker_after(action, entity, key, payload.clone());
-            assert!(!plain.contains(" via "), "{plain}");
-            let mut through = payload.clone();
-            through["client"] = serde_json::json!("claude.ai");
-            assert_eq!(
-                ticker_after(action, entity, key, through),
-                format!("{plain} via claude.ai"),
-                "{action}"
-            );
-            // A client that is not text, or is empty, is not shown.
-            for not_a_client in [serde_json::json!(""), serde_json::json!(7)] {
-                let mut odd = payload.clone();
-                odd["client"] = not_a_client;
-                assert_eq!(ticker_after(action, entity, key, odd), plain, "{action}");
-            }
-        }
     }
 
     /// Closes the connection, retries, and returns the `after_id` of the new Connect and its epoch.
@@ -503,33 +415,31 @@ mod tests {
         assert_eq!(first_delay(&mut l, epoch), 1);
     }
 
+    /// The ticker shows the server's words for the entry (GRA-771), after the item (its level unless a story) and
+    /// before who made it. Catches the ticker wording an entry itself again.
     #[test]
-    fn the_ticker_words_non_story_entries_actions_and_resolutions() {
+    fn the_ticker_shows_the_servers_words_for_the_item_and_who() {
         assert_eq!(
-            ticker_after("commented", "decision", "17", serde_json::json!({})),
-            "decision 17 commented · anna"
-        );
-        assert_eq!(
-            ticker_after("pr_linked", "story", "ABC-1", serde_json::json!({})),
-            "ABC-1 pr linked · anna"
+            ticker_after("decision", "17", "commented via claude.ai"),
+            "decision 17 commented via claude.ai · anna"
         );
         assert_eq!(
             ticker_after(
-                "moved",
                 "story",
                 "ABC-1",
-                serde_json::json!({"from": "in_review", "to": "done", "resolution": "dropped"})
+                "moved to in progress, now owned by ann@example.com"
             ),
-            "ABC-1 → done (dropped) · anna"
+            "ABC-1 moved to in progress, now owned by ann@example.com · anna"
         );
+    }
+
+    /// Codex on PR #111: the server's words carry text people wrote, such as a promise's recipient, and the ticker
+    /// is one row. Catches a newline or control character in the words reaching the status line unescaped.
+    #[test]
+    fn the_ticker_keeps_the_servers_words_on_one_line() {
         assert_eq!(
-            ticker_after(
-                "moved",
-                "story",
-                "ABC-1",
-                serde_json::json!({"from": "in_review", "to": "done", "resolution": null})
-            ),
-            "ABC-1 → done · anna"
+            ticker_after("story", "ABC-1", "promised to Acme\nNorth\u{1b}[2J"),
+            "ABC-1 promised to Acme\\nNorth\\u{1b}[2J · anna"
         );
     }
 
@@ -822,7 +732,7 @@ mod tests {
         );
         assert_eq!(
             l.ticker.as_ref().unwrap().text,
-            "ABC-31 → in progress (override) · anna"
+            "ABC-31 moved (override) · anna"
         );
         assert_eq!(l.last_changed.as_ref().unwrap().0.to_string(), "ABC-31");
         let _ = l.update(
@@ -837,7 +747,7 @@ mod tests {
             },
             &cx(),
         );
-        assert_eq!(l.ticker.as_ref().unwrap().text, "ABC-32 → in review · anna");
+        assert_eq!(l.ticker.as_ref().unwrap().text, "ABC-32 moved · anna");
     }
 
     #[test]
@@ -942,7 +852,7 @@ mod tests {
         );
         assert!(l.last_changed.is_some());
         let epic = serde_json::json!({"id": 7, "at": "2026-10-28T10:00:00Z", "actor": "anna@example.com", "via": "interactive",
-            "entity_type": "epic", "entity_key": "ABC-9", "action": "edited", "payload": {}});
+            "entity_type": "epic", "entity_key": "ABC-9", "action": "edited", "payload": {}, "text": "edited"});
         let ev = StreamEvent::Frame(Frame {
             event: Some("activity".into()),
             id: Some("7".into()),
@@ -950,104 +860,5 @@ mod tests {
         });
         let _ = l.update(Msg::Stream { epoch, ev }, &cx());
         assert!(l.last_changed.is_none());
-    }
-
-    /// A promise entry reads as the web's activity note does: the actor, then the payload's words naming the item, never
-    /// the raw action ("ABC-1 promise cleared", "promised" for a change of date).
-    #[test]
-    fn the_ticker_words_promises_from_the_payload() {
-        let prev = serde_json::json!({"on": "2026-11-20", "to": "Acme"});
-        for (action, entity, key, payload, want) in [
-            (
-                "promised",
-                "story",
-                "ABC-12",
-                serde_json::json!({"item_type": "story", "on": "2026-11-20", "to": "Acme", "previous": null}),
-                "anna promised ABC-12 by 20 Nov 2026 to Acme",
-            ),
-            (
-                "promised",
-                "story",
-                "ABC-12",
-                serde_json::json!({"item_type": "story", "on": "2026-11-27", "to": "Acme", "previous": prev}),
-                "anna changed the promise on ABC-12 to 27 Nov 2026",
-            ),
-            (
-                "promised",
-                "epic",
-                "ABC-7",
-                serde_json::json!({"item_type": "epic", "on": "2026-11-20", "to": "Beta", "previous": prev}),
-                "anna changed the recipient of the promise on epic ABC-7 to Beta",
-            ),
-            (
-                "promise_cleared",
-                "story",
-                "ABC-12",
-                serde_json::json!({"item_type": "story", "previous": prev}),
-                "anna cleared the promise on ABC-12",
-            ),
-            (
-                "promise_cleared",
-                "epic",
-                "ABC-7",
-                serde_json::json!({"item_type": "epic", "previous": prev}),
-                "anna cleared the promise on epic ABC-7",
-            ),
-        ] {
-            assert_eq!(ticker_after(action, entity, key, payload), want);
-        }
-    }
-
-    #[test]
-    fn the_ticker_names_urgent_marks_and_clearings_at_every_level() {
-        for (action, entity, key, want) in [
-            (
-                "urgent_marked",
-                "story",
-                "ABC-1",
-                "ABC-1 marked urgent · anna",
-            ),
-            (
-                "urgent_marked",
-                "epic",
-                "ABC-40",
-                "epic ABC-40 marked urgent · anna",
-            ),
-            (
-                "urgent_marked",
-                "initiative",
-                "ABC-2",
-                "initiative ABC-2 marked urgent · anna",
-            ),
-            (
-                "urgent_cleared",
-                "story",
-                "ABC-1",
-                "ABC-1 urgent mark cleared · anna",
-            ),
-            (
-                "urgent_cleared",
-                "epic",
-                "ABC-40",
-                "epic ABC-40 urgent mark cleared · anna",
-            ),
-            (
-                "urgent_renewed",
-                "story",
-                "ABC-1",
-                "ABC-1 urgent mark renewed · anna",
-            ),
-            (
-                "urgent_renewed",
-                "initiative",
-                "ABC-2",
-                "initiative ABC-2 urgent mark renewed · anna",
-            ),
-        ] {
-            assert_eq!(
-                ticker_after(action, entity, key, serde_json::json!({})),
-                want
-            );
-        }
     }
 }
