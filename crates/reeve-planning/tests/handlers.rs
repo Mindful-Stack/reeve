@@ -135,6 +135,11 @@ async fn entries_committed(pool: &sqlx::PgPool, action: &str) -> i64 {
         .unwrap()
 }
 
+/// The owner check `apply_plan` takes, allowing every owner: who is allowed is the server's to judge.
+fn any_owner(_: &str) -> Option<String> {
+    None
+}
+
 fn ctx(actor: &str, automation: bool) -> Ctx {
     ctx_via(
         actor,
@@ -2615,7 +2620,7 @@ async fn unsafe_titles_and_criteria_are_refused_on_every_write() {
             "stories": [{"name": "a", "title": "A", "epic": "e", "criteria": [criterion]}]
         }))
         .unwrap();
-        match h.apply_plan(&dan, plan).await {
+        match h.apply_plan(&dan, plan, &any_owner).await {
             Err(HandlerError::Validation(m)) => {
                 assert!(m.contains(refusal), "{refusal:?} not in {m:?}")
             }
@@ -2733,6 +2738,44 @@ async fn import_stores_a_blank_owner_as_none() {
     let key = story.key.unwrap();
     assert_eq!(h.get_story(&key).await.unwrap().owner(), None);
     assert_eq!(h.story_dto(&key, Utc::now()).await.unwrap().owner, None);
+}
+
+/// A blank or whitespace-only imported initiative owner is no owner. Catches: readiness treats "" as none while
+/// anything that checks presence reads the stored empty string as owned.
+#[tokio::test]
+async fn import_stores_a_blank_initiative_owner_as_none() {
+    use reeve_protocol::ImportInitiative;
+    let (_c, pool) = common::pg().await;
+    let (h, _sink) = mk(pool.clone());
+    let c = ctx("dan@example.com", false);
+    for (n, blank) in ["", "   "].into_iter().enumerate() {
+        let ini = h
+            .import_initiative(
+                &c,
+                ImportInitiative {
+                    external_ref: format!("JPD-{}", 70 + n),
+                    title: "Blank owner".into(),
+                    brief: None,
+                    horizon: "Now".into(),
+                    target_month: None,
+                    owner: Some(blank.into()),
+                    discovery_complete: true,
+                },
+            )
+            .await
+            .unwrap();
+        let key = ini.key.unwrap();
+        assert_eq!(
+            h.ports
+                .initiatives
+                .get_initiative(&key)
+                .await
+                .unwrap()
+                .owner(),
+            None,
+            "{blank:?}"
+        );
+    }
 }
 
 /// Grandfathering is create-with-state, never an override; the import is create-only and re-runnable.
@@ -5432,8 +5475,8 @@ async fn concurrent_applies_of_one_plan_report_each_item_created_once() {
     .unwrap();
     for _ in 0..5 {
         let (x, y) = tokio::join!(
-            h.apply_plan(&dan, plan.clone()),
-            h.apply_plan(&dan, plan.clone())
+            h.apply_plan(&dan, plan.clone(), &any_owner),
+            h.apply_plan(&dan, plan.clone(), &any_owner)
         );
         let (x, y) = (x.unwrap(), y.unwrap());
         for (i, j) in x.items.iter().zip(&y.items) {
@@ -12278,7 +12321,7 @@ async fn a_plan_link_whose_entry_is_refused_is_left_out_and_the_earlier_links_st
         }
         serde_json::from_value(v).unwrap()
     };
-    let made = h.apply_plan(&dan, plan(false)).await.unwrap();
+    let made = h.apply_plan(&dan, plan(false), &any_owner).await.unwrap();
     let c_key = made
         .items
         .iter()
@@ -12318,10 +12361,10 @@ async fn a_plan_link_whose_entry_is_refused_is_left_out_and_the_earlier_links_st
     // The control for the refusal below: replaying the items records nothing, so a plan without links is not
     // refused, and the failure that follows is the second link's entry on `c` and nothing earlier.
     assert!(
-        h.apply_plan(&dan, plan(false)).await.is_ok(),
+        h.apply_plan(&dan, plan(false), &any_owner).await.is_ok(),
         "the control: a replay of the items writes no entry"
     );
-    assert!(h.apply_plan(&dan, plan(true)).await.is_err());
+    assert!(h.apply_plan(&dan, plan(true), &any_owner).await.is_err());
     assert_eq!(
         left().await,
         (1, 0, 2, 0),
@@ -12331,7 +12374,7 @@ async fn a_plan_link_whose_entry_is_refused_is_left_out_and_the_earlier_links_st
 
     // Applying the same plan again, not refused, finishes it: the first link is there, the rest is created.
     sink.refuse(None);
-    let applied = h.apply_plan(&dan, plan(true)).await.unwrap();
+    let applied = h.apply_plan(&dan, plan(true), &any_owner).await.unwrap();
     assert_eq!(
         (
             applied.links[0].created,
@@ -12393,8 +12436,8 @@ async fn concurrent_applies_of_one_plan_report_each_link_created_once() {
         }))
         .unwrap();
         let (x, y) = tokio::join!(
-            h.apply_plan(&dan, plan.clone()),
-            h.apply_plan(&dan, plan.clone())
+            h.apply_plan(&dan, plan.clone(), &any_owner),
+            h.apply_plan(&dan, plan.clone(), &any_owner)
         );
         let (x, y) = (x.unwrap(), y.unwrap());
         let key = |name: &str| x.items.iter().find(|i| i.name == name).unwrap().key.clone();
@@ -12524,7 +12567,7 @@ async fn a_plan_web_link_whose_entry_is_refused_is_left_out_and_the_earlier_web_
         }
         serde_json::from_value(v).unwrap()
     };
-    let made = h.apply_plan(&dan, plan(false)).await.unwrap();
+    let made = h.apply_plan(&dan, plan(false), &any_owner).await.unwrap();
     let key = |name: &str| {
         made.items
             .iter()
@@ -12558,10 +12601,10 @@ async fn a_plan_web_link_whose_entry_is_refused_is_left_out_and_the_earlier_web_
     // The control for the refusal below: replaying the items records nothing, so a plan without web links is not
     // refused, and the failure that follows is the second web link's entry on `b` and nothing earlier.
     assert!(
-        h.apply_plan(&dan, plan(false)).await.is_ok(),
+        h.apply_plan(&dan, plan(false), &any_owner).await.is_ok(),
         "the control: a replay of the items writes no entry"
     );
-    assert!(h.apply_plan(&dan, plan(true)).await.is_err());
+    assert!(h.apply_plan(&dan, plan(true), &any_owner).await.is_err());
     assert_eq!(
         left().await,
         (1, 1),
@@ -12570,7 +12613,7 @@ async fn a_plan_web_link_whose_entry_is_refused_is_left_out_and_the_earlier_web_
 
     // Applying the same plan again, not refused: the first web link was there, the second is created.
     sink.refuse(None);
-    let applied = h.apply_plan(&dan, plan(true)).await.unwrap();
+    let applied = h.apply_plan(&dan, plan(true), &any_owner).await.unwrap();
     assert_eq!(
         applied
             .web_links
@@ -12653,7 +12696,7 @@ async fn a_plan_reference_that_is_a_native_key_and_an_external_reference_names_e
         "web_links": [{"on": raw, "title": "Page", "url": "https://example.com/"}]
     }))
     .unwrap();
-    let applied = h.apply_plan(&c, plan).await.unwrap();
+    let applied = h.apply_plan(&c, plan, &any_owner).await.unwrap();
     assert_eq!(applied.blocks[0].blocked_by, imported, "the blocker");
     assert_eq!(
         (&applied.links[0].to, applied.links[0].to_level),
@@ -12686,7 +12729,7 @@ async fn a_plan_reference_that_is_a_native_key_and_an_external_reference_names_e
         "blocks": [{"story": held, "blocked_by": raw}]
     }))
     .unwrap();
-    let applied = h.apply_plan(&c, plan).await.unwrap();
+    let applied = h.apply_plan(&c, plan, &any_owner).await.unwrap();
     assert_eq!(applied.blocks[0].blocked_by, imported);
     let decisions = h
         .list_decisions(Some(old_epic.key()), false, true)
@@ -12776,7 +12819,7 @@ async fn a_plan_decision_on_a_native_story_key_that_is_an_epic_external_referenc
             .unwrap()
         }
     };
-    let first = h.apply_plan(&c, plan()).await.unwrap();
+    let first = h.apply_plan(&c, plan(), &any_owner).await.unwrap();
     let s = h.get_story(&first.items[0].key).await.unwrap();
     assert_eq!(s.epic(), Some(&epic), "the story lands under the epic");
     let on_story = h
@@ -12800,7 +12843,7 @@ async fn a_plan_decision_on_a_native_story_key_that_is_an_epic_external_referenc
     );
 
     let before = counts().await;
-    let again = h.apply_plan(&c, plan()).await.unwrap();
+    let again = h.apply_plan(&c, plan(), &any_owner).await.unwrap();
     assert_eq!(counts().await, before, "the re-apply creates nothing");
     assert_eq!(
         (again.items[0].created, again.decisions[0].created),
@@ -12873,7 +12916,7 @@ async fn a_replayed_plan_reads_its_links_once_and_sends_no_insert_for_one_that_e
     };
 
     common::statements(&pool, || async {
-        let first = h.apply_plan(&dan, plan()).await.unwrap();
+        let first = h.apply_plan(&dan, plan(), &any_owner).await.unwrap();
         assert!(first.links.iter().all(|l| l.created));
         assert!(first.web_links.iter().all(|w| w.created));
     })
@@ -12888,7 +12931,7 @@ async fn a_replayed_plan_reads_its_links_once_and_sends_no_insert_for_one_that_e
     );
 
     common::statements(&pool, || async {
-        let again = h.apply_plan(&dan, plan()).await.unwrap();
+        let again = h.apply_plan(&dan, plan(), &any_owner).await.unwrap();
         assert_eq!(
             (again.links.len(), again.web_links.len()),
             (4, 3),
@@ -14454,14 +14497,15 @@ async fn two_applies_of_one_plan_cannot_give_a_name_two_levels() {
                     "{case}: the first apply never queued on the idempotency key's lock"
                 );
             }
-            h.apply_plan(&erin, plan(id, second, name)).await
+            h.apply_plan(&erin, plan(id, second, name), &any_owner)
+                .await
         };
         let (won, lost, waited) = while_both_wait_on(
             &pool,
             IDEMPOTENCY_LOCK,
             Some(key),
             IDEMPOTENCY_LOCK_WAIT,
-            h.apply_plan(&dan, plan(id, first, name)),
+            h.apply_plan(&dan, plan(id, first, name), &any_owner),
             after_the_first,
         )
         .await;
@@ -14502,7 +14546,10 @@ async fn two_applies_of_one_plan_cannot_give_a_name_two_levels() {
             "{case}"
         );
         // The loser applied again as the message says: the same name at the winner's level answers the one item.
-        let again = h.apply_plan(&erin, plan(id, first, name)).await.unwrap();
+        let again = h
+            .apply_plan(&erin, plan(id, first, name), &any_owner)
+            .await
+            .unwrap();
         assert_eq!(
             (&again.items[0].key, again.items[0].created),
             (made, false),
@@ -14531,7 +14578,7 @@ async fn a_replayed_plan_and_a_single_create_never_wait_on_the_idempotency_lock(
         )
         .unwrap()
     };
-    let first = h.apply_plan(&dan, plan()).await.unwrap();
+    let first = h.apply_plan(&dan, plan(), &any_owner).await.unwrap();
     let key = "plan:4:once:s";
     let mut holder = pool.begin().await.unwrap();
     sqlx::query(IDEMPOTENCY_LOCK)
@@ -14539,10 +14586,13 @@ async fn a_replayed_plan_and_a_single_create_never_wait_on_the_idempotency_lock(
         .execute(&mut *holder)
         .await
         .unwrap();
-    let again = tokio::time::timeout(Duration::from_secs(5), h.apply_plan(&dan, plan()))
-        .await
-        .expect("a replay waited on the idempotency key's lock")
-        .unwrap();
+    let again = tokio::time::timeout(
+        Duration::from_secs(5),
+        h.apply_plan(&dan, plan(), &any_owner),
+    )
+    .await
+    .expect("a replay waited on the idempotency key's lock")
+    .unwrap();
     assert_eq!(
         (&again.items[0].key, again.items[0].created),
         (&first.items[0].key, false)

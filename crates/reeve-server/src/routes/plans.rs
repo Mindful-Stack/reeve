@@ -20,7 +20,7 @@ async fn apply(
     c: Caller,
     ApiJson(b): ApiJson<ApplyPlan>,
 ) -> Result<Json<Response<PlanApplied>>, AppError> {
-    Ok(ok(s.handlers.apply_plan(&c.ctx(), b).await?))
+    Ok(ok(crate::actions::apply_plan(&s, &c.acting(), b).await?))
 }
 
 pub fn router() -> OpenApiRouter<AppState> {

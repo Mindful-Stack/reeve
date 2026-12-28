@@ -106,7 +106,6 @@ impl Handlers {
         i: ImportInitiative,
     ) -> Result<Imported, HandlerError> {
         let r = check_item_ref(&i.external_ref, &self.settings.key_prefix)?;
-        let owner = i.owner.map(|e| reeve_protocol::normalise_email(&e));
         // Validated before anything is looked up, so a malformed row is refused even on a re-run.
         let probe = Initiative::new(
             Key::new(&self.settings.key_prefix, 1).expect("prefix validated by config"),
@@ -115,7 +114,7 @@ impl Handlers {
             &i.horizon,
             &self.settings.horizon_buckets,
             i.target_month.clone(),
-            owner.clone(),
+            i.owner,
         )?;
         let mut tx = self.pool.begin().await?;
         if let Some(k) = self.imported_as(&mut tx, ItemType::Initiative, &r).await? {
@@ -200,10 +199,7 @@ impl Handlers {
             s.epic.clone(),
             s.description.as_deref().unwrap_or(""),
             s.criteria.iter().map(|x| x.text.clone()).collect(),
-            // A blank owner is no owner (kb/ADR-0027 R6).
-            s.owner
-                .map(|e| reeve_protocol::normalise_email(&e))
-                .filter(|e| !e.is_empty()),
+            supplied_owner(s.owner.as_deref()),
             s.labels,
         )?;
         if let Some(ek) = &s.epic {

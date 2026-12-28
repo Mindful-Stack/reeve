@@ -7,6 +7,13 @@ pub struct DiscoveryMark {
     pub by: String,
 }
 
+/// An owner as a request supplies it: normalised, and a blank one is no owner (lore/knowledge/domain/planning.md).
+pub fn supplied_owner(owner: Option<&str>) -> Option<String> {
+    owner
+        .map(reeve_protocol::normalise_email)
+        .filter(|e| !e.is_empty())
+}
+
 /// Private fields; constructed only by `new` (validated) or `from_persisted` (trusted rows).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Initiative {
@@ -190,7 +197,7 @@ impl Initiative {
             brief: brief.into(),
             horizon: horizon.into(),
             target_month,
-            owner,
+            owner: supplied_owner(owner.as_deref()),
             discovery: None,
             external_ref: None,
             version: 1,

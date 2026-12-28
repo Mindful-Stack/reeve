@@ -204,7 +204,7 @@ impl Handlers {
             horizon,
             &self.settings.horizon_buckets,
             target_month,
-            owner.map(|e| reeve_protocol::normalise_email(&e)),
+            owner,
         )?
         .with_external_ref(r);
         if !self
@@ -303,9 +303,7 @@ impl Handlers {
             new_horizon,
             &chosen,
             target_month.unwrap_or(cur.target_month().map(String::from)),
-            owner
-                .map(|o| o.map(|e| reeve_protocol::normalise_email(&e)))
-                .unwrap_or(cur.owner().map(String::from)),
+            owner.unwrap_or(cur.owner().map(String::from)),
         )?;
         let mut tx = self.pool.begin().await?;
         let (r, set) = self
