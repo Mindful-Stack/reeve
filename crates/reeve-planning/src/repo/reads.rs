@@ -121,21 +121,16 @@ impl PlanningReads for PgPlanningRepo {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         stories: &[Key],
-    ) -> Result<HashMap<Key, Vec<reeve_protocol::BlockerDto>>, RepoError> {
+    ) -> Result<HashMap<Key, Vec<(Key, String)>>, RepoError> {
         let rows: Vec<(String, String, String)> = sqlx::query_as(
             "SELECT b.story_key, b.blocker_key, x.title FROM story_blocks b JOIN stories x ON x.key = b.blocker_key WHERE b.story_key = ANY($1) ORDER BY b.story_key, length(b.blocker_key), b.blocker_key",
         )
         .bind(stories.iter().map(Key::to_string).collect::<Vec<_>>())
         .fetch_all(&mut **tx)
         .await?;
-        let mut out: HashMap<Key, Vec<reeve_protocol::BlockerDto>> = HashMap::new();
+        let mut out: HashMap<Key, Vec<(Key, String)>> = HashMap::new();
         for (s, b, title) in rows {
-            out.entry(key(&s))
-                .or_default()
-                .push(reeve_protocol::BlockerDto {
-                    key: key(&b),
-                    title,
-                });
+            out.entry(key(&s)).or_default().push((key(&b), title));
         }
         Ok(out)
     }

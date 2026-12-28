@@ -163,12 +163,12 @@ pub fn story_with_relations(s: &StoryDto, blockers: &[StoryDto]) -> String {
     lines.extend(stale_hint(ItemType::Story, s.urgent_mark.as_ref(), &s.key));
     lines.extend(s.promise.as_ref().map(promise::line_text));
     let blocked_by: Vec<BlockerLine<'_>> = s
-        .blockers()
-        .into_iter()
-        .map(|(key, title)| BlockerLine {
-            key,
-            title,
-            detail: blockers.iter().find(|x| x.key == *key),
+        .blocked_by_titled
+        .iter()
+        .map(|b| BlockerLine {
+            key: &b.key,
+            title: &b.title,
+            detail: blockers.iter().find(|x| x.key == b.key),
         })
         .collect();
     with_block(

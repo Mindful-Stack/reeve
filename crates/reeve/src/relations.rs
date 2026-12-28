@@ -37,8 +37,7 @@ pub fn not_a_blocker(
 /// context` does; `story show` has only the key, and the title `blocked_by_titled` carries).
 pub struct BlockerLine<'a> {
     pub key: &'a Key,
-    /// The blocker's title as the story's own `blocked_by_titled` carries it (`blocked_by` has keys only), printed
-    /// when `detail` is missing; empty when an older server sent no titles.
+    /// The blocker's title as the story's own `blocked_by_titled` carries it, printed when `detail` is missing.
     pub title: &'a str,
     pub detail: Option<&'a StoryDto>,
 }
@@ -71,7 +70,6 @@ pub fn relations(blockers: &[BlockerLine<'_>], links: &[ItemLinkDto]) -> Option<
                 crate::render::state_phrase(s.delivery),
                 s.owner.as_deref().map(line).unwrap_or("no owner".into())
             ),
-            None if b.title.is_empty() => mark(Level::Story, b.key),
             None => format!("{} {}", mark(Level::Story, b.key), line(b.title)),
         };
         let _ = write!(out, "\n  {BLOCKED_BY:<width$}  {what}");

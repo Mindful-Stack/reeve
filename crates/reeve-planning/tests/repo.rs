@@ -482,7 +482,7 @@ async fn keys_items_versions_and_readiness_inputs() {
             .remove(&ku)
             .unwrap()
             .into_iter()
-            .map(|b| (b.key, !b.title.is_empty()))
+            .map(|(k, title)| (k, !title.is_empty()))
             .collect::<Vec<_>>(),
         vec![(k3.clone(), true)],
         "each blocker comes with its title"

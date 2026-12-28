@@ -835,7 +835,7 @@ fn old_sprint_view_json_without_promises_parses() {
 fn old_story_and_epic_json_without_promise_parse() {
     let story = json!({
         "key": "ABC-3", "title": "T", "kind": "bug", "epic": null, "description": "D", "criteria": [],
-        "owner": null, "labels": [], "rank": 4, "blocked_by": [], "delivery": "todo", "resolution": null,
+        "owner": null, "labels": [], "rank": 4, "blocked_by": [], "blocked_by_titled": [], "delivery": "todo", "resolution": null,
         "external_ref": null, "version": 7, "prs": [], "goals": [], "urgent_mark": null, "urgent_sources": []
     });
     let s: StoryDto = serde_json::from_value(story).unwrap();

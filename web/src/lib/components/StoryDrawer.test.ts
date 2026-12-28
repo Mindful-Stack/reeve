@@ -192,7 +192,7 @@ describe('StoryDrawer removes a block', () => {
 				blockers = [];
 				return {};
 			}
-			if (url.pathname === '/api/v1/stories/RV-5') return storyDto({ ...story, blocked_by: blockers });
+			if (url.pathname === '/api/v1/stories/RV-5') return storyDto({ ...story, blocked_by: blockers, blocked_by_titled: blockers.map((key) => ({ key, title: 'Dunning run' })) });
 			return answer(url, method);
 		};
 		app = mount(StoryDrawer, { target: document.body, props: { storyKey: 'RV-5', onclose: () => {} } });
@@ -221,7 +221,7 @@ describe('StoryDrawer removes a block', () => {
 		net.answers.of = (url, method) => {
 			if (method === 'DELETE')
 				return failure('no story RV-6', 404, 'not_found');
-			if (url.pathname === '/api/v1/stories/RV-5') return storyDto({ ...story, blocked_by: ['RV-6'] });
+			if (url.pathname === '/api/v1/stories/RV-5') return storyDto({ ...story, blocked_by: ['RV-6'], blocked_by_titled: [{ key: 'RV-6', title: 'Dunning run' }] });
 			return answer(url, method);
 		};
 		app = mount(StoryDrawer, { target: document.body, props: { storyKey: 'RV-5', onclose: () => {} } });
@@ -281,24 +281,6 @@ describe('StoryDrawer relations', () => {
 		// One place for blockers: the old section is gone, not doubled.
 		expect([...document.body.querySelectorAll('h3')].map((h) => h.textContent?.trim())).not.toContain('Blocked by');
 		expect(document.body.querySelectorAll('button[aria-label="Remove block by RV-6"]')).toHaveLength(1);
-	});
-
-	// An older server sends no `blocked_by_titled`: the blocker row shows its key alone (GRA-885).
-	it('shows the key alone for a blocker when the server sent no titles', async () => {
-		net.answers.of = (url, method) => {
-			if (url.pathname !== '/api/v1/stories/RV-5') return answer(url, method);
-			const dto: Partial<typeof story> = storyDto({ ...story, blocked_by: ['RV-6'] });
-			delete dto.blocked_by_titled;
-			return dto;
-		};
-		app = mount(StoryDrawer, { target: document.body, props: { storyKey: 'RV-5', onclose: () => {} } });
-		const link = await vi.waitFor(() => {
-			flushSync();
-			const a = document.body.querySelector('ul.blockers a');
-			expect(a).not.toBeNull();
-			return a!;
-		});
-		expect(link.textContent?.trim()).toBe('●story RV-6');
 	});
 
 	it('writes with the story\'s own key when the drawer was opened by an external reference', async () => {

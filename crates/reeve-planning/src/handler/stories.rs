@@ -1,4 +1,4 @@
-use super::dto::{story_promise_field, urgent_fields};
+use super::dto::{set_blockers, story_promise_field, urgent_fields};
 use super::epics::epic_dto_of;
 use super::import::{Claim, edited_payload, with_ref};
 use super::*;
@@ -953,12 +953,7 @@ impl Handlers {
             .iter()
             .map(|s| {
                 let mut dto = StoryDto::from(s);
-                dto.blocked_by_titled = blockers.remove(s.key()).unwrap_or_default();
-                dto.blocked_by = dto
-                    .blocked_by_titled
-                    .iter()
-                    .map(|b| b.key.clone())
-                    .collect();
+                set_blockers(&mut dto, blockers.remove(s.key()).unwrap_or_default());
                 dto.prs = prs
                     .remove(s.key())
                     .unwrap_or_default()
@@ -1061,7 +1056,7 @@ impl Handlers {
             .remove(key)
             .unwrap_or_default()
             .into_iter()
-            .map(|b| b.key)
+            .map(|(k, _)| k)
             .collect::<Vec<_>>();
         let mut stories = vec![s];
         stories.extend(self.ports.reads.stories_by_keys(tx, &blocker_keys).await?);
