@@ -108,6 +108,10 @@
             "type": "integer"
           },
           "payload": {},
+          "text": {
+            "description": "What changed, in words, as every client shows it (\"moved to in progress, now owned by ann@example.com\"), with\n\" via <client>\" for a write made through an MCP client. Stored text put together: escape it as such.",
+            "type": "string"
+          },
           "via": {
             "$ref": "#/components/schemas/Via"
           }
@@ -120,7 +124,8 @@
           "entity_type",
           "entity_key",
           "action",
-          "payload"
+          "payload",
+          "text"
         ],
         "type": "object"
       },
@@ -8188,7 +8193,7 @@
                     "type": "array"
                   },
                   "blocked_by_titled": {
-                    "description": "The same stories, in the same order, each with its title (GRA-885). Added beside `blocked_by`, which keeps its\nshape, so an older client reads a newer server and a newer client an older one (JSON without it reads as none).",
+                    "description": "The same stories, in the same order, each with its title (GRA-885).",
                     "items": {
                       "$ref": "#/components/schemas/BlockerDto"
                     },
@@ -8538,6 +8543,10 @@
                       "type": "integer"
                     },
                     "payload": {},
+                    "text": {
+                      "description": "What changed, in words, as every client shows it (\"moved to in progress, now owned by ann@example.com\"), with\n\" via <client>\" for a write made through an MCP client. Stored text put together: escape it as such.",
+                      "type": "string"
+                    },
                     "via": {
                       "$ref": "#/components/schemas/Via"
                     }
@@ -8550,7 +8559,8 @@
                     "entity_type",
                     "entity_key",
                     "action",
-                    "payload"
+                    "payload",
+                    "text"
                   ],
                   "type": "object"
                 },
@@ -11460,7 +11470,7 @@
             "type": "array"
           },
           "blocked_by_titled": {
-            "description": "The same stories, in the same order, each with its title (GRA-885). Added beside `blocked_by`, which keeps its\nshape, so an older client reads a newer server and a newer client an older one (JSON without it reads as none).",
+            "description": "The same stories, in the same order, each with its title (GRA-885).",
             "items": {
               "$ref": "#/components/schemas/BlockerDto"
             },

@@ -88,7 +88,7 @@ async fn a_malformed_frame_is_skipped_and_the_stream_goes_on() {
     });
     let mut t = started(s.clone()).await;
     t.until("the ticker shows the good frame", WAIT, |d| {
-        d.screen().contains("ABC-1 → in review · anna")
+        d.screen().contains("ABC-1 moved · anna")
     })
     .await;
     t.idle_for(Duration::from_millis(200)).await; // a dropped connection would reconnect within this
@@ -506,7 +506,7 @@ async fn an_epic_mark_elsewhere_refetches_and_marks_the_descendant() {
     s.push_live(activity_on(1, "epic", "urgent_marked", "ABC-40", json!({})));
 
     t.until("the descendant marked and the ticker", WAIT, |d| {
-        marked(d) && d.screen().contains("epic ABC-40 marked urgent")
+        marked(d) && d.screen().contains("epic ABC-40 urgent marked")
     })
     .await;
     assert_eq!(

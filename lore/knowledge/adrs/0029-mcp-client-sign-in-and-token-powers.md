@@ -183,10 +183,9 @@ We decided that the Reeve server is the OAuth authorization server for its own r
   decision holds.
 - 2026-12-26 (GRA-905, GRA-911): the open points in the observation above are built. A story's `edited` entry now
   names the epic it left and joined when the edit moves it (`fields: ["epic"]`, `from.epic`, `to.epic`, null for
-  none) and, like an epic's, names every field the edit changed in `fields`; the web client words it. The wording
-  that observation records for the web client's activity views now also applies to the CLI (`reeve story|epic|initiative
-  activity <KEY>`) and the TUI ticker, which share one wording module and word an epic's move between initiatives the
-  same way. No rule changed and no trigger fired; the decision holds.
+  none) and, like an epic's, names every field the edit changed in `fields`. The server words each entry, the client
+  it was made through included, and the web client, the CLI (`reeve story|epic|initiative activity <KEY>`) and the TUI
+  ticker show those words. No rule changed and no trigger fired; the decision holds.
 
 ## See also
 - kb/ADR-0005 (the CLI is the agent surface; R5 allows an MCP server that wraps the same commands)

@@ -1530,6 +1530,11 @@ export interface components {
             /** Format: int64 */
             id: number;
             payload: unknown;
+            /**
+             * @description What changed, in words, as every client shows it ("moved to in progress, now owned by ann@example.com"), with
+             *     " via <client>" for a write made through an MCP client. Stored text put together: escape it as such.
+             */
+            text: string;
             via: components["schemas"]["Via"];
         };
         AddComment: {
@@ -4160,10 +4165,7 @@ export interface components {
             outcome: "ok";
             value: {
                 blocked_by: components["schemas"]["Key"][];
-                /**
-                 * @description The same stories, in the same order, each with its title (GRA-885). Added beside `blocked_by`, which keeps its
-                 *     shape, so an older client reads a newer server and a newer client an older one (JSON without it reads as none).
-                 */
+                /** @description The same stories, in the same order, each with its title (GRA-885). */
                 blocked_by_titled: components["schemas"]["BlockerDto"][];
                 criteria: components["schemas"]["CriterionDto"][];
                 delivery: components["schemas"]["DeliveryState"];
@@ -4271,6 +4273,11 @@ export interface components {
                 /** Format: int64 */
                 id: number;
                 payload: unknown;
+                /**
+                 * @description What changed, in words, as every client shows it ("moved to in progress, now owned by ann@example.com"), with
+                 *     " via <client>" for a write made through an MCP client. Stored text put together: escape it as such.
+                 */
+                text: string;
                 via: components["schemas"]["Via"];
             }[];
         } | {
@@ -5187,10 +5194,7 @@ export interface components {
         };
         StoryDto: {
             blocked_by: components["schemas"]["Key"][];
-            /**
-             * @description The same stories, in the same order, each with its title (GRA-885). Added beside `blocked_by`, which keeps its
-             *     shape, so an older client reads a newer server and a newer client an older one (JSON without it reads as none).
-             */
+            /** @description The same stories, in the same order, each with its title (GRA-885). */
             blocked_by_titled: components["schemas"]["BlockerDto"][];
             criteria: components["schemas"]["CriterionDto"][];
             delivery: components["schemas"]["DeliveryState"];

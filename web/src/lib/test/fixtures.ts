@@ -133,6 +133,7 @@ export function activity(over: Partial<ActivityEntry> = {}): ActivityEntry {
 		action: 'moved',
 		via: 'interactive',
 		payload: {},
+		text: (over.action ?? 'moved').replaceAll('_', ' '),
 		...over
 	};
 }

@@ -69,7 +69,7 @@ struct Shown {
 }
 
 /// An outcome of another type carried through unchanged (a failed read ends the command with its own answer).
-pub(super) fn carry<A, B>(o: Outcome<A>) -> Outcome<B> {
+fn carry<A, B>(o: Outcome<A>) -> Outcome<B> {
     match o {
         Outcome::Ok(_) => unreachable!("only failures are carried"),
         Outcome::Refused {
@@ -386,7 +386,7 @@ mod tests {
     }
     fn opened(id: i64, left_out: serde_json::Value) -> ActivityEntryDto {
         serde_json::from_value(serde_json::json!({"id":id,"at":"2026-11-04T09:00:00Z","actor":"dan@example.com",
-            "via":"interactive","entity_type":"sprint","entity_key":"4","action":"opened","payload":{"left_out":left_out}}))
+            "via":"interactive","entity_type":"sprint","entity_key":"4","action":"opened","payload":{"left_out":left_out},"text":"opened"}))
         .unwrap()
     }
 

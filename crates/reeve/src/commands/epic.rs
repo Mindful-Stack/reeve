@@ -39,14 +39,8 @@ pub enum Epic {
         #[arg(long)]
         external_ref: Option<String>,
     },
-    /// Show the item's activity in words, newest first: when (UTC), who and what changed, as the web client words it.
-    Activity {
-        /// Epic key.
-        key: KeyRef,
-        /// The most entries to show, newest first (1 to 500).
-        #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(i64).range(1..=500))]
-        limit: i64,
-    },
+    /// Show the item's activity, newest first: when (UTC), who and what changed.
+    Activity(super::ActivityArgs),
     /// Show one epic, with its advisory findings in text output.
     Show {
         /// Epic key.
@@ -180,9 +174,7 @@ pub async fn run(c: &Client, e: Epic, json: bool) -> anyhow::Result<i32> {
             )
             .await?
         }
-        Epic::Activity { key, limit } => {
-            super::activity(c, json, ("epics", "epic"), &key, limit).await?
-        }
+        Epic::Activity(args) => super::activity(c, json, ("epics", "epic"), args).await?,
         Epic::Show { key } => {
             let out = c.get::<EpicDto>(&format!("/epics/{key}")).await?;
             if json || !matches!(out, crate::client::Outcome::Ok(_)) {

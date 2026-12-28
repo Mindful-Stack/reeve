@@ -1410,6 +1410,12 @@ async fn unblock_removes_one_edge_over_the_wire() {
         .map(|e| e["via"].clone())
         .collect();
     assert!(vias.contains(&json!("automation")), "{log}");
+    // GRA-771: the server words the entry, so every client shows the same text.
+    assert_eq!(
+        log["value"][0]["text"],
+        json!(format!("removed blocker {b}")),
+        "{log}"
+    );
 
     // A cookie caller: refused without the client header (and nothing changes), served with it.
     assert_eq!(block().await.0, 200);

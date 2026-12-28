@@ -40,14 +40,8 @@ pub enum Story {
         #[arg(long)]
         external_ref: Option<String>,
     },
-    /// Show the item's activity in words, newest first: when (UTC), who and what changed, as the web client words it.
-    Activity {
-        /// Story key.
-        key: KeyRef,
-        /// The most entries to show, newest first (1 to 500).
-        #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(i64).range(1..=500))]
-        limit: i64,
-    },
+    /// Show the item's activity, newest first: when (UTC), who and what changed.
+    Activity(super::ActivityArgs),
     /// Show one story.
     Show {
         /// Story key, e.g. ABC-412.
@@ -392,9 +386,7 @@ pub async fn run(c: &Client, s: Story, json: bool) -> anyhow::Result<i32> {
             )
             .await?
         }
-        Story::Activity { key, limit } => {
-            super::activity(c, json, ("stories", "story"), &key, limit).await?
-        }
+        Story::Activity(args) => super::activity(c, json, ("stories", "story"), args).await?,
         Story::Show { key } => {
             let out = c.get::<StoryDto>(&format!("/stories/{key}")).await?;
             finish(out, json, crate::render::story_show)

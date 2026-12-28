@@ -833,6 +833,7 @@ mod tests {
                     {"text": "a", "done": true}, {"text": "b", "done": false}, {"text": "c", "done": true}
                 ],
                 "owner": "bob@example.com", "labels": ["web"], "rank": 4, "blocked_by": ["TST-5"],
+                "blocked_by_titled": [{"key": "TST-5", "title": "Earlier"}],
                 "delivery": "in_review", "resolution": null, "external_ref": "SCRUM-9", "version": 6,
                 "prs": [], "goals": [], "urgent_mark": null,
                 "urgent_sources": [{"key": "TST-2", "item": "epic"}],
@@ -860,7 +861,7 @@ mod tests {
             "story": {
                 "key": "TST-8", "title": "Tidy the footer", "kind": "chore", "epic": null,
                 "description": "", "criteria": [], "owner": null, "labels": [], "rank": 0,
-                "blocked_by": [], "delivery": "done", "resolution": "dropped", "external_ref": null,
+                "blocked_by": [], "blocked_by_titled": [], "delivery": "done", "resolution": "dropped", "external_ref": null,
                 "version": 1, "prs": []
             },
             "readiness": {"ready": true, "reasons": []}
@@ -885,7 +886,7 @@ mod tests {
         let story: crate::items::StoryDto = serde_json::from_value(json!({
             "key": "TST-7", "title": "Pick a slot", "kind": "story", "epic": "TST-2",
             "description": "A long description.", "criteria": [{"text": "a slot can be picked", "done": false}],
-            "owner": "bob@example.com", "labels": ["web"], "rank": 3, "blocked_by": [], "delivery": "in_progress",
+            "owner": "bob@example.com", "labels": ["web"], "rank": 3, "blocked_by": [], "blocked_by_titled": [], "delivery": "in_progress",
             "resolution": null, "external_ref": null, "version": 4, "prs": [], "goals": [],
             "urgent_mark": null, "urgent_sources": []
         }))
