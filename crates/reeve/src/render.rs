@@ -364,13 +364,8 @@ pub fn story(s: &StoryDto) -> String {
     if let Some(r) = &s.external_ref {
         let _ = write!(out, "  from: {}", line(r));
     }
-    for c in &s.criteria {
-        let _ = write!(
-            out,
-            "\n  [{}] {}",
-            if c.done { "x" } else { " " },
-            line(&c.text)
-        );
+    for (i, c) in s.criteria.iter().enumerate() {
+        let _ = write!(out, "\n  {}", criterion(i, c));
     }
     if !s.prs.is_empty() {
         let _ = write!(out, "\n  Pull requests:");
@@ -1035,6 +1030,16 @@ fn stored_markdown(text: &str) -> String {
     out
 }
 
+/// A criterion numbered from 1, the position `story check` takes: `2. [x] text`.
+fn criterion(i: usize, c: &CriterionDto) -> String {
+    format!(
+        "{}. [{}] {}",
+        i + 1,
+        if c.done { "x" } else { " " },
+        line(&c.text)
+    )
+}
+
 /// The context bundle as Markdown. Every required decision's record path appears as stored, unless it
 /// holds a character that could drive the terminal; `--json` is the exact form. The story's urgent lines follow its
 /// title line. The description and the briefs are long text, through `block` here as at every other long-text site.
@@ -1109,13 +1114,8 @@ pub fn context_markdown(c: &StoryContextDto) -> String {
     if c.story.criteria.is_empty() {
         let _ = writeln!(o, "none");
     }
-    for k in &c.story.criteria {
-        let _ = writeln!(
-            o,
-            "- [{}] {}",
-            if k.done { "x" } else { " " },
-            line(&k.text)
-        );
+    for (i, k) in c.story.criteria.iter().enumerate() {
+        let _ = writeln!(o, "{}", criterion(i, k));
     }
     let _ = writeln!(o, "\n## Comments\n");
     if c.comments.is_empty() {
@@ -4333,7 +4333,33 @@ pub(crate) mod tests {
         let mut want: Vec<&str> = plain.lines().collect();
         want.insert(1, "  urgent · marked by dana, 2 d ago");
         assert_eq!(story_show(&s), want.join("\n"));
-        assert!(plain.contains("\n  [ ] It works"), "{plain}");
+        assert!(plain.contains("\n  1. [ ] It works"), "{plain}");
+    }
+
+    /// Criteria are numbered from 1 in both renderers, the number being the position `story check` takes. Catches a
+    /// renderer that drops the number or counts from 0.
+    #[test]
+    fn criteria_are_numbered_from_one_in_show_and_context() {
+        let s = StoryDto {
+            criteria: vec![
+                CriterionDto {
+                    text: "a".into(),
+                    done: true,
+                },
+                CriterionDto {
+                    text: "b".into(),
+                    done: false,
+                },
+            ],
+            ..dto(vec![])
+        };
+        let shown = story(&s);
+        assert!(shown.contains("\n  1. [x] a\n  2. [ ] b"), "{shown}");
+        let md = context_markdown(&StoryContextDto {
+            story: s,
+            ..bare_context()
+        });
+        assert!(md.contains("\n1. [x] a\n2. [ ] b\n"), "{md}");
     }
 
     #[test]

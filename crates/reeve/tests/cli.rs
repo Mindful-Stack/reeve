@@ -376,6 +376,206 @@ fn story_edit_adds_and_removes_labels() {
     assert_eq!(v["version"], 4);
 }
 
+fn story_with_criteria(version: i64, done: [bool; 3]) -> serde_json::Value {
+    serde_json::json!({
+        "key": "TST-1", "title": "T", "kind": "story", "epic": null, "description": "",
+        "criteria": [
+            {"text": "first", "done": done[0]},
+            {"text": "second", "done": done[1]},
+            {"text": "third", "done": done[2]},
+        ],
+        "owner": null, "labels": [], "rank": 0, "blocked_by": [], "blocked_by_titled": [], "delivery": "todo",
+        "resolution": null, "external_ref": null, "version": version, "prs": []
+    })
+}
+
+/// `story check` and `uncheck` read the story, then send every criterion with only the named done flags changed, texts
+/// untouched, at the --version given. Catches a tick that replaces texts, drops other flags, or sends another version.
+#[test]
+fn a_tick_sends_every_criterion_with_only_the_named_flags_changed() {
+    for (args, before, after, version) in [
+        (
+            ["check", "1"].as_slice(),
+            [false, false, true],
+            [true, false, true],
+            7,
+        ),
+        (
+            &["uncheck", "1", "3"],
+            [true, true, true],
+            [false, true, false],
+            5,
+        ),
+    ] {
+        let (url, server) = serve(vec![
+            (
+                "GET /api/v1/stories/TST-1",
+                200,
+                ok(story_with_criteria(version, before)),
+            ),
+            (
+                "PATCH /api/v1/stories/TST-1",
+                200,
+                ok(story_with_criteria(version + 1, after)),
+            ),
+        ]);
+        let v = version.to_string();
+        let mut a = vec!["story", args[0], "TST-1"];
+        a.extend(&args[1..]);
+        a.extend(["--version", &v]);
+        let out = reeve_at(&url, &a);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let bodies = server.join().unwrap();
+        let sent: serde_json::Value = serde_json::from_str(&bodies[1]).unwrap();
+        assert_eq!(sent["version"], version, "{}", bodies[1]);
+        assert_eq!(
+            sent["criteria"],
+            story_with_criteria(0, after)["criteria"],
+            "{}",
+            bodies[1]
+        );
+        let text = String::from_utf8(out.stdout).unwrap();
+        let first = format!("\n  1. [{}] first", if after[0] { "x" } else { " " });
+        assert!(text.contains(&first), "{text}");
+    }
+}
+
+/// Runs `reeve` against a fake that answers every request with `story` and returns the output and the request lines.
+fn run_recorded(story: serde_json::Value, args: &[&str]) -> (std::process::Output, Vec<String>) {
+    let (url, stop, server) = record_requests(ok(story));
+    let out = reeve_at(&url, args);
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    (out, server.join().unwrap())
+}
+
+fn only_the_read(arrived: &[String]) {
+    assert_eq!(arrived.len(), 1, "the read and nothing else: {arrived:?}");
+    assert!(
+        arrived[0].starts_with("GET /api/v1/stories/TST-1 "),
+        "{arrived:?}"
+    );
+}
+
+/// A tick that changes nothing writes nothing (an edit that changes nothing writes nothing): the story as read is
+/// answered, exit 0, with no PATCH and no version bump.
+#[test]
+fn a_tick_that_changes_nothing_sends_no_write() {
+    for (cmd, done) in [
+        ("check", [true, false, true]),
+        ("uncheck", [false, false, false]),
+    ] {
+        let (out, arrived) = run_recorded(
+            story_with_criteria(7, done),
+            &["--json", "story", cmd, "TST-1", "1", "--version", "7"],
+        );
+        only_the_read(&arrived);
+        assert_eq!(out.status.code(), Some(0));
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["outcome"], "ok");
+        assert_eq!(v["value"]["version"], 7);
+    }
+}
+
+/// A --version that is not the story's is a conflict carrying the version now, judged before the positions (as
+/// `move_story` checks the version first), and writes nothing: whether the tick would change nothing or name a
+/// position out of range.
+#[test]
+fn a_stale_version_is_a_conflict_before_the_positions_are_judged() {
+    for position in ["1", "9"] {
+        let (out, arrived) = run_recorded(
+            story_with_criteria(7, [true, false, false]),
+            &[
+                "--json",
+                "story",
+                "check",
+                "TST-1",
+                position,
+                "--version",
+                "5",
+            ],
+        );
+        only_the_read(&arrived);
+        assert_eq!(out.status.code(), Some(1));
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["code"], "conflict", "{position}: {v}");
+        assert_eq!(v["message"], "the story changed since it was read");
+        assert_eq!(v["current"], 7);
+    }
+}
+
+/// A position past the last criterion is refused before any write (the only request is the read), naming the valid
+/// range, as the `validation` error exit 1; `--json` carries the same message.
+#[test]
+fn story_check_out_of_range_is_refused_before_any_write() {
+    for json in [false, true] {
+        let mut a = vec!["story", "check", "TST-1", "4", "--version", "7"];
+        if json {
+            a.insert(0, "--json");
+        }
+        let (out, arrived) = run_recorded(story_with_criteria(7, [false; 3]), &a);
+        only_the_read(&arrived);
+        assert_eq!(out.status.code(), Some(1));
+        let shown = if json {
+            let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(v["outcome"], "error");
+            assert_eq!(v["code"], "validation");
+            v["message"].as_str().unwrap().to_string()
+        } else {
+            String::from_utf8_lossy(&out.stderr).to_string()
+        };
+        assert!(
+            shown.contains("criterion 4 does not exist; TST-1 has criteria 1 to 3"),
+            "{shown}"
+        );
+    }
+}
+
+/// A story with no criteria says so rather than naming an empty range, and writes nothing.
+#[test]
+fn story_check_on_a_story_without_criteria_says_so() {
+    let mut s = story_with_criteria(1, [false; 3]);
+    s["criteria"] = serde_json::json!([]);
+    let (out, arrived) = run_recorded(s, &["story", "check", "TST-1", "1", "--version", "1"]);
+    only_the_read(&arrived);
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("TST-1 has no criteria"), "{err}");
+}
+
+/// Zero, a non-number, no position at all and a missing --version are usage errors (exit 1) from the argument parser,
+/// with no request sent: a tick always states the version its positions were read at. A repeated position is a
+/// validation error, with only the read sent.
+#[test]
+fn story_check_rejects_bad_positions_and_a_missing_version() {
+    for (cmd, bad) in [
+        ("check", ["0", "--version", "7"].as_slice()),
+        ("check", &["x", "--version", "7"]),
+        ("check", &["--version", "7"]),
+        ("check", &["1"]),
+        ("uncheck", &["1"]),
+    ] {
+        let mut a = vec!["story", cmd, "TST-1"];
+        a.extend(bad);
+        let (out, arrived) = run_recorded(story_with_criteria(7, [false; 3]), &a);
+        assert!(arrived.is_empty(), "{bad:?} sent {arrived:?}");
+        assert_eq!(out.status.code(), Some(1), "{cmd} {bad:?}");
+        assert!(!out.stderr.is_empty(), "{cmd} {bad:?}: no diagnostic");
+    }
+    let (out, arrived) = run_recorded(
+        story_with_criteria(7, [false; 3]),
+        &["story", "check", "TST-1", "2", "2", "--version", "7"],
+    );
+    only_the_read(&arrived);
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("criterion 2 is named twice"), "{err}");
+}
+
 /// A 429 from the proxy is reported as `rate_limited`, never `internal`, so an agent waits and retries.
 #[test]
 fn a_rate_limit_is_reported_as_rate_limited() {
@@ -3990,7 +4190,7 @@ fn story_show_prints_the_urgent_line_after_the_first_line() {
     assert!(lines[0].contains(" ! [todo] Match"), "{text}");
     assert_eq!(lines[1], "  urgent · via epic ABC-40", "{text}");
     assert!(lines[2].starts_with("  kind: Story"), "{text}");
-    assert_eq!(lines[3], "  [ ] It works", "{text}");
+    assert_eq!(lines[3], "  1. [ ] It works", "{text}");
     assert_eq!(lines.len(), 4, "{text}");
 }
 
