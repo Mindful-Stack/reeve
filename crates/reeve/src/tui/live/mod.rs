@@ -1,6 +1,7 @@
 //! The event stream: connect, resume with the last event id, reconnect with backoff, and
 //! after any entry or (re)connect ask the board to refetch, debounced as the web client is (`web/src/lib/events.svelte.ts`:
 //! 500 ms after the last change, at most 5 s after the first of a burst).
+use crate::terminal;
 use crate::tui::effect::{Effect, Ended, StreamEvent};
 use crate::tui::generation::Gen;
 use crate::tui::note::{Note, Out};
@@ -146,7 +147,7 @@ impl State {
             ""
         };
         self.override_for = (e.action == "override").then(|| k.clone());
-        let text = format!("{k} {}{tag} · {who}", e.text);
+        let text = format!("{k} {}{tag} · {who}", terminal::line(&e.text));
         self.ticker = Some(Ticker { text, at: now });
         // The mark is on the entry's story until the next entry, whatever that entry is about.
         self.last_changed = if e.entity_type == "story" {
@@ -429,6 +430,16 @@ mod tests {
                 "moved to in progress, now owned by ann@example.com"
             ),
             "ABC-1 moved to in progress, now owned by ann@example.com · anna"
+        );
+    }
+
+    /// Codex on PR #111: the server's words carry text people wrote, such as a promise's recipient, and the ticker
+    /// is one row. Catches a newline or control character in the words reaching the status line unescaped.
+    #[test]
+    fn the_ticker_keeps_the_servers_words_on_one_line() {
+        assert_eq!(
+            ticker_after("story", "ABC-1", "promised to Acme\nNorth\u{1b}[2J"),
+            "ABC-1 promised to Acme\\nNorth\\u{1b}[2J · anna"
         );
     }
 
