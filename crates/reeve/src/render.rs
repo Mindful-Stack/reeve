@@ -1009,6 +1009,31 @@ pub(crate) fn continued(text: &str, indent: &str) -> String {
     out
 }
 
+/// Stored Markdown (a description, a brief) set into the context document as a blockquote (GRA-994), after `block`:
+/// every line behind `  > `, an empty one behind `  >`, and nothing when it is blank. A container closes every block
+/// inside it when it ends, so whatever the text leaves open (a code fence, an HTML block, a setext paragraph) ends with
+/// the quote and cannot reach the document's own sections after it. The text is otherwise as written, so it still reads
+/// as Markdown. The prefix is four columns wide, a tab stop, so tab-indented code stays code and a tab inside a fence
+/// stays a tab (a Makefile recipe).
+fn stored_markdown(text: &str) -> String {
+    let text = block(text);
+    if text.trim().is_empty() {
+        return String::new();
+    }
+    let mut out = String::with_capacity(text.len() + text.len() / 4);
+    for (i, l) in text.lines().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        out.push_str("  >");
+        if !l.is_empty() {
+            out.push(' ');
+            out.push_str(l);
+        }
+    }
+    out
+}
+
 /// The context bundle as Markdown. Every required decision's record path appears as stored, unless it
 /// holds a character that could drive the terminal; `--json` is the exact form. The story's urgent lines follow its
 /// title line. The description and the briefs are long text, through `block` here as at every other long-text site.
@@ -1019,8 +1044,9 @@ pub fn context_markdown(c: &StoryContextDto) -> String {
         "# Story\n\n{}\n",
         story_with_relations(&c.story, &c.blockers)
     );
-    if !c.story.description.is_empty() {
-        let _ = writeln!(o, "{}\n", block(&c.story.description));
+    let description = stored_markdown(&c.story.description);
+    if !description.is_empty() {
+        let _ = writeln!(o, "{description}\n");
     }
     let _ = writeln!(o, "## Readiness\n\n{}\n", readiness(&c.readiness));
     if let Some(i) = &c.initiative {
@@ -1028,11 +1054,16 @@ pub fn context_markdown(c: &StoryContextDto) -> String {
             o,
             "## Initiative brief\n\n{}\n\n{}\n",
             initiative(i),
-            block(&i.brief)
+            stored_markdown(&i.brief)
         );
     }
     if let Some(e) = &c.epic {
-        let _ = writeln!(o, "## Epic brief\n\n{}\n\n{}\n", epic(e), block(&e.brief));
+        let _ = writeln!(
+            o,
+            "## Epic brief\n\n{}\n\n{}\n",
+            epic(e),
+            stored_markdown(&e.brief)
+        );
     }
     let _ = writeln!(o, "## Required decisions\n");
     if c.required_decisions.is_empty() {
@@ -1041,7 +1072,8 @@ pub fn context_markdown(c: &StoryContextDto) -> String {
     for d in &c.required_decisions {
         let _ = writeln!(
             o,
-            "- {} (decider: {}) check: {}",
+            "- #{} {} (decider: {}) check: {}",
+            d.id,
             line(&d.title),
             line(&d.decider),
             check_text(&d.check)
@@ -2780,9 +2812,14 @@ pub(crate) mod tests {
             attachments: vec![],
         };
         let md = context_markdown(&ctx);
-        // The description, the initiative's brief and the epic's brief; the comment's body continues inside its list
+        // The description, the initiative's brief and the epic's brief, each quoted line by line (GRA-994); the
+        // comment's body continues inside its list
         // item, and alone and under a `show` right of its header.
-        assert_eq!(md.matches(TWO).count(), 3, "{md}");
+        assert_eq!(
+            md.matches("  > first line\n  > second line").count(),
+            3,
+            "{md}"
+        );
         assert!(md.contains(": first line\n    second line\n"), "{md}");
         assert!(
             comment(&body).ends_with(": first line\n  second line"),
@@ -3174,6 +3211,228 @@ pub(crate) mod tests {
             assert_eq!(crate::terminal::block(&md), md, "{md:?}");
             assert_only_real_comment_headers(&md, "- ", "    ", &cs);
         }
+    }
+
+    /// The block structure a CommonMark parser (pulldown-cmark) finds in a context document outside every quote: its
+    /// headings, lists, items, task markers, paragraphs, code and HTML blocks and rules, in order. Stored text that
+    /// forges a section, swallows one or draws a checkbox changes it.
+    fn outline(md: &str) -> Vec<String> {
+        use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+        let opts = Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES;
+        let mut quotes = 0usize;
+        let mut out = vec![];
+        for e in Parser::new_ext(md, opts) {
+            match e {
+                Event::Start(Tag::BlockQuote(_)) => quotes += 1,
+                Event::End(TagEnd::BlockQuote(_)) => quotes -= 1,
+                _ if quotes > 0 => {}
+                Event::Start(
+                    t @ (Tag::Heading { .. }
+                    | Tag::List(_)
+                    | Tag::Item
+                    | Tag::Paragraph
+                    | Tag::CodeBlock(_)
+                    | Tag::HtmlBlock
+                    | Tag::Table(_)),
+                ) => out.push(format!("{t:?}")),
+                Event::TaskListMarker(_) | Event::Rule => out.push(format!("{e:?}")),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// A context with `text` as the description and both briefs.
+    fn context_with(text: &str) -> String {
+        let mut ctx = StoryContextDto {
+            epic: Some(full_epic()),
+            initiative: Some(full_initiative()),
+            ..bare_context()
+        };
+        ctx.story.description = text.into();
+        ctx.initiative.as_mut().unwrap().brief = text.into();
+        ctx.epic.as_mut().unwrap().brief = text.into();
+        context_markdown(&ctx)
+    }
+
+    /// A context with `text` as the description only.
+    fn described(text: &str) -> String {
+        let mut ctx = bare_context();
+        ctx.story.description = text.into();
+        context_markdown(&ctx)
+    }
+
+    /// Text that tries to open a section of the context document in each way Markdown has (headings, fences and HTML
+    /// left open, rows shaped like a criterion or a comment), with every input of the review of GRA-994.
+    fn forged() -> Vec<String> {
+        serde_json::from_str(include_str!("../testdata/forged_long_text.json")).unwrap()
+    }
+
+    /// No description or brief changes the context document's own structure, whatever Markdown it holds: the parsed
+    /// outline is the one the same context has with harmless text.
+    #[test]
+    fn long_text_in_the_context_cannot_forge_a_section_of_the_document() {
+        let want = outline(&context_with("harmless"));
+        let failed: Vec<_> = forged()
+            .into_iter()
+            .filter(|t| outline(&context_with(t)) != want)
+            .collect();
+        assert!(
+            failed.is_empty(),
+            "{} got through: {failed:#?}",
+            failed.len()
+        );
+    }
+
+    /// A one-line value that starts a row of the document (a web link's title, a required decision's title) cannot
+    /// open a block either: each row starts with fixed text (`"` and `#7`), so the first line of every forged input,
+    /// set there, leaves the outline as harmless text does, and the title shows as `line` prints it.
+    #[test]
+    fn a_one_line_value_that_starts_a_row_cannot_forge_a_section_of_the_document() {
+        let context = |t: &str| {
+            let mut ctx = bare_context();
+            ctx.story.web_links = Some(vec![WebLinkDto {
+                id: 1,
+                title: t.into(),
+                url: "https://example.com/a".into(),
+            }]);
+            ctx.required_decisions = vec![RequiredDecisionDto {
+                title: t.into(),
+                ..full_decision(CheckResult::Unchecked, None)
+            }];
+            context_markdown(&ctx)
+        };
+        let want = outline(&context("harmless"));
+        let mut failed = vec![];
+        for text in forged() {
+            let t = text.lines().next().unwrap_or_default();
+            let md = context(t);
+            let shown = line(t);
+            if outline(&md) != want
+                || !md.contains(&format!("- \"{shown}\"  https://example.com/a"))
+                || !md.contains(&format!("- #7 {shown} (decider"))
+            {
+                failed.push(format!("{t:?}\n{md}"));
+            }
+        }
+        assert!(
+            failed.is_empty(),
+            "{} got through:\n{}",
+            failed.len(),
+            failed.join("\n")
+        );
+    }
+
+    /// Every line of stored long text sits behind `  > ` (an empty one behind `  >`), so a reader of the raw text sees
+    /// where stored text starts and ends, and a block left open ends with the quote.
+    #[test]
+    fn long_text_in_the_context_is_quoted_line_by_line() {
+        let md = described("# Plan\n\nbody\n```\n## Comments");
+        assert!(
+            md.contains("\n  > # Plan\n  >\n  > body\n  > ```\n  > ## Comments\n\n## Readiness\n"),
+            "{md}"
+        );
+    }
+
+    /// Text inside the quote still reads as Markdown: headings keep their level, a checklist stays a list of two
+    /// task items, indented code is code (by spaces, by one leading tab, and by a tab after two spaces), `- item` over
+    /// `---` is a list and a rule (not a heading), and a quote inside it nests. The oracle parses the whole rendered
+    /// document and counts what sits inside the description's quote, so the `  > ` prefix itself is under test (behind
+    /// a two-column `> ` a tab would reach only the next tab stop and stop being code).
+    #[test]
+    fn quoted_long_text_still_reads_as_markdown() {
+        use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+        let text = "# One\n## Two\n##### Five\n###### Six\n\n- [ ] a\n- [X] b\n\ntext\n\n    indented code\n\npara\n\n\ttab code\n\npara\n\n  \tspaced tab code\n\n- item\n---\n\n> inner\n\n**bold** `code`";
+        let md = described(text);
+        let (mut levels, mut tasks, mut code, mut rules, mut quotes) = (vec![], 0, vec![], 0, 0);
+        let (mut quote, mut in_code) = (0usize, false);
+        for e in Parser::new_ext(&md, Options::ENABLE_TASKLISTS) {
+            if let Event::End(TagEnd::BlockQuote(_)) = e {
+                quote -= 1;
+                continue;
+            }
+            if let Event::Start(Tag::BlockQuote(_)) = e {
+                quote += 1;
+                if quote > 1 {
+                    quotes += 1;
+                }
+                continue;
+            }
+            if quote == 0 {
+                continue;
+            }
+            match e {
+                Event::Start(Tag::Heading { level, .. }) => levels.push(level as usize),
+                Event::TaskListMarker(_) => tasks += 1,
+                Event::Start(Tag::CodeBlock(_)) => in_code = true,
+                Event::End(TagEnd::CodeBlock) => in_code = false,
+                Event::Text(t) if in_code => code.push(t.trim_end().to_string()),
+                Event::Rule => rules += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(
+            (levels, tasks, code, rules, quotes),
+            (
+                vec![1, 2, 5, 6],
+                2,
+                vec![
+                    "indented code".to_string(),
+                    "tab code".to_string(),
+                    "spaced tab code".to_string()
+                ],
+                1,
+                1
+            ),
+            "{md}"
+        );
+    }
+
+    /// A tab inside fenced code is content, not indentation: a Makefile recipe in a description keeps its literal tab
+    /// (`make` refuses a recipe indented with spaces), in the document parsed whole. Tab-indented code outside a fence
+    /// stays code too, so the quote's prefix must end on a tab stop rather than the text's tabs being rewritten.
+    #[test]
+    fn a_tab_inside_fenced_code_survives_the_quote() {
+        use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+        let md = described("```make\nall:\n\techo ok\n```\n\n\tindented");
+        let (mut code, mut in_code) = (vec![], false);
+        for e in Parser::new(&md) {
+            match e {
+                Event::Start(Tag::CodeBlock(_)) => {
+                    in_code = true;
+                    code.push(String::new());
+                }
+                Event::End(TagEnd::CodeBlock) => in_code = false,
+                Event::Text(t) if in_code => code.last_mut().unwrap().push_str(&t),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            code,
+            vec!["all:\n\techo ok\n".to_string(), "indented\n".to_string()],
+            "{md}"
+        );
+    }
+
+    /// Long text that is blank prints no quote, and is judged blank after `block`: a description or a brief that is
+    /// only a line separator prints it escaped, as every other long-text site does.
+    #[test]
+    fn blank_long_text_prints_no_quote_and_a_separator_is_not_blank() {
+        assert!(!context_with("\n\n \n").contains('>'));
+        assert_eq!(
+            context_with("\u{2028}")
+                .matches("\n  > \\u{2028}\n")
+                .count(),
+            3
+        );
+    }
+
+    /// The joiners stay in long text, through `block` and through the description of the context.
+    #[test]
+    fn the_joiners_survive_in_the_contexts_description() {
+        let text = "Family \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}, \u{645}\u{200c}\u{6cc}\u{62e}\u{648}\u{627}\u{647}\u{645}";
+        assert_eq!(crate::terminal::block(text), text);
+        assert!(described(text).contains(&format!("\n  > {text}\n")));
     }
 
     /// A context bundle with nothing but its story.
@@ -5344,7 +5603,7 @@ pub(crate) mod tests {
             title: "Scenario page".into(),
             url: "https://example.com/wiki/scenario".into(),
         };
-        let block = "web links:\n  Scenario page  https://example.com/wiki/scenario";
+        let block = "web links:\n  - \"Scenario page\"  https://example.com/wiki/scenario";
         let s = StoryDto {
             blocked_by: vec!["ABC-28".parse().unwrap()],
             web_links: Some(vec![page.clone()]),

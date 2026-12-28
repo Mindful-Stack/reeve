@@ -45,6 +45,7 @@ tokio = { workspace = true, features = ["net", "time", "macros", "rt-multi-threa
 sqlx.workspace = true
 reeve-testdb.workspace = true
 portable-pty = "0.9"
+pulldown-cmark = { version = "0.13", default-features = false }
 
 # `MasterPty::get_termios` returns portable-pty's nix type: the version portable-pty 0.9 uses, with `term`.
 [target.'cfg(unix)'.dev-dependencies]

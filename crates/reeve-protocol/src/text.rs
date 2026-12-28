@@ -5,7 +5,7 @@
 /// Whether `c` cannot stand in a one-line value: a control character (Unicode category Cc: NUL, ESC, a line break, a
 /// tab and the rest), a line or paragraph separator (U+2028, U+2029) or a bidirectional control (U+061C, U+200E,
 /// U+200F, U+202A to U+202E, U+2066 to U+2069). Such text can drive a terminal, start a line of its own, or reorder
-/// what a reader sees. The CLI escapes exactly these characters on output (`terminal::line`).
+/// what a reader sees. The CLI escapes these characters on output (`terminal::line`), and the invisible ones too.
 pub fn is_off_the_line(c: char) -> bool {
     c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') || is_direction_control(c)
 }

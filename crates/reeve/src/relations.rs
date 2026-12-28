@@ -97,8 +97,9 @@ pub fn listing(v: &LinkListingDto) -> String {
     }
 }
 
-/// The `web links:` block: one line per web link, title then URL, oldest first as the server sent them, each with
-/// its control characters escaped (`terminal::line`). None when there are none. Every text form of a web link is
+/// The `web links:` block: one list item per web link, its title in quotes, then its URL, oldest first as the server
+/// sent them, each escaped by `terminal::line`. The item starts with fixed text, so a title cannot open a heading, a
+/// fence, a task or an HTML block of the context document (GRA-994). None when there are none. Every text form of a web link is
 /// this block: `link ls`, `show`, `story context` and the answers of `link add --url` and `link rm --url`.
 pub fn web_links(links: &[WebLinkDto]) -> Option<String> {
     if links.is_empty() {
@@ -106,7 +107,7 @@ pub fn web_links(links: &[WebLinkDto]) -> Option<String> {
     }
     let mut out = String::from("web links:");
     for l in links {
-        let _ = write!(out, "\n  {}  {}", line(&l.title), line(&l.url));
+        let _ = write!(out, "\n  - \"{}\"  {}", line(&l.title), line(&l.url));
     }
     Some(out)
 }
@@ -152,7 +153,7 @@ mod tests {
             ])
             .as_deref(),
             Some(
-                "web links:\n  Scenario page  https://example.com/wiki/scenario\n  Board  http://example.com/board"
+                "web links:\n  - \"Scenario page\"  https://example.com/wiki/scenario\n  - \"Board\"  http://example.com/board"
             )
         );
     }
@@ -169,7 +170,7 @@ mod tests {
             )])
             .as_deref(),
             Some(
-                "web links:\n  Report\\u{1b}[2J\\u{1b}[Hfake\\noutput\\ttab\\u{0}\\u{9b}K\\u{7f}  http://example.com/a\\u{1b}]0;x\\u{7}\\r"
+                "web links:\n  - \"Report\\u{1b}[2J\\u{1b}[Hfake\\noutput\\ttab\\u{0}\\u{9b}K\\u{7f}\"  http://example.com/a\\u{1b}]0;x\\u{7}\\r"
             )
         );
     }
@@ -180,7 +181,7 @@ mod tests {
     fn a_line_separator_or_a_bidirectional_control_is_printed_escaped() {
         assert_eq!(
             web_links(&[web(1, "Report\u{202e}gnp.exe", "https://example.com/a")]).as_deref(),
-            Some("web links:\n  Report\\u{202e}gnp.exe  https://example.com/a")
+            Some("web links:\n  - \"Report\\u{202e}gnp.exe\"  https://example.com/a")
         );
     }
 
@@ -223,7 +224,7 @@ mod tests {
         };
         assert_eq!(
             listing(&both),
-            "relations:\n  follows  ■ ABC-5 Billing\nweb links:\n  Board  http://example.com/board"
+            "relations:\n  follows  ■ ABC-5 Billing\nweb links:\n  - \"Board\"  http://example.com/board"
         );
         let only_web = LinkListingDto {
             links: vec![],
@@ -231,7 +232,7 @@ mod tests {
         };
         assert_eq!(
             listing(&only_web),
-            "web links:\n  Board  http://example.com/board"
+            "web links:\n  - \"Board\"  http://example.com/board"
         );
         let none = LinkListingDto {
             links: vec![],
