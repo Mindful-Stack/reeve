@@ -149,6 +149,37 @@ impl StoryRepo for PgPlanningRepo {
             .map(|c| RepoError::Conflict { current: c })
             .unwrap_or(RepoError::NotFound))
     }
+    async fn lock_open_stories_in(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        epic: &Key,
+    ) -> Result<Vec<Key>, RepoError> {
+        let keys: Vec<String> = sqlx::query_scalar(
+            "SELECT key FROM stories WHERE epic_key = $1 AND delivery <> 'done' ORDER BY key COLLATE \"C\" FOR NO KEY UPDATE",
+        )
+        .bind(epic.to_string())
+        .fetch_all(&mut **tx)
+        .await?;
+        Ok(keys.iter().map(|k| key(k)).collect())
+    }
+    async fn move_stories_in(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        keys: &[Key],
+        epic: &Key,
+        now: DateTime<Utc>,
+    ) -> Result<(), RepoError> {
+        let keys: Vec<String> = keys.iter().map(ToString::to_string).collect();
+        sqlx::query(
+            "UPDATE stories SET epic_key=$2, version=version+1, updated_at=$3 WHERE key = ANY($1)",
+        )
+        .bind(keys)
+        .bind(epic.to_string())
+        .bind(now)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
     async fn todo_column_for_update(
         &self,
         tx: &mut Transaction<'_, Postgres>,

@@ -616,6 +616,7 @@ impl Handlers {
             e.brief().into(),
             discovery_mark(c, complete),
             e.external_ref().map(String::from),
+            e.closing().cloned(),
             e.version(),
         );
         let mut tx = self.pool.begin().await?;

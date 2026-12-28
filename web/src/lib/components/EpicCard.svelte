@@ -9,12 +9,13 @@
 	import PromiseChip from './PromiseChip.svelte';
 	import { urgentLine } from '#lib/urgency.ts';
 	import { epicStatus, type EpicCounts } from '#lib/initiative.ts';
+	import { closedWords } from '#lib/epic.ts';
 
 	let {
 		epic,
 		counts: c,
 		waiting
-	}: { epic: Pick<Epic, 'key' | 'title' | 'urgent_mark' | 'urgent_sources' | 'promise'>; counts: EpicCounts; waiting: string | null } = $props();
+	}: { epic: Pick<Epic, 'key' | 'title' | 'urgent_mark' | 'urgent_sources' | 'promise'> & { closed?: Epic['closed'] }; counts: EpicCounts; waiting: string | null } = $props();
 
 	const pct = $derived(c.total ? Math.round((c.done / c.total) * 100) : 0);
 </script>
@@ -22,6 +23,7 @@
 <li class="epic-card">
 	<a class="epic-title" href="/epics/{encodeURIComponent(epic.key)}">{epic.title}</a>
 	<span class="muted line"><span class="key"><Glyph level="epic" />{epic.key}</span> · {c.total} {c.total === 1 ? 'story' : 'stories'}</span>
+	{#if epic.closed}<span class="muted line">Closed · {closedWords(epic.closed)}</span>{/if}
 	<span class="line"
 		><StatusDot tone={waiting || c.needCriteria > 0 ? 'warn' : c.total === 0 ? 'muted' : 'ready'} label={epicStatus(c, waiting)} /></span
 	>

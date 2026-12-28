@@ -1,6 +1,7 @@
 // Pure helpers for the epic page: the decisions its status strip names.
 // Readiness and blocking come from server data only (kb/ADR-0027 R1/R3).
-import type { Epic, RequiredDecision, StoryWithReadiness } from '#lib/api/types.ts';
+import type { Epic, EpicClosing, RequiredDecision, StoryWithReadiness } from '#lib/api/types.ts';
+import type { PickerOption } from '#lib/picker.ts';
 import { blocking } from '#lib/decisions.ts';
 
 /** The blocking decisions on the epic itself, then those on its initiative (which hold up every epic under it), each
@@ -31,4 +32,22 @@ export function pollsChecks(
 	const mine = new Set([epic.key, ...stories.map((s) => s.story.key)]);
 	if (epic.initiative) mine.add(epic.initiative);
 	return [...onEpic, ...underInitiative].some((d) => mine.has(d.on) && !!d.record && !d.closed);
+}
+
+/** How an epic was closed, in a few words: `completed`, `dropped` or `merged into <key>` (GRA-570). */
+export function closedWords(c: EpicClosing): string {
+	return c.resolution === 'merged' ? `merged into ${c.merged_into}` : c.resolution;
+}
+
+/** The epics a picker or a filter offers: the open ones. A closed epic (GRA-570) takes no story and is found by key. */
+export function openEpics(epics: Epic[]): Epic[] {
+	return epics.filter((e) => !e.closed);
+}
+
+/** A story's Epic picker (GRA-570): the open epics, and its own epic marked "(closed)" when that one is closed, since
+ *  keeping it changes nothing. */
+export function epicOptions(epics: readonly Epic[], current?: string | null): readonly PickerOption[] {
+	return epics
+		.filter((e) => !e.closed || e.key === current)
+		.map((e) => ({ value: e.key, label: `${e.key} ${e.title}${e.closed ? ' (closed)' : ''}` }));
 }

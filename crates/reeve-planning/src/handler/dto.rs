@@ -60,6 +60,12 @@ impl From<&Epic> for EpicDto {
             }),
             external_ref: e.external_ref().map(str::to_owned),
             version: e.version(),
+            closed: e.closing().map(|c| reeve_protocol::EpicClosingDto {
+                at: c.at,
+                by: c.by.clone(),
+                resolution: c.resolution,
+                merged_into: c.merged_into.clone(),
+            }),
             urgent_mark: None,
             urgent_sources: vec![],
             promise: None,

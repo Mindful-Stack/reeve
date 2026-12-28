@@ -50,6 +50,7 @@ fn words(action: &str, payload: &Value) -> Option<String> {
         "urgent_marked" => "marked urgent".into(),
         "urgent_cleared" => "cleared the urgent mark".into(),
         "urgent_renewed" => "renewed the urgent mark".into(),
+        "closed" => epic_closed(payload)?,
         _ => return None,
     })
 }
@@ -133,6 +134,19 @@ fn edit_move(payload: &Value) -> Option<String> {
         (None, Some(to)) => Some(format!("edited and moved to {level} {to}")),
         (Some(from), None) => Some(format!("edited and taken out of {level} {from}")),
         (None, None) => None,
+    }
+}
+
+/// A `closed` entry that closed an epic (kb/ADR-0036): how it ended, and for a merge the epic it went into. None for
+/// a sprint's or a decision's `closed`, whose payloads carry no resolution, so they read as the plain action.
+fn epic_closed(payload: &Value) -> Option<String> {
+    match field(payload, "resolution")? {
+        r @ ("completed" | "dropped") => Some(format!("closed as {r}")),
+        "merged" => Some(field(payload, "merged_into").map_or_else(
+            || "merged into another epic".into(),
+            |into| format!("merged into epic {into}"),
+        )),
+        _ => None,
     }
 }
 
@@ -256,6 +270,31 @@ mod tests {
                 "edited and taken out of epic ABC-3",
             ),
             ("edited", json!({"fields": ["title"]}), "edited"),
+            (
+                "closed",
+                json!({"resolution": "completed"}),
+                "closed as completed",
+            ),
+            (
+                "closed",
+                json!({"resolution": "dropped"}),
+                "closed as dropped",
+            ),
+            (
+                "closed",
+                json!({"resolution": "merged", "merged_into": "ABC-9", "moved": ["ABC-7"]}),
+                "merged into epic ABC-9",
+            ),
+            (
+                "closed",
+                json!({"reason": "x", "kind": "withdrawn"}),
+                "closed",
+            ),
+            (
+                "reopened",
+                json!({"was": {"resolution": "completed"}}),
+                "reopened",
+            ),
             (
                 "moved",
                 json!({"from": "todo", "to": "in_progress", "owner": "ann@example.com"}),

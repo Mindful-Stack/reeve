@@ -271,6 +271,10 @@ impl Handlers {
                 current: cur.version(),
             });
         }
+        if let Some(b) = &brief {
+            cur.takes_brief(b)
+                .map_err(|r| HandlerError::Refused(vec![r]))?;
+        }
         let ini = initiative.unwrap_or(cur.initiative().cloned());
         if let Some(ik) = &ini {
             self.ports.initiatives.get_initiative(ik).await?;
@@ -316,6 +320,7 @@ impl Handlers {
             next.brief().into(),
             cur.discovery().cloned(),
             r,
+            cur.closing().cloned(),
             cur.version(),
         );
         self.ports
@@ -340,6 +345,7 @@ impl Handlers {
             next.brief().into(),
             next.discovery().cloned(),
             next.external_ref().map(String::from),
+            next.closing().cloned(),
             version + 1,
         );
         Ok((written, moved))
@@ -399,11 +405,116 @@ impl Handlers {
         Ok(dto)
     }
 
+    /// Closes an epic as `how` says (kb/ADR-0036), and answers it as this write left it with the open stories a merge
+    /// moved, each with its own `edited` entry. The rules are `Epic::close`'s; this locks, lists, writes and logs.
+    /// Takes no version: the close raises it, so an edit holding the old one is a conflict.
+    pub async fn close_epic(
+        &self,
+        c: &Ctx,
+        key: &Key,
+        how: Closing,
+    ) -> Result<(Epic, Vec<Key>), HandlerError> {
+        let mut tx = self.pool.begin().await?;
+        let named: Vec<Key> = std::iter::once(key.clone())
+            .chain(how.merged_into().cloned())
+            .collect();
+        let locked = self.ports.epics.lock_epics_in(&mut tx, &named).await?;
+        let find = |k: &Key| locked.iter().find(|e| e.key() == k);
+        let cur = find(key).ok_or(HandlerError::NotFound)?;
+        let into = match how.merged_into() {
+            Some(k) => Some(find(k).ok_or(HandlerError::NotFound)?),
+            None => None,
+        };
+        // Locked FOR NO KEY UPDATE in byte key order, as every write that locks several stories takes them, so a merge
+        // deadlocks with none of them; answered in key-number order.
+        let mut open = self
+            .ports
+            .stories
+            .lock_open_stories_in(&mut tx, key)
+            .await?;
+        open.sort_by_key(Key::number);
+        let closing = match cur.close(&how, into, open.clone(), &c.actor, c.now) {
+            Ok(Some(closing)) => closing,
+            Ok(None) => return Ok((cur.clone(), vec![])),
+            Err(CloseRefused::IntoItself) => {
+                return Err(HandlerError::Validation(
+                    CloseRefused::IntoItself.to_string(),
+                ));
+            }
+            Err(CloseRefused::Refused(r)) => return Err(HandlerError::Refused(vec![r])),
+        };
+        let written = self
+            .ports
+            .epics
+            .set_closing(&mut tx, key, Some(&closing), c.now)
+            .await?;
+        let mut payload = closing_payload(&closing);
+        let mut entries = vec![];
+        if let Some(to) = &closing.merged_into
+            && !open.is_empty()
+        {
+            self.ports
+                .stories
+                .move_stories_in(&mut tx, &open, to, c.now)
+                .await?;
+            payload["moved"] =
+                serde_json::json!(open.iter().map(ToString::to_string).collect::<Vec<_>>());
+            let edited = serde_json::json!({
+                "fields": ["epic"],
+                "from": {"epic": key.to_string()},
+                "to": {"epic": to.to_string()},
+            });
+            entries.extend(
+                open.iter()
+                    .map(|s| self.rec(c, "story", &s.to_string(), "edited", edited.clone())),
+            );
+        }
+        entries.push(self.rec(c, "epic", &key.to_string(), "closed", payload));
+        // Recorded last, after every row lock: the activity log's lock is held to commit, and a close holding it while
+        // it waited on a story could deadlock with an edit holding that story and waiting for the log.
+        for entry in entries {
+            self.activity.record(&mut tx, entry).await?;
+        }
+        tx.commit().await?;
+        Ok((written, open))
+    }
+
+    /// Reopens a closed epic (kb/ADR-0036 R5): clears its closing and logs what it was. An open epic is answered as it
+    /// is, with nothing written. The stories a merge moved stay where they went.
+    pub async fn reopen_epic(&self, c: &Ctx, key: &Key) -> Result<Epic, HandlerError> {
+        let mut tx = self.pool.begin().await?;
+        let cur = self
+            .ports
+            .epics
+            .lock_epics_in(&mut tx, std::slice::from_ref(key))
+            .await?
+            .pop()
+            .ok_or(HandlerError::NotFound)?;
+        let Some(was) = cur.reopen() else {
+            return Ok(cur);
+        };
+        let entry = serde_json::json!({"was": closing_payload(was)});
+        let written = self
+            .ports
+            .epics
+            .set_closing(&mut tx, key, None, c.now)
+            .await?;
+        self.activity
+            .record(
+                &mut tx,
+                self.rec(c, "epic", &key.to_string(), "reopened", entry),
+            )
+            .await?;
+        tx.commit().await?;
+        Ok(written)
+    }
+
     /// Every epic (of one initiative when given) with its urgency, from one `REPEATABLE READ READ ONLY` snapshot in a
-    /// fixed number of statements.
+    /// fixed number of statements; a closed epic only when `include_closed`.
     pub async fn epic_dtos(
         &self,
         initiative: Option<&Key>,
+        include_closed: bool,
         now: DateTime<Utc>,
     ) -> Result<Vec<EpicDto>, HandlerError> {
         let mut tx = self
@@ -413,7 +524,11 @@ impl Handlers {
         let out = async {
             let urg = self.urgency_in(&mut tx, now).await?;
             let clock = self.promise_clock_in(&mut tx, now).await?;
-            let epics = self.ports.epics.list_epics_in(&mut tx, initiative).await?;
+            let epics = self
+                .ports
+                .epics
+                .list_epics_in(&mut tx, initiative, include_closed)
+                .await?;
             let keys: Vec<Key> = epics.iter().map(|e| e.key().clone()).collect();
             let promises = self
                 .ports
@@ -442,4 +557,13 @@ pub(super) fn epic_dto_of(
     (dto.urgent_mark, dto.urgent_sources) = urgent_fields(urg, e.key());
     dto.promise = epic_promise_field(promise, clock);
     dto
+}
+
+/// What a `closed` entry, and a `reopened` entry's `was`, say of a closing: its resolution and the epic a merge went into.
+fn closing_payload(c: &EpicClosing) -> serde_json::Value {
+    let mut payload = serde_json::json!({"resolution": c.resolution.as_str()});
+    if let Some(t) = &c.merged_into {
+        payload["merged_into"] = serde_json::json!(t.to_string());
+    }
+    payload
 }

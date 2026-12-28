@@ -11,6 +11,16 @@ const row = (key: string, rank: number, opts: { epic?: string; kind?: Story['kin
 	return withReadiness({ key, rank, title: key, kind: opts.kind ?? 'story', epic: opts.epic ?? null, delivery: 'todo' }, reasons);
 };
 
+describe('groupBacklog and closed epics (GRA-570)', () => {
+	const closed = { at: '2026-12-26T09:00:00Z', by: 'a@example.com', resolution: 'completed' as const, merged_into: null };
+	const epics = [epicDto({ key: 'E-1' }), epicDto({ key: 'E-2', closed }), epicDto({ key: 'E-3', closed })];
+	it('lists a closed epic only under the rows it holds, so its done stories are not "Epic not loaded"', () => {
+		const b = groupBacklog([], [], epics, [withReadiness({ key: 'S-1', epic: 'E-2', delivery: 'done', resolution: 'completed' })], { todo: false });
+		expect(b.sections.flatMap((s) => s.epics.map((e) => e.epic.key))).toEqual(['E-1', 'E-2']);
+		expect(b.orphans).toEqual([]);
+	});
+});
+
 describe('groupBacklog', () => {
 	const buckets = ['Now', 'Next'];
 	const initiatives = [ini('I-3', 'Next', 'Search'), ini('I-2', 'Next', 'Billing'), ini('I-1', 'Now', 'Onboarding')];

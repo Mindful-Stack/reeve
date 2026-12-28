@@ -135,7 +135,8 @@
 			const [q, i, e] = await Promise.all([
 				unwrap(api.GET('/api/v1/decisions/queue', { params: { query: { include_closed: true } } })),
 				unwrap(api.GET('/api/v1/initiatives')),
-				unwrap(api.GET('/api/v1/epics'))
+				// Closed epics too (GRA-570): a decision on one still links to its epic page.
+				unwrap(api.GET('/api/v1/epics', { params: { query: { include_closed: true } } }))
 			]);
 			if (seq !== latest) return; // a later toggle's reload owns the list
 			queue = q;

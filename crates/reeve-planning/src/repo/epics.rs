@@ -27,8 +27,44 @@ impl EpicRepo for PgPlanningRepo {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         initiative: Option<&Key>,
+        include_closed: bool,
     ) -> Result<Vec<Epic>, RepoError> {
-        Ok(sqlx::query(&format!("SELECT {EPIC_COLS} FROM epics WHERE ($1::text IS NULL OR initiative_key = $1) ORDER BY created_at, {BY_KEY_NUMBER}")).bind(initiative.map(|k| k.to_string())).fetch_all(&mut **tx).await?.iter().map(epic_from).collect())
+        Ok(sqlx::query(&format!("SELECT {EPIC_COLS} FROM epics WHERE ($1::text IS NULL OR initiative_key = $1) AND ($2 OR closed_at IS NULL) ORDER BY created_at, {BY_KEY_NUMBER}")).bind(initiative.map(|k| k.to_string())).bind(include_closed).fetch_all(&mut **tx).await?.iter().map(epic_from).collect())
+    }
+    async fn lock_epics_in(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        keys: &[Key],
+    ) -> Result<Vec<Epic>, RepoError> {
+        let keys: Vec<String> = keys.iter().map(ToString::to_string).collect();
+        Ok(sqlx::query(&format!(
+            "SELECT {EPIC_COLS} FROM epics WHERE key = ANY($1) ORDER BY key COLLATE \"C\" FOR NO KEY UPDATE"
+        ))
+        .bind(&keys)
+        .fetch_all(&mut **tx)
+        .await?
+        .iter()
+        .map(epic_from)
+        .collect())
+    }
+    async fn set_closing(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        key: &Key,
+        closing: Option<&EpicClosing>,
+        now: DateTime<Utc>,
+    ) -> Result<Epic, RepoError> {
+        let row = sqlx::query(&format!("UPDATE epics SET closed_at=$2, closed_by=$3, resolution=$4, merged_into=$5, version=version+1, updated_at=$6 WHERE key=$1 RETURNING {EPIC_COLS}"))
+            .bind(key.to_string())
+            .bind(closing.map(|c| c.at))
+            .bind(closing.map(|c| c.by.as_str()))
+            .bind(closing.map(|c| c.resolution.as_str()))
+            .bind(closing.and_then(|c| c.merged_into.as_ref().map(ToString::to_string)))
+            .bind(now)
+            .fetch_optional(&mut **tx)
+            .await?
+            .ok_or(RepoError::NotFound)?;
+        Ok(epic_from(&row))
     }
     async fn epic_keys_in(
         &self,

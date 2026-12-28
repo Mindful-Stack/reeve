@@ -11,9 +11,12 @@ use serde::Deserialize;
 pub(crate) struct EpicQuery {
     /// An initiative key or external reference. A reference that matches nothing yields an empty list, not 404.
     pub(crate) initiative: Option<KeyRef>,
+    /// Also list closed epics (GRA-570). Left out or false: open epics only.
+    #[serde(default)]
+    pub(crate) include_closed: bool,
 }
 
-/// `reeve epic ls`: every epic, of one initiative when given. Shared by `GET /api/v1/epics` and the MCP tool
+/// `reeve epic ls`: every open epic (closed ones too when asked), of one initiative when given. Shared by `GET /api/v1/epics` and the MCP tool
 /// `list_epics`. `q` is what the route takes: its query.
 pub(crate) async fn list_epics(
     state: &AppState,
@@ -28,7 +31,7 @@ pub(crate) async fn list_epics(
         };
     Ok(state
         .handlers
-        .epic_dtos(initiative.as_ref(), who.ctx.now)
+        .epic_dtos(initiative.as_ref(), q.include_closed, who.ctx.now)
         .await?)
 }
 

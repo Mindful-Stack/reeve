@@ -16,6 +16,22 @@ pub trait StoryRepo: Send + Sync {
         tx: &mut Transaction<'_, Postgres>,
         key: &Key,
     ) -> Result<Story, RepoError>;
+    /// The keys of `epic`'s stories that are not done, each locked FOR NO KEY UPDATE in byte key order (an epic's
+    /// close). Not FOR UPDATE: that conflicts with the key-share locks `story_blocks`' foreign-key checks take.
+    async fn lock_open_stories_in(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        epic: &Key,
+    ) -> Result<Vec<Key>, RepoError>;
+    /// Moves the stories `keys` names into `epic`, raising each version; writes no other column, so each row keeps the
+    /// lock `lock_open_stories_in` took.
+    async fn move_stories_in(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        keys: &[Key],
+        epic: &Key,
+        now: DateTime<Utc>,
+    ) -> Result<(), RepoError>;
     /// The stories matching `f` (every field but `goal` and `urgent`), on the caller's transaction: by delivery
     /// column, then rank, then key number; under `StorySort::Relevance` first by tier (the key `f.text` names, an
     /// external reference equal to the text in any case, a title match, the rest). `done` keeps every done story, those

@@ -259,6 +259,17 @@ pub struct DiscoveryMark {
     pub complete: bool,
 }
 
+/// `POST /epics/{key}/close` (GRA-570). `merged_into` names the epic a `merged` epic went into, and only then;
+/// `move_stories`, only with `merged`, moves the epic's open stories into it instead of refusing the close.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CloseEpic {
+    pub resolution: EpicResolution,
+    #[serde(default)]
+    pub merged_into: Option<KeyRef>,
+    #[serde(default)]
+    pub move_stories: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct BlockEdge {
     pub blocker: KeyRef,

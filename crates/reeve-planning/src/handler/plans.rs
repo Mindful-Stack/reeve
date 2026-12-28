@@ -197,6 +197,7 @@ impl Handlers {
         refuse_owner: &(dyn Fn(&str) -> Option<String> + Sync),
     ) -> Result<PlanApplied, HandlerError> {
         let refs = self.validate_plan(&p, refuse_owner).await?;
+        self.check_plan_epics_open(&p, &refs).await?;
         let id = p.id.trim();
         let idem = |name: &str| plan_key(id, name);
         let mut keys: HashMap<String, Key> = HashMap::new();
@@ -948,6 +949,45 @@ impl Handlers {
             }
         }
         Ok(())
+    }
+
+    /// A closed epic takes no story (kb/ADR-0036 R3), and a plan is refused for one before anything is written, as a
+    /// single create is (`epic_closed`). A story an earlier apply of this plan made is skipped, so a replay resumes
+    /// though its epic has closed since. A plan name is the epic an earlier apply made under it, if any.
+    async fn check_plan_epics_open(&self, p: &ApplyPlan, refs: &Refs) -> Result<(), HandlerError> {
+        let id = p.id.trim();
+        let mut checked: HashSet<Key> = HashSet::new();
+        let mut refused = vec![];
+        for s in &p.stories {
+            let Some(r) = &s.epic else { continue };
+            let keys = &self.ports.keys;
+            if keys
+                .find_by_idempotency(ItemType::Story, &plan_key(id, &s.name))
+                .await?
+                .is_some()
+            {
+                continue;
+            }
+            let epic = match refs.get(r, Some(ItemType::Epic)) {
+                Some(Target::Existing(_, k)) => Some(k),
+                Some(Target::Planned(_)) => {
+                    keys.find_by_idempotency(ItemType::Epic, &plan_key(id, r))
+                        .await?
+                }
+                None => None,
+            };
+            let Some(epic) = epic.filter(|e| checked.insert(e.clone())) else {
+                continue;
+            };
+            if let Err(r) = self.ports.epics.get_epic(&epic).await?.takes_stories() {
+                refused.push(r);
+            }
+        }
+        if refused.is_empty() {
+            Ok(())
+        } else {
+            Err(HandlerError::Refused(refused))
+        }
     }
 
     /// The existing item a reference names, of the wanted type (any type for a decision's target), or None.

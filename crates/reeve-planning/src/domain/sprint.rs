@@ -1140,6 +1140,7 @@ mod tests {
                 by: "dan".into(),
             }),
             None,
+            None,
             1,
         )
     }

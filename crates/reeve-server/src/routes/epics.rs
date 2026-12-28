@@ -6,6 +6,7 @@ use crate::{
     state::AppState,
 };
 use axum::{Json, extract::State};
+use reeve_planning::Closing;
 use reeve_protocol::*;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
@@ -60,6 +61,57 @@ async fn discovery(
     Ok(ok(s
         .handlers
         .epic_dto_as_written(&written, c.ctx().now)
+        .await?))
+}
+
+/// Closes the epic as completed, dropped or merged into another epic (kb/ADR-0036). Refused `epic_has_open_stories`,
+/// naming them, while it has stories that are not done, unless a merge asks to `move_stories` into the epic it names;
+/// refused `epic_closed` when it is closed another way or the epic it names is closed. Closing it again the same way
+/// changes nothing.
+#[utoipa::path(post, path = "/epics/{key}/close", params(("key" = String, Path)), request_body = CloseEpic, responses((status = 200, body = Response<EpicCloseAnswer>)))]
+async fn close(
+    State(s): State<AppState>,
+    c: Caller,
+    ApiPath(key): ApiPath<String>,
+    ApiJson(b): ApiJson<CloseEpic>,
+) -> Result<Json<Response<EpicCloseAnswer>>, AppError> {
+    let key = s.handlers.resolve_ref(&key, ItemType::Epic).await?;
+    let into =
+        crate::actions::resolve_opt(&s.handlers, b.merged_into.as_ref(), ItemType::Epic).await?;
+    let how = match (b.resolution, into, b.move_stories) {
+        (EpicResolution::Completed, None, false) => Closing::Completed,
+        (EpicResolution::Dropped, None, false) => Closing::Dropped,
+        (EpicResolution::Merged, Some(into), move_stories) => {
+            Closing::Merged { into, move_stories }
+        }
+        _ => {
+            return Err(AppError::Validation(
+                "a merged epic names the epic it went into in merged_into, and only a merge names one or moves stories"
+                    .into(),
+            ));
+        }
+    };
+    let ctx = c.ctx();
+    let (written, moved) = s.handlers.close_epic(&ctx, &key, how).await?;
+    // The epic as this close left it, never a later read another caller's reopen could fall before.
+    Ok(ok(EpicCloseAnswer {
+        epic: s.handlers.epic_dto_as_written(&written, ctx.now).await?,
+        moved,
+    }))
+}
+/// Reopens a closed epic (kb/ADR-0036 R5); reopening an open one changes nothing. Stories a merge moved stay where they went.
+#[utoipa::path(post, path = "/epics/{key}/reopen", params(("key" = String, Path)), responses((status = 200, body = Response<EpicDto>)))]
+async fn reopen(
+    State(s): State<AppState>,
+    c: Caller,
+    ApiPath(key): ApiPath<String>,
+) -> Result<Json<Response<EpicDto>>, AppError> {
+    let key = s.handlers.resolve_ref(&key, ItemType::Epic).await?;
+    let ctx = c.ctx();
+    let written = s.handlers.reopen_epic(&ctx, &key).await?;
+    Ok(ok(s
+        .handlers
+        .epic_dto_as_written(&written, ctx.now)
         .await?))
 }
 
@@ -138,5 +190,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(list, create))
         .routes(routes!(get, edit))
         .routes(routes!(discovery))
+        .routes(routes!(close))
+        .routes(routes!(reopen))
         .routes(routes!(findings))
 }

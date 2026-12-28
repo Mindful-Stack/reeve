@@ -98,6 +98,15 @@ pub fn reason(r: &Reason) -> String {
         Reason::SprintNotDraft => "only a draft sprint's goals can be removed".into(),
         Reason::SprintClosed => "the sprint is closed".into(),
         Reason::InteractiveOnly => "only an interactive user may do this".into(),
+        Reason::EpicHasOpenStories { stories } => format!(
+            "the epic has open stories: {}; finish or drop them, or merge with --into <EPIC> --move-stories",
+            stories
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Reason::EpicClosed { epic } => format!("epic {epic} is closed; reopen it first"),
     }
 }
 
@@ -278,10 +287,19 @@ pub fn initiative_show(i: &InitiativeDto) -> String {
     )
 }
 
-/// `epic` for `epic show`: with the urgent lines, then the promise line, after the first line, and the relations
-/// block and the web links block last.
+/// `epic` for `epic show`: with when and by whom it was closed, the urgent lines, then the promise line, after the
+/// first line, and the relations block and the web links block last.
 pub fn epic_show(e: &EpicDto) -> String {
-    let mut lines = urgent_lines(e.urgent_mark.as_ref(), &e.urgent_sources, &e.key);
+    let mut lines: Vec<String> = e
+        .closed
+        .iter()
+        .map(|c| format!("closed {} by {}", c.at.format("%Y-%m-%d"), line(&c.by)))
+        .collect();
+    lines.extend(urgent_lines(
+        e.urgent_mark.as_ref(),
+        &e.urgent_sources,
+        &e.key,
+    ));
     lines.extend(stale_hint(ItemType::Epic, e.urgent_mark.as_ref(), &e.key));
     lines.extend(e.promise.as_ref().map(promise::epic_line_text));
     with_block(
@@ -291,6 +309,25 @@ pub fn epic_show(e: &EpicDto) -> String {
         ),
         web_links(e.web_links.as_deref().unwrap_or(&[])),
     )
+}
+
+/// The answer to closing an epic (GRA-570): its line, then the stories the close moved into the epic it was merged
+/// into, when it moved any.
+pub fn epic_close_answer(c: &EpicCloseAnswer) -> String {
+    let into = c.epic.closed.as_ref().and_then(|x| x.merged_into.as_ref());
+    match into {
+        Some(into) if !c.moved.is_empty() => format!(
+            "{}\n  moved into {}: {}",
+            epic(&c.epic),
+            mark(Level::Epic, into),
+            c.moved
+                .iter()
+                .map(|k| mark(Level::Story, k))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        _ => epic(&c.epic),
+    }
 }
 
 /// The answer to marking an item urgent: its mark line (`!` after the key once the server counts it urgent), then
@@ -808,7 +845,18 @@ pub fn epic(e: &EpicDto) -> String {
             "open"
         }
     );
+    if let Some(c) = &e.closed {
+        let _ = write!(out, " closed: {}", closed_words(c));
+    }
     out
+}
+
+/// How an epic was closed, for its line: `completed`, `dropped` or `merged into <key>`.
+fn closed_words(c: &EpicClosingDto) -> String {
+    match &c.merged_into {
+        Some(k) => format!("merged into {}", mark(Level::Epic, k)),
+        None => c.resolution.as_str().into(),
+    }
 }
 
 /// Advisory findings under an initiative or an epic; empty when there are none.
@@ -1853,6 +1901,7 @@ pub(crate) mod tests {
             discovery_complete: None,
             external_ref: None,
             version: 1,
+            closed: None,
             urgent_mark: None,
             urgent_sources: vec![],
             promise: None,
@@ -1929,6 +1978,7 @@ pub(crate) mod tests {
             discovery_complete: None,
             external_ref: Some("SCRUM-480".into()),
             version: 1,
+            closed: None,
             urgent_mark: None,
             urgent_sources: vec![],
             promise: None,
@@ -2003,6 +2053,7 @@ pub(crate) mod tests {
             discovery_complete: None,
             external_ref: None,
             version: 1,
+            closed: None,
             urgent_mark: None,
             urgent_sources: vec![],
             promise: None,
@@ -2499,6 +2550,7 @@ pub(crate) mod tests {
             initiative: Some("ABC-3".parse().unwrap()),
             discovery_complete: Some(discovered()),
             external_ref: Some("SCRUM-480".into()),
+            closed: Some(closed_as(EpicResolution::Merged, Some("ABC-9"))),
             urgent_mark: Some(marked()),
             urgent_sources: vec![ref_("ABC-2", ItemType::Epic)],
             promise: Some(EpicPromiseDto {
@@ -2554,7 +2606,16 @@ pub(crate) mod tests {
                 "/promise/fact/to",
                 "/promise/fact/by",
                 "/links/0/item/title",
+                "/closed/by",
             ],
+        );
+        let answer = EpicCloseAnswer {
+            epic: e.clone(),
+            moved: vec!["ABC-7".parse().unwrap()],
+        };
+        assert_shown(
+            &assert_one_line(&answer, &Paths::none(), epic_close_answer),
+            &["/epic/title", "/epic/external_ref"],
         );
         assert_shown(
             &assert_one_line(&e, &Paths::none(), epic_promise_answer),
@@ -2585,6 +2646,75 @@ pub(crate) mod tests {
                 "/0/mark/by",
                 "/0/mark/reason",
             ],
+        );
+    }
+
+    fn closed_as(resolution: EpicResolution, merged_into: Option<&str>) -> EpicClosingDto {
+        EpicClosingDto {
+            at: chrono::Utc.with_ymd_and_hms(2026, 12, 26, 9, 0, 0).unwrap(),
+            by: "dan@example.com".into(),
+            resolution,
+            merged_into: merged_into.map(|k| k.parse().unwrap()),
+        }
+    }
+
+    /// GRA-570: a closed epic says how on its line, and `show` says when and by whom; the close's answer names the
+    /// stories it moved. Catches a closed epic printed like an open one, and a merge that hides where it went.
+    #[test]
+    fn a_closed_epic_says_how_on_its_line_and_when_and_by_whom_in_show() {
+        let open = epic_dto();
+        assert!(!epic(&open).contains("closed"), "{}", epic(&open));
+        let with = |c| EpicDto {
+            closed: Some(c),
+            ..epic_dto()
+        };
+        let done = with(closed_as(EpicResolution::Completed, None));
+        assert_eq!(epic(&done), format!("{} closed: completed", epic(&open)));
+        let dropped = with(closed_as(EpicResolution::Dropped, None));
+        assert_eq!(epic(&dropped), format!("{} closed: dropped", epic(&open)));
+        let merged = with(closed_as(EpicResolution::Merged, Some("ABC-9")));
+        assert_eq!(
+            epic(&merged),
+            format!(
+                "{} closed: merged into {}",
+                epic(&open),
+                mark(Level::Epic, "ABC-9".parse::<Key>().unwrap())
+            )
+        );
+        assert_eq!(
+            epic_show(&merged),
+            format!("{}\n  closed 2026-12-26 by dan@example.com", epic(&merged))
+        );
+        let answer = EpicCloseAnswer {
+            epic: merged.clone(),
+            moved: vec!["ABC-7".parse().unwrap(), "ABC-8".parse().unwrap()],
+        };
+        assert_eq!(
+            epic_close_answer(&answer),
+            format!(
+                "{}\n  moved into {}: {}, {}",
+                epic(&merged),
+                mark(Level::Epic, "ABC-9".parse::<Key>().unwrap()),
+                mark(Level::Story, "ABC-7".parse::<Key>().unwrap()),
+                mark(Level::Story, "ABC-8".parse::<Key>().unwrap())
+            )
+        );
+        let nothing_moved = EpicCloseAnswer {
+            epic: done.clone(),
+            moved: vec![],
+        };
+        assert_eq!(epic_close_answer(&nothing_moved), epic(&done));
+        assert_eq!(
+            reason(&Reason::EpicHasOpenStories {
+                stories: vec!["ABC-7".parse().unwrap(), "ABC-8".parse().unwrap()]
+            }),
+            "the epic has open stories: ABC-7, ABC-8; finish or drop them, or merge with --into <EPIC> --move-stories"
+        );
+        assert_eq!(
+            reason(&Reason::EpicClosed {
+                epic: "ABC-9".parse().unwrap()
+            }),
+            "epic ABC-9 is closed; reopen it first"
         );
     }
 
