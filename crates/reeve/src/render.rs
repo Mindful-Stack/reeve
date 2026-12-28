@@ -364,13 +364,7 @@ pub fn story(s: &StoryDto) -> String {
         let _ = write!(out, "  from: {}", line(r));
     }
     for (i, c) in s.criteria.iter().enumerate() {
-        let _ = write!(
-            out,
-            "\n  {}. [{}] {}",
-            i + 1,
-            if c.done { "x" } else { " " },
-            line(&c.text)
-        );
+        let _ = write!(out, "\n  {}", criterion(i, c));
     }
     if !s.prs.is_empty() {
         let _ = write!(out, "\n  Pull requests:");
@@ -1010,6 +1004,16 @@ pub(crate) fn continued(text: &str, indent: &str) -> String {
     out
 }
 
+/// A criterion numbered from 1, the position `story check` takes: `2. [x] text`.
+fn criterion(i: usize, c: &CriterionDto) -> String {
+    format!(
+        "{}. [{}] {}",
+        i + 1,
+        if c.done { "x" } else { " " },
+        line(&c.text)
+    )
+}
+
 /// The context bundle as Markdown. Every required decision's record path appears as stored, unless it
 /// holds a character that could drive the terminal; `--json` is the exact form. The story's urgent lines follow its
 /// title line. The description and the briefs are long text, through `block` here as at every other long-text site.
@@ -1078,13 +1082,7 @@ pub fn context_markdown(c: &StoryContextDto) -> String {
         let _ = writeln!(o, "none");
     }
     for (i, k) in c.story.criteria.iter().enumerate() {
-        let _ = writeln!(
-            o,
-            "{}. [{}] {}",
-            i + 1,
-            if k.done { "x" } else { " " },
-            line(&k.text)
-        );
+        let _ = writeln!(o, "{}", criterion(i, k));
     }
     let _ = writeln!(o, "\n## Comments\n");
     if c.comments.is_empty() {
@@ -4079,18 +4077,10 @@ mod tests {
         };
         let shown = story(&s);
         assert!(shown.contains("\n  1. [x] a\n  2. [ ] b"), "{shown}");
-        let c = StoryContextDto {
+        let md = context_markdown(&StoryContextDto {
             story: s,
-            epic: None,
-            initiative: None,
-            required_decisions: vec![],
-            blockers: vec![],
-            comments: vec![],
-            readiness: ready(),
-            goals: vec![],
-            attachments: vec![],
-        };
-        let md = context_markdown(&c);
+            ..bare_context()
+        });
         assert!(md.contains("\n1. [x] a\n2. [ ] b\n"), "{md}");
     }
 
