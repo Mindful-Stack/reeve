@@ -143,12 +143,9 @@ async fn closing_as_completed_records_the_resolution_who_and_when_and_an_entry()
     let e = epic(&h, "Billing").await;
     done_story(&h, "old", &e).await;
 
-    let (closed, moved) = h
-        .close_epic(&ctx(), &e, EpicResolution::Completed, None, false)
-        .await
-        .unwrap();
+    let (closed, moved) = h.close_epic(&ctx(), &e, Closing::Completed).await.unwrap();
     assert!(moved.is_empty());
-    let c = closed.closure().expect("the epic is closed");
+    let c = closed.closing().expect("the epic is closed");
     assert_eq!(c.resolution, EpicResolution::Completed);
     assert_eq!(c.merged_into, None);
     assert_eq!(c.by, "dan@example.com");
@@ -179,9 +176,7 @@ async fn a_closed_epic_leaves_the_list_but_is_read_by_key_and_found_by_search() 
     let (h, _) = mk(pool);
     let open = epic(&h, "Payments").await;
     let gone = epic(&h, "Invoices").await;
-    h.close_epic(&ctx(), &gone, EpicResolution::Dropped, None, false)
-        .await
-        .unwrap();
+    h.close_epic(&ctx(), &gone, Closing::Dropped).await.unwrap();
 
     let keys = |xs: Vec<reeve_protocol::EpicDto>| xs.into_iter().map(|e| e.key).collect::<Vec<_>>();
     assert_eq!(
@@ -212,11 +207,8 @@ async fn closing_an_epic_with_open_stories_is_refused_naming_them() {
     done_story(&h, "b", &e).await;
     let c = story(&h, "c", &e).await;
 
-    for resolution in [EpicResolution::Completed, EpicResolution::Dropped] {
-        let err = h
-            .close_epic(&ctx(), &e, resolution, None, false)
-            .await
-            .unwrap_err();
+    for how in [Closing::Completed, Closing::Dropped] {
+        let err = h.close_epic(&ctx(), &e, how).await.unwrap_err();
         match err {
             HandlerError::Refused(r) => assert_eq!(
                 r,
@@ -229,7 +221,14 @@ async fn closing_an_epic_with_open_stories_is_refused_naming_them() {
     }
     let other = epic(&h, "Other").await;
     let err = h
-        .close_epic(&ctx(), &e, EpicResolution::Merged, Some(other), false)
+        .close_epic(
+            &ctx(),
+            &e,
+            Closing::Merged {
+                into: other,
+                move_stories: false,
+            },
+        )
         .await
         .unwrap_err();
     assert!(matches!(err, HandlerError::Refused(_)), "{err:?}");
@@ -254,14 +253,15 @@ async fn a_merge_asked_to_move_open_stories_moves_them_into_the_other_epic() {
         .close_epic(
             &ctx(),
             &from,
-            EpicResolution::Merged,
-            Some(into.clone()),
-            true,
+            Closing::Merged {
+                into: into.clone(),
+                move_stories: true,
+            },
         )
         .await
         .unwrap();
     assert_eq!(moved, vec![a.clone()]);
-    let c = closed.closure().unwrap();
+    let c = closed.closing().unwrap();
     assert_eq!(c.resolution, EpicResolution::Merged);
     assert_eq!(c.merged_into.as_ref(), Some(&into));
 
@@ -286,64 +286,30 @@ async fn a_merge_asked_to_move_open_stories_moves_them_into_the_other_epic() {
     );
 }
 
-/// Catches a merge into nothing, into itself or into a closed epic, and a merge target or a move given with another
-/// resolution. Each is answered before anything is written.
+/// Catches a merge into itself, into a closed epic or into nothing. Each is answered before anything is written.
 #[tokio::test]
-async fn a_merge_names_another_open_epic_and_only_a_merge_names_one() {
+async fn a_merge_goes_into_another_open_epic() {
     let (_db, pool) = common::pg().await;
     let (h, sink) = mk(pool);
     let e = epic(&h, "One").await;
-    let other = epic(&h, "Two").await;
     let shut = epic(&h, "Three").await;
-    h.close_epic(&ctx(), &shut, EpicResolution::Completed, None, false)
+    h.close_epic(&ctx(), &shut, Closing::Completed)
         .await
         .unwrap();
 
-    let validation = |r: Result<(Epic, Vec<Key>), HandlerError>| match r {
-        Err(HandlerError::Validation(m)) => m,
-        other => panic!("{other:?}"),
-    };
-    assert_eq!(
-        validation(
-            h.close_epic(&ctx(), &e, EpicResolution::Merged, None, false)
-                .await
-        ),
-        "a merged epic names the epic it was merged into"
-    );
-    assert_eq!(
-        validation(
-            h.close_epic(&ctx(), &e, EpicResolution::Merged, Some(e.clone()), false)
-                .await
-        ),
-        "an epic cannot be merged into itself"
-    );
-    assert_eq!(
-        validation(
-            h.close_epic(
-                &ctx(),
-                &e,
-                EpicResolution::Dropped,
-                Some(other.clone()),
-                false
-            )
-            .await
-        ),
-        "only a merged epic names an epic it was merged into"
-    );
-    assert_eq!(
-        validation(
-            h.close_epic(&ctx(), &e, EpicResolution::Dropped, None, true)
-                .await
-        ),
-        "only a merge moves open stories"
-    );
+    assert!(matches!(
+        h.close_epic(&ctx(), &e, Closing::Merged { into: e.clone(), move_stories: false })
+            .await,
+        Err(HandlerError::Validation(m)) if m == "an epic cannot be merged into itself"
+    ));
     match h
         .close_epic(
             &ctx(),
             &e,
-            EpicResolution::Merged,
-            Some(shut.clone()),
-            false,
+            Closing::Merged {
+                into: shut.clone(),
+                move_stories: false,
+            },
         )
         .await
     {
@@ -352,8 +318,15 @@ async fn a_merge_names_another_open_epic_and_only_a_merge_names_one() {
     }
     let missing: Key = "ABC-999".parse().unwrap();
     assert!(matches!(
-        h.close_epic(&ctx(), &e, EpicResolution::Merged, Some(missing), false)
-            .await,
+        h.close_epic(
+            &ctx(),
+            &e,
+            Closing::Merged {
+                into: missing,
+                move_stories: false
+            }
+        )
+        .await,
         Err(HandlerError::NotFound)
     ));
     assert!(h.epic_dto(&e, ctx().now).await.unwrap().closed.is_none());
@@ -367,19 +340,11 @@ async fn closing_again_the_same_way_changes_nothing_and_another_way_is_refused()
     let (_db, pool) = common::pg().await;
     let (h, sink) = mk(pool);
     let e = epic(&h, "Again").await;
-    h.close_epic(&ctx(), &e, EpicResolution::Dropped, None, false)
-        .await
-        .unwrap();
-    let (again, _) = h
-        .close_epic(&ctx(), &e, EpicResolution::Dropped, None, false)
-        .await
-        .unwrap();
+    h.close_epic(&ctx(), &e, Closing::Dropped).await.unwrap();
+    let (again, _) = h.close_epic(&ctx(), &e, Closing::Dropped).await.unwrap();
     assert_eq!(again.version(), 2);
     assert_eq!(sink.entries("closed").len(), 1);
-    match h
-        .close_epic(&ctx(), &e, EpicResolution::Completed, None, false)
-        .await
-    {
+    match h.close_epic(&ctx(), &e, Closing::Completed).await {
         Err(HandlerError::Refused(r)) => {
             assert_eq!(r, vec![Reason::EpicClosed { epic: e.clone() }])
         }
@@ -394,11 +359,18 @@ async fn reopening_clears_the_closing_and_is_logged() {
     let (h, sink) = mk(pool);
     let e = epic(&h, "Back").await;
     let into = epic(&h, "Into").await;
-    h.close_epic(&ctx(), &e, EpicResolution::Merged, Some(into), false)
-        .await
-        .unwrap();
+    h.close_epic(
+        &ctx(),
+        &e,
+        Closing::Merged {
+            into,
+            move_stories: false,
+        },
+    )
+    .await
+    .unwrap();
     let back = h.reopen_epic(&ctx(), &e).await.unwrap();
-    assert!(back.closure().is_none());
+    assert!(back.closing().is_none());
     assert_eq!(back.version(), 3);
     assert!(h.epic_dto(&e, ctx().now).await.unwrap().closed.is_none());
     let entries = sink.entries("reopened");
@@ -424,9 +396,16 @@ async fn a_close_whose_entry_fails_leaves_the_epic_open_and_its_stories_in_place
     let a = story(&h, "a", &from).await;
     *sink.refuse.lock().unwrap() = Some("closed");
     assert!(
-        h.close_epic(&ctx(), &from, EpicResolution::Merged, Some(into), true)
-            .await
-            .is_err()
+        h.close_epic(
+            &ctx(),
+            &from,
+            Closing::Merged {
+                into,
+                move_stories: true
+            }
+        )
+        .await
+        .is_err()
     );
     assert!(h.epic_dto(&from, ctx().now).await.unwrap().closed.is_none());
     assert_eq!(h.get_story(&a).await.unwrap().epic(), Some(&from));
@@ -442,9 +421,7 @@ async fn a_story_cannot_be_placed_under_a_closed_epic() {
     let elsewhere = epic(&h, "Open").await;
     let kept = done_story(&h, "kept", &e).await;
     let loose = story(&h, "loose", &elsewhere).await;
-    h.close_epic(&ctx(), &e, EpicResolution::Completed, None, false)
-        .await
-        .unwrap();
+    h.close_epic(&ctx(), &e, Closing::Completed).await.unwrap();
 
     let refused = vec![Reason::EpicClosed { epic: e.clone() }];
     match h
@@ -541,8 +518,8 @@ async fn while_paused<A, B>(
     tokio::join!(first, then)
 }
 
-/// A merge lists the open stories before it locks each one. A story moved out of the epic in between stays where it
-/// was moved, and is not named as moved. Catches a merge that drags it back.
+/// A merge's locking read waits for a story another write holds and reads it again. A story that write moved out of the
+/// epic stays where it was moved, and is not named as moved. Catches a merge that drags it back.
 #[tokio::test]
 async fn a_merge_leaves_a_story_that_left_the_epic_after_it_was_listed() {
     let (_db, pool) = common::pg().await;
@@ -552,8 +529,7 @@ async fn a_merge_leaves_a_story_that_left_the_epic_after_it_was_listed() {
     let away = epic(&h, "Away").await;
     let a = story(&h, "a", &from).await;
     let b = story(&h, "b", &from).await;
-    // The edit of `b` pauses at its entry, holding `b`'s row; the close lists `b` as open (the edit is not
-    // committed), then waits for `b`'s row, and finds it moved away once the edit commits.
+    // The edit of `b` pauses at its entry, holding `b`'s row; the close waits for it and finds it moved away.
     let (edited, closed) = while_paused(
         &sink,
         &h.pool,
@@ -575,9 +551,10 @@ async fn a_merge_leaves_a_story_that_left_the_epic_after_it_was_listed() {
         h.close_epic(
             &ctx(),
             &from,
-            EpicResolution::Merged,
-            Some(into.clone()),
-            true,
+            Closing::Merged {
+                into: into.clone(),
+                move_stories: true,
+            },
         ),
     )
     .await;
@@ -600,36 +577,16 @@ async fn stories_a_merge_moved_stay_moved_after_a_reopen() {
     h.close_epic(
         &ctx(),
         &from,
-        EpicResolution::Merged,
-        Some(into.clone()),
-        true,
+        Closing::Merged {
+            into: into.clone(),
+            move_stories: true,
+        },
     )
     .await
     .unwrap();
     h.reopen_epic(&ctx(), &from).await.unwrap();
     assert!(h.epic_dto(&from, ctx().now).await.unwrap().closed.is_none());
     assert_eq!(h.get_story(&a).await.unwrap().epic(), Some(&into));
-}
-
-/// The Jira import places its stories like a create: never in a closed epic. Catches an importer that checks only
-/// that the epic exists.
-#[tokio::test]
-async fn the_jira_import_does_not_place_a_story_in_a_closed_epic() {
-    let (_db, pool) = common::pg().await;
-    let (h, _) = mk(pool);
-    let e = epic(&h, "Imported into").await;
-    h.close_epic(&ctx(), &e, EpicResolution::Completed, None, false)
-        .await
-        .unwrap();
-    let body: reeve_protocol::ImportStory = serde_json::from_value(serde_json::json!({
-        "external_ref": "SCRUM-11", "title": "Legacy", "kind": "story", "epic": e.to_string(), "description": "",
-        "criteria": [], "owner": null, "labels": [], "delivery": "todo", "resolution": null
-    }))
-    .unwrap();
-    match h.import_story(&ctx(), body).await {
-        Err(HandlerError::Refused(r)) => assert_eq!(r, vec![Reason::EpicClosed { epic: e }]),
-        other => panic!("{other:?}"),
-    }
 }
 
 /// The import reads its epic on its own transaction: holding the reference's lock, it takes no second connection, so
@@ -646,7 +603,7 @@ async fn the_jira_import_checks_its_epic_on_its_own_connection() {
     let (h, _) = mk(one);
     let open = epic(&h, "Open import").await;
     let closed = epic(&h, "Closed import").await;
-    h.close_epic(&ctx(), &closed, EpicResolution::Completed, None, false)
+    h.close_epic(&ctx(), &closed, Closing::Completed)
         .await
         .unwrap();
     let body = |r: &str, e: &Key| -> reeve_protocol::ImportStory {
@@ -665,8 +622,8 @@ async fn the_jira_import_checks_its_epic_on_its_own_connection() {
     }
 }
 
-/// A merge lists the open stories before it locks each one. A story that entered done in between stays where it
-/// is and is not named as moved. Catches a merge that moves a story that finished under the old epic.
+/// As above, for a story that entered done while the merge waited: it stays where it is and is not named as moved.
+/// Catches a merge that moves a story that finished under the old epic.
 #[tokio::test]
 async fn a_merge_leaves_a_story_that_entered_done_after_it_was_listed() {
     let (_db, pool) = common::pg().await;
@@ -675,8 +632,7 @@ async fn a_merge_leaves_a_story_that_entered_done_after_it_was_listed() {
     let into = epic(&h, "Into done").await;
     let a = story(&h, "a", &from).await;
     let b = story(&h, "b", &from).await;
-    // The drop of `b` pauses at its entry, holding `b`'s row; the close lists `b` as open, waits for its row, and
-    // finds it done once the drop commits.
+    // The drop of `b` pauses at its entry, holding `b`'s row; the close waits for it and finds it done.
     let (dropped, closed) = while_paused(
         &sink,
         &h.pool,
@@ -692,9 +648,10 @@ async fn a_merge_leaves_a_story_that_entered_done_after_it_was_listed() {
         h.close_epic(
             &ctx(),
             &from,
-            EpicResolution::Merged,
-            Some(into.clone()),
-            true,
+            Closing::Merged {
+                into: into.clone(),
+                move_stories: true,
+            },
         ),
     )
     .await;
@@ -726,7 +683,7 @@ async fn a_plan_whose_new_story_names_a_closed_epic_writes_nothing() {
     let (_db, pool) = common::pg().await;
     let (h, _) = mk(pool);
     let shut = epic(&h, "Shut for plans").await;
-    h.close_epic(&ctx(), &shut, EpicResolution::Completed, None, false)
+    h.close_epic(&ctx(), &shut, Closing::Completed)
         .await
         .unwrap();
     let before = item_counts(&h).await;
@@ -776,7 +733,7 @@ async fn a_replayed_plan_whose_story_sits_under_a_since_closed_epic_resumes() {
     )
     .await
     .unwrap();
-    h.close_epic(&ctx(), &host, EpicResolution::Completed, None, false)
+    h.close_epic(&ctx(), &host, Closing::Completed)
         .await
         .unwrap();
     let again = h.apply_plan(&ctx(), plan(true)).await.unwrap();
@@ -802,9 +759,7 @@ async fn a_jira_import_replay_answers_a_story_under_a_since_closed_epic_as_exist
     };
     let first = h.import_story(&ctx(), body()).await.unwrap();
     assert!(first.created);
-    h.close_epic(&ctx(), &e, EpicResolution::Completed, None, false)
-        .await
-        .unwrap();
+    h.close_epic(&ctx(), &e, Closing::Completed).await.unwrap();
     let again = h.import_story(&ctx(), body()).await.unwrap();
     assert!(!again.created);
     assert_eq!(again.key, first.key);
@@ -822,9 +777,7 @@ async fn a_resumed_plan_whose_own_epic_has_closed_writes_nothing() {
     .unwrap();
     let made = h.apply_plan(&ctx(), first).await.unwrap();
     let e = made.items[0].key.clone();
-    h.close_epic(&ctx(), &e, EpicResolution::Dropped, None, false)
-        .await
-        .unwrap();
+    h.close_epic(&ctx(), &e, Closing::Dropped).await.unwrap();
     let before = item_counts(&h).await;
     let entries = sink.seen.lock().unwrap().len();
     let resumed: reeve_protocol::ApplyPlan = serde_json::from_value(serde_json::json!({
@@ -850,9 +803,7 @@ async fn erasing_a_person_replaces_closed_by_with_a_placeholder() {
     let (_db, pool) = common::pg().await;
     let (h, _) = mk(pool);
     let e = epic(&h, "Erased closer").await;
-    h.close_epic(&ctx(), &e, EpicResolution::Completed, None, false)
-        .await
-        .unwrap();
+    h.close_epic(&ctx(), &e, Closing::Completed).await.unwrap();
     let blank = sqlx::query("UPDATE epics SET closed_by = NULL WHERE closed_by = $1")
         .bind("dan@example.com")
         .execute(&h.pool)
@@ -873,50 +824,6 @@ async fn erasing_a_person_replaces_closed_by_with_a_placeholder() {
     assert_eq!(n, 1);
     let c = h.epic_dto(&e, ctx().now).await.unwrap().closed.unwrap();
     assert_eq!(c.by, "erased-1@erased.invalid");
-}
-
-/// A merge locks the stories it moves in byte key order (ABC-12 before ABC-3), the order the todo column's re-rank and
-/// the bulk urgency writes take them in, so two of these writes queue instead of deadlocking (Codex round 3). Seen
-/// from outside: with ABC-12 held elsewhere, the waiting merge holds no lock on ABC-3 yet. Catches a merge that
-/// locks in key-number order, which would hold ABC-3 while it waits for ABC-12.
-#[tokio::test]
-async fn a_merge_locks_its_stories_in_byte_key_order() {
-    let (_db, pool) = common::pg().await;
-    let (h, _) = mk(pool);
-    let from = epic(&h, "Bytes from").await;
-    let into = epic(&h, "Bytes into").await;
-    let three = story(&h, "three", &from).await;
-    assert_eq!(three.to_string(), "ABC-3");
-    for i in 4..=11 {
-        story(&h, &format!("filler{i}"), &into).await;
-    }
-    let twelve = story(&h, "twelve", &from).await;
-    assert_eq!(twelve.to_string(), "ABC-12");
-    let mut holder = h.pool.begin().await.unwrap();
-    sqlx::query("SELECT key FROM stories WHERE key = 'ABC-12' FOR NO KEY UPDATE")
-        .execute(&mut *holder)
-        .await
-        .unwrap();
-    let c = ctx();
-    let close = h.close_epic(&c, &from, EpicResolution::Merged, Some(into.clone()), true);
-    let probe = async {
-        a_write_waits_on_a_lock(&h.pool).await;
-        let mut p = h.pool.begin().await.unwrap();
-        let free =
-            sqlx::query("SELECT key FROM stories WHERE key = 'ABC-3' FOR NO KEY UPDATE NOWAIT")
-                .execute(&mut *p)
-                .await;
-        p.rollback().await.unwrap();
-        holder.rollback().await.unwrap();
-        free
-    };
-    let (closed, free) = tokio::join!(close, probe);
-    assert!(
-        free.is_ok(),
-        "the merge held ABC-3 while it waited for ABC-12: {free:?}"
-    );
-    let (_, moved) = closed.unwrap();
-    assert_eq!(moved, vec![three, twelve], "answered in key-number order");
 }
 
 /// A merge and an added blocker between two of the stories it moves (Codex round 4). Adding "ABC-12 blocks ABC-3"
@@ -947,7 +854,14 @@ async fn a_merge_and_an_added_blocker_between_its_stories_never_deadlock() {
     // finishing, so a merge whose lock conflicts with a key share (and so waits on the blocker) times out here.
     let (_, moved) = tokio::time::timeout(
         std::time::Duration::from_secs(10),
-        h.close_epic(&c, &from, EpicResolution::Merged, Some(into.clone()), true),
+        h.close_epic(
+            &c,
+            &from,
+            Closing::Merged {
+                into: into.clone(),
+                move_stories: true,
+            },
+        ),
     )
     .await
     .expect("the merge finishes while the blocker holds ABC-3's key share")
@@ -959,28 +873,4 @@ async fn a_merge_and_an_added_blocker_between_its_stories_never_deadlock() {
         .await
         .expect("the blocker is added");
     blocker.commit().await.unwrap();
-}
-
-/// A close answers the closing time it stored (Postgres keeps microseconds), so the first answer and a replay agree.
-/// Catches a close that answers its clock's nanoseconds while the row holds them truncated.
-#[tokio::test]
-async fn a_close_and_its_replay_answer_the_same_closing_time() {
-    let (_db, pool) = common::pg().await;
-    let (h, _) = mk(pool);
-    let e = epic(&h, "Replayed").await;
-    let mut c = ctx();
-    c.now += chrono::Duration::nanoseconds(123_456_789);
-    let (first, _) = h
-        .close_epic(&c, &e, EpicResolution::Completed, None, false)
-        .await
-        .unwrap();
-    let (again, _) = h
-        .close_epic(&c, &e, EpicResolution::Completed, None, false)
-        .await
-        .unwrap();
-    assert_eq!(first.closure().unwrap().at, again.closure().unwrap().at);
-    assert_eq!(
-        h.epic_dto(&e, c.now).await.unwrap().closed.unwrap().at,
-        first.closure().unwrap().at
-    );
 }

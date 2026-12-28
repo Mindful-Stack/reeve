@@ -99,7 +99,7 @@ pub fn reason(r: &Reason) -> String {
         Reason::SprintClosed => "the sprint is closed".into(),
         Reason::InteractiveOnly => "only an interactive user may do this".into(),
         Reason::EpicHasOpenStories { stories } => format!(
-            "the epic has open stories: {}; finish or drop them, or merge with --resolution merged --into <EPIC> --move-stories",
+            "the epic has open stories: {}; finish or drop them, or merge with --into <EPIC> --move-stories",
             stories
                 .iter()
                 .map(ToString::to_string)
@@ -312,7 +312,7 @@ pub fn epic_show(e: &EpicDto) -> String {
 
 /// The answer to closing an epic (GRA-570): its line, then the stories the close moved into the epic it was merged
 /// into, when it moved any.
-pub fn epic_closed(c: &EpicClosed) -> String {
+pub fn epic_close_answer(c: &EpicCloseAnswer) -> String {
     let into = c.epic.closed.as_ref().and_then(|x| x.merged_into.as_ref());
     match into {
         Some(into) if !c.moved.is_empty() => format!(
@@ -856,12 +856,10 @@ pub fn epic(e: &EpicDto) -> String {
 }
 
 /// How an epic was closed, for its line: `completed`, `dropped` or `merged into <key>`.
-fn closed_words(c: &EpicClosedDto) -> String {
-    match (c.resolution, &c.merged_into) {
-        (EpicResolution::Completed, _) => "completed".into(),
-        (EpicResolution::Dropped, _) => "dropped".into(),
-        (EpicResolution::Merged, Some(k)) => format!("merged into {}", mark(Level::Epic, k)),
-        (EpicResolution::Merged, None) => "merged".into(),
+fn closed_words(c: &EpicClosingDto) -> String {
+    match &c.merged_into {
+        Some(k) => format!("merged into {}", mark(Level::Epic, k)),
+        None => c.resolution.as_str().into(),
     }
 }
 
@@ -2549,12 +2547,12 @@ mod tests {
                 "/closed/by",
             ],
         );
-        let answer = EpicClosed {
+        let answer = EpicCloseAnswer {
             epic: e.clone(),
             moved: vec!["ABC-7".parse().unwrap()],
         };
         assert_shown(
-            &assert_one_line(&answer, &Paths::none(), epic_closed),
+            &assert_one_line(&answer, &Paths::none(), epic_close_answer),
             &["/epic/title", "/epic/external_ref"],
         );
         assert_shown(
@@ -2589,8 +2587,8 @@ mod tests {
         );
     }
 
-    fn closed_as(resolution: EpicResolution, merged_into: Option<&str>) -> EpicClosedDto {
-        EpicClosedDto {
+    fn closed_as(resolution: EpicResolution, merged_into: Option<&str>) -> EpicClosingDto {
+        EpicClosingDto {
             at: chrono::Utc.with_ymd_and_hms(2026, 12, 26, 9, 0, 0).unwrap(),
             by: "dan@example.com".into(),
             resolution,
@@ -2625,12 +2623,12 @@ mod tests {
             epic_show(&merged),
             format!("{}\n  closed 2026-12-26 by dan@example.com", epic(&merged))
         );
-        let answer = EpicClosed {
+        let answer = EpicCloseAnswer {
             epic: merged.clone(),
             moved: vec!["ABC-7".parse().unwrap(), "ABC-8".parse().unwrap()],
         };
         assert_eq!(
-            epic_closed(&answer),
+            epic_close_answer(&answer),
             format!(
                 "{}\n  moved into {}: {}, {}",
                 epic(&merged),
@@ -2639,16 +2637,16 @@ mod tests {
                 mark(Level::Story, "ABC-8".parse::<Key>().unwrap())
             )
         );
-        let nothing_moved = EpicClosed {
+        let nothing_moved = EpicCloseAnswer {
             epic: done.clone(),
             moved: vec![],
         };
-        assert_eq!(epic_closed(&nothing_moved), epic(&done));
+        assert_eq!(epic_close_answer(&nothing_moved), epic(&done));
         assert_eq!(
             reason(&Reason::EpicHasOpenStories {
                 stories: vec!["ABC-7".parse().unwrap(), "ABC-8".parse().unwrap()]
             }),
-            "the epic has open stories: ABC-7, ABC-8; finish or drop them, or merge with --resolution merged --into <EPIC> --move-stories"
+            "the epic has open stories: ABC-7, ABC-8; finish or drop them, or merge with --into <EPIC> --move-stories"
         );
         assert_eq!(
             reason(&Reason::EpicClosed {

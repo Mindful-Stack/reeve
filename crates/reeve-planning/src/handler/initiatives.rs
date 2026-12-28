@@ -620,7 +620,7 @@ impl Handlers {
                     e.brief().into(),
                     mark,
                     e.external_ref().map(String::from),
-                    e.closure().cloned(),
+                    e.closing().cloned(),
                     e.version(),
                 );
                 self.ports

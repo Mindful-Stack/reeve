@@ -185,29 +185,20 @@ impl Handlers {
                 .filter(|e| !e.is_empty()),
             s.labels,
         )?;
-        // Only that the epic exists, here: a replay of a story already imported is answered as existing below, though
-        // its epic has closed since; a new one is refused there, on the import's transaction.
-        if let Some(ek) = &s.epic {
-            self.ports.epics.get_epic(ek).await?;
-        }
+        // Read on the import's transaction (a second connection could wait on a full pool); whether it takes stories
+        // is asked after the replay check, so a story already imported is answered as existing though its epic closed.
         let mut tx = self.pool.begin().await?;
+        let epic = match &s.epic {
+            Some(ek) => Some(self.ports.epics.get_epic_in(&mut tx, ek).await?),
+            None => None,
+        };
         if let Some(k) = self.imported_as(&mut tx, ItemType::Story, &r).await? {
             tx.rollback().await?;
             return Ok(existing(k));
         }
-        // On this transaction: it holds the reference's lock, and a second connection could wait on a full pool.
-        if let Some(ek) = probe.epic()
-            && self
-                .ports
-                .epics
-                .get_epic_in(&mut tx, ek)
-                .await?
-                .closure()
-                .is_some()
-        {
-            return Err(HandlerError::Refused(vec![Reason::EpicClosed {
-                epic: ek.clone(),
-            }]));
+        if let Some(e) = &epic {
+            e.takes_stories()
+                .map_err(|r| HandlerError::Refused(vec![r]))?;
         }
         let key = self
             .ports

@@ -1939,7 +1939,7 @@
         "description": "The value of a response that carries nothing; serialises as `{}` and has a real schema component.",
         "type": "object"
       },
-      "EpicClosed": {
+      "EpicCloseAnswer": {
         "description": "`POST /epics/{key}/close`: the epic as the close left it, and the open stories it moved into the epic it was\nmerged into (empty unless the request asked for the move).",
         "properties": {
           "epic": {
@@ -1958,8 +1958,8 @@
         ],
         "type": "object"
       },
-      "EpicClosedDto": {
-        "description": "How and when an epic was closed (GRA-570). `merged_into` is set exactly when `resolution` is `merged`.",
+      "EpicClosingDto": {
+        "description": "How and when an epic was closed (kb/ADR-0036). `merged_into` is set exactly when `resolution` is `merged`.",
         "properties": {
           "at": {
             "format": "date-time",
@@ -2001,8 +2001,8 @@
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/EpicClosedDto",
-                "description": "Set while the epic is closed (GRA-570): a closed epic is left out of the epic list unless it asks for closed\nones. Servers always send it."
+                "$ref": "#/components/schemas/EpicClosingDto",
+                "description": "Set while the epic is closed (kb/ADR-0036): a closed epic is left out of the epic list unless it asks for\nclosed ones."
               }
             ]
           },
@@ -5924,7 +5924,7 @@
           }
         ]
       },
-      "Response_EpicClosed": {
+      "Response_EpicCloseAnswer": {
         "description": "Every API response body is one of these three shapes.",
         "oneOf": [
           {
@@ -6041,8 +6041,8 @@
                         "type": "null"
                       },
                       {
-                        "$ref": "#/components/schemas/EpicClosedDto",
-                        "description": "Set while the epic is closed (GRA-570): a closed epic is left out of the epic list unless it asks for closed\nones. Servers always send it."
+                        "$ref": "#/components/schemas/EpicClosingDto",
+                        "description": "Set while the epic is closed (kb/ADR-0036): a closed epic is left out of the epic list unless it asks for\nclosed ones."
                       }
                     ]
                   },
@@ -9463,8 +9463,8 @@
                           "type": "null"
                         },
                         {
-                          "$ref": "#/components/schemas/EpicClosedDto",
-                          "description": "Set while the epic is closed (GRA-570): a closed epic is left out of the epic list unless it asks for closed\nones. Servers always send it."
+                          "$ref": "#/components/schemas/EpicClosingDto",
+                          "description": "Set while the epic is closed (kb/ADR-0036): a closed epic is left out of the epic list unless it asks for\nclosed ones."
                         }
                       ]
                     },
@@ -15734,7 +15734,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Response_EpicClosed"
+                  "$ref": "#/components/schemas/Response_EpicCloseAnswer"
                 }
               }
             },
@@ -15796,7 +15796,7 @@
             "bearer": []
           }
         ],
-        "summary": "Closes the epic as completed, dropped or merged into another epic (GRA-570). Refused `epic_has_open_stories`,\nnaming them, while it has stories that are not done, unless a merge asks to `move_stories` into the epic it names;\nrefused `epic_closed` when it is closed another way or the epic it names is closed. Closing it again the same way\nchanges nothing."
+        "summary": "Closes the epic as completed, dropped or merged into another epic (kb/ADR-0036). Refused `epic_has_open_stories`,\nnaming them, while it has stories that are not done, unless a merge asks to `move_stories` into the epic it names;\nrefused `epic_closed` when it is closed another way or the epic it names is closed. Closing it again the same way\nchanges nothing."
       }
     },
     "/api/v1/epics/{key}/discovery": {
@@ -16228,7 +16228,7 @@
             "bearer": []
           }
         ],
-        "summary": "Reopens a closed epic (GRA-570); reopening an open one changes nothing. Stories a merge moved stay where they went."
+        "summary": "Reopens a closed epic (kb/ADR-0036 R5); reopening an open one changes nothing. Stories a merge moved stay where they went."
       }
     },
     "/api/v1/epics/{key}/urgent": {

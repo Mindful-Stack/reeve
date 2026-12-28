@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use reeve_protocol::{DeliveryState, EpicResolution, Key, Kind, Resolution, TokenKind};
+use reeve_protocol::{DeliveryState, EpicResolution, Key, Kind, Reason, Resolution, TokenKind};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DiscoveryMark {
@@ -29,51 +29,52 @@ pub struct Epic {
     brief: String,
     discovery: Option<DiscoveryMark>,
     external_ref: Option<String>,
-    closure: Option<EpicClosure>,
+    closing: Option<EpicClosing>,
     version: i64,
 }
 
-/// How an epic was closed (GRA-570); `merged_into` is set exactly when the resolution is `Merged`.
+/// How an epic is closed (kb/ADR-0036 R1, R2): a merge names the epic its work went into, and may move its open stories
+/// there instead of being refused for them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Closing {
+    Completed,
+    Dropped,
+    Merged { into: Key, move_stories: bool },
+}
+
+impl Closing {
+    pub fn resolution(&self) -> EpicResolution {
+        match self {
+            Closing::Completed => EpicResolution::Completed,
+            Closing::Dropped => EpicResolution::Dropped,
+            Closing::Merged { .. } => EpicResolution::Merged,
+        }
+    }
+    /// The epic a merge goes into; `None` for any other closing.
+    pub fn merged_into(&self) -> Option<&Key> {
+        match self {
+            Closing::Merged { into, .. } => Some(into),
+            _ => None,
+        }
+    }
+}
+
+/// A closed epic's closing as stored; `merged_into` is set exactly when the resolution is `Merged`.
 #[derive(Debug, Clone, PartialEq)]
-pub struct EpicClosure {
+pub struct EpicClosing {
     pub at: DateTime<Utc>,
     pub by: String,
     pub resolution: EpicResolution,
     pub merged_into: Option<Key>,
 }
 
-/// What a request to close an epic asks for, checked before anything is read: a merge names another epic, nothing
-/// else names one, and only a merge may move open stories.
-pub fn check_close(
-    epic: &Key,
-    resolution: EpicResolution,
-    merged_into: Option<&Key>,
-    move_stories: bool,
-) -> Result<(), CloseError> {
-    match (resolution, merged_into) {
-        (EpicResolution::Merged, None) => return Err(CloseError::MergeNeedsTarget),
-        (EpicResolution::Merged, Some(k)) if k == epic => return Err(CloseError::MergeIntoItself),
-        (EpicResolution::Completed | EpicResolution::Dropped, Some(_)) => {
-            return Err(CloseError::TargetWithoutMerge);
-        }
-        _ => {}
-    }
-    if move_stories && resolution != EpicResolution::Merged {
-        return Err(CloseError::MoveWithoutMerge);
-    }
-    Ok(())
-}
-
+/// Why `Epic::close` refuses: a merge into the epic itself (a malformed request), or a refusal the caller is told.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum CloseError {
-    #[error("a merged epic names the epic it was merged into")]
-    MergeNeedsTarget,
+pub enum CloseRefused {
     #[error("an epic cannot be merged into itself")]
-    MergeIntoItself,
-    #[error("only a merged epic names an epic it was merged into")]
-    TargetWithoutMerge,
-    #[error("only a merge moves open stories")]
-    MoveWithoutMerge,
+    IntoItself,
+    #[error("refused: {0:?}")]
+    Refused(Reason),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -283,7 +284,7 @@ impl Epic {
             brief: brief.into(),
             discovery: None,
             external_ref: None,
-            closure: None,
+            closing: None,
             version: 1,
         })
     }
@@ -295,7 +296,7 @@ impl Epic {
         brief: String,
         discovery: Option<DiscoveryMark>,
         external_ref: Option<String>,
-        closure: Option<EpicClosure>,
+        closing: Option<EpicClosing>,
         version: i64,
     ) -> Self {
         Self {
@@ -305,13 +306,71 @@ impl Epic {
             brief,
             discovery,
             external_ref,
-            closure,
+            closing,
             version,
         }
     }
     /// How the epic was closed; `None` while it is open.
-    pub fn closure(&self) -> Option<&EpicClosure> {
-        self.closure.as_ref()
+    pub fn closing(&self) -> Option<&EpicClosing> {
+        self.closing.as_ref()
+    }
+    /// A closed epic takes no story (kb/ADR-0036 R3): it is not placed in, imported into or merged into.
+    pub fn takes_stories(&self) -> Result<(), Reason> {
+        match self.closing {
+            Some(_) => Err(Reason::EpicClosed {
+                epic: self.key.clone(),
+            }),
+            None => Ok(()),
+        }
+    }
+    /// Closes the epic as `how` says (kb/ADR-0036 R1, R2), given the epic a merge goes into and the keys of its stories
+    /// that are not done: the closing to write, or `None` when it is already closed this way (nothing to do). Refused
+    /// when it is closed another way, when the merge's epic is closed, and while it has open stories unless a merge
+    /// moves them.
+    pub fn close(
+        &self,
+        how: &Closing,
+        into: Option<&Epic>,
+        open: Vec<Key>,
+        by: &str,
+        at: DateTime<Utc>,
+    ) -> Result<Option<EpicClosing>, CloseRefused> {
+        if how.merged_into() == Some(&self.key) {
+            return Err(CloseRefused::IntoItself);
+        }
+        if let Some(was) = &self.closing {
+            if was.resolution == how.resolution() && was.merged_into.as_ref() == how.merged_into() {
+                return Ok(None);
+            }
+            return Err(CloseRefused::Refused(Reason::EpicClosed {
+                epic: self.key.clone(),
+            }));
+        }
+        if let Some(target) = into {
+            target.takes_stories().map_err(CloseRefused::Refused)?;
+        }
+        let moves = matches!(
+            how,
+            Closing::Merged {
+                move_stories: true,
+                ..
+            }
+        );
+        if !open.is_empty() && !moves {
+            return Err(CloseRefused::Refused(Reason::EpicHasOpenStories {
+                stories: open,
+            }));
+        }
+        Ok(Some(EpicClosing {
+            at,
+            by: by.into(),
+            resolution: how.resolution(),
+            merged_into: how.merged_into().cloned(),
+        }))
+    }
+    /// The closing a reopen clears (kb/ADR-0036 R5); `None` when the epic is open and there is nothing to do.
+    pub fn reopen(&self) -> Option<&EpicClosing> {
+        self.closing.as_ref()
     }
     pub fn key(&self) -> &Key {
         &self.key
@@ -521,6 +580,93 @@ impl Story {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn k(n: u64) -> Key {
+        Key::new("ABC", n).unwrap()
+    }
+    fn epic_at(n: u64, closing: Option<EpicClosing>) -> Epic {
+        Epic::from_persisted(
+            k(n),
+            "t".into(),
+            None,
+            String::new(),
+            None,
+            None,
+            closing,
+            1,
+        )
+    }
+    fn merged(into: u64, move_stories: bool) -> Closing {
+        Closing::Merged {
+            into: k(into),
+            move_stories,
+        }
+    }
+
+    /// kb/ADR-0036 R1-R3 on the epic itself. Catches a merge into itself, a second close that replaces the first one's
+    /// resolution, a replay that writes again, a merge into a closed epic, and open stories left behind by anything
+    /// but a merge that moves them.
+    #[test]
+    fn an_epic_closes_once_into_an_open_epic_and_never_strands_open_stories() {
+        let at = Utc::now();
+        let open = epic_at(1, None);
+        let refused = |r| Err(CloseRefused::Refused(r));
+        assert_eq!(
+            open.close(&merged(1, false), Some(&open), vec![], "dan", at),
+            Err(CloseRefused::IntoItself)
+        );
+        let done = open
+            .close(&Closing::Completed, None, vec![], "dan", at)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (done.resolution, done.merged_into.clone()),
+            (EpicResolution::Completed, None)
+        );
+        let closed = epic_at(2, Some(done));
+        assert_eq!(
+            closed.close(&Closing::Completed, None, vec![], "dan", at),
+            Ok(None)
+        );
+        assert_eq!(
+            closed.close(&Closing::Dropped, None, vec![], "dan", at),
+            refused(Reason::EpicClosed { epic: k(2) })
+        );
+        assert_eq!(
+            closed.takes_stories(),
+            Err(Reason::EpicClosed { epic: k(2) })
+        );
+        assert_eq!(
+            open.close(&merged(2, true), Some(&closed), vec![], "dan", at),
+            refused(Reason::EpicClosed { epic: k(2) })
+        );
+        let stories = vec![k(7), k(8)];
+        for how in [Closing::Completed, Closing::Dropped, merged(3, false)] {
+            assert_eq!(
+                open.close(&how, Some(&epic_at(3, None)), stories.clone(), "dan", at),
+                refused(Reason::EpicHasOpenStories {
+                    stories: stories.clone()
+                }),
+                "{how:?}"
+            );
+        }
+        let into = open
+            .close(
+                &merged(3, true),
+                Some(&epic_at(3, None)),
+                stories,
+                "dan",
+                at,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(into.merged_into, Some(k(3)));
+        assert_eq!(
+            closed.reopen().map(|c| c.resolution),
+            Some(EpicResolution::Completed)
+        );
+        assert_eq!(open.reopen(), None);
+    }
 
     /// The one rule for a month a request names. Catches: a shape other than YYYY-MM accepted; a missing month
     /// refused; a message other than the API's.

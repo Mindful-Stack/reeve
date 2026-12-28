@@ -16,22 +16,20 @@ pub trait StoryRepo: Send + Sync {
         tx: &mut Transaction<'_, Postgres>,
         key: &Key,
     ) -> Result<Story, RepoError>;
-    /// The stories `keys` names that exist, each locked FOR NO KEY UPDATE in byte key order (GRA-570's merge). Not FOR
-    /// UPDATE: that conflicts with the key-share locks `story_blocks`' foreign-key checks take, and an added blocker
-    /// between two of the stories then deadlocks with the merge (40P01).
-    async fn lock_stories_in(
+    /// The keys of `epic`'s stories that are not done, each locked FOR NO KEY UPDATE in byte key order (an epic's
+    /// close). Not FOR UPDATE: that conflicts with the key-share locks `story_blocks`' foreign-key checks take.
+    async fn lock_open_stories_in(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        epic: &Key,
+    ) -> Result<Vec<Key>, RepoError>;
+    /// Moves the stories `keys` names into `epic`, raising each version; writes no other column, so each row keeps the
+    /// lock `lock_open_stories_in` took.
+    async fn move_stories_in(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         keys: &[Key],
-    ) -> Result<Vec<Story>, RepoError>;
-    /// Moves a story to `epic` at `expected_version`, raising the version; writes no other column, so the row keeps
-    /// the FOR NO KEY UPDATE lock `lock_stories_in` took. Conflict at another version.
-    async fn set_story_epic(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        key: &Key,
         epic: &Key,
-        expected_version: i64,
         now: DateTime<Utc>,
     ) -> Result<(), RepoError>;
     /// The stories matching `f` (every field but `goal` and `urgent`), on the caller's transaction: by delivery

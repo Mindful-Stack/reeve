@@ -7486,8 +7486,6 @@ fn epic_close_reopen_and_ls_all_reach_their_routes() {
         "epic",
         "close",
         "TST-4",
-        "--resolution",
-        "merged",
         "--into",
         "SCRUM-9",
         "--move-stories",
@@ -7523,14 +7521,14 @@ fn epic_close_reopen_and_ls_all_reach_their_routes() {
     assert!(line.contains("/epics "), "{line}");
 }
 
-/// A merge without the epic it went into, the epic named without a merge, and a move without a merge are usage
-/// errors (exit 1) before any request. Catches a CLI that leaves them to the server or sends them at all.
+/// A close names exactly one of --resolution and --into, and --move-stories only with --into: anything else is a usage
+/// error (exit 1) before any request. Catches a CLI that leaves them to the server or sends them at all.
 #[test]
 fn epic_close_flags_that_do_not_fit_the_resolution_are_usage_errors() {
     let cases: [(&[&str], &str); 4] = [
         (
             &["epic", "close", "TST-4", "--resolution", "merged"],
-            "the following required arguments were not provided:\n  --into <EPIC>",
+            "invalid value 'merged' for '--resolution <RESOLUTION>'",
         ),
         (
             &[
@@ -7542,7 +7540,7 @@ fn epic_close_flags_that_do_not_fit_the_resolution_are_usage_errors() {
                 "--into",
                 "TST-9",
             ],
-            "error: --into names the epic a merged epic went into: use it with --resolution merged",
+            "the argument '--resolution <RESOLUTION>' cannot be used with '--into <EPIC>'",
         ),
         (
             &[
@@ -7553,11 +7551,11 @@ fn epic_close_flags_that_do_not_fit_the_resolution_are_usage_errors() {
                 "completed",
                 "--move-stories",
             ],
-            "the following required arguments were not provided:\n  --into <EPIC>",
+            "the argument '--resolution <RESOLUTION>' cannot be used with '--move-stories'",
         ),
         (
             &["epic", "close", "TST-4"],
-            "the following required arguments were not provided:\n  --resolution <RESOLUTION>",
+            "the following required arguments were not provided:\n  <--resolution <RESOLUTION>|--into <EPIC>>",
         ),
     ];
     for (args, want) in cases {
@@ -7593,7 +7591,7 @@ fn a_close_refused_for_open_stories_exits_2_naming_them() {
     assert_eq!(out.status.code(), Some(2));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
-        err.contains("the epic has open stories: TST-7, TST-8; finish or drop them, or merge with --resolution merged --into <EPIC> --move-stories"),
+        err.contains("the epic has open stories: TST-7, TST-8; finish or drop them, or merge with --into <EPIC> --move-stories"),
         "{err}"
     );
     let (url, server) = serve(vec![(

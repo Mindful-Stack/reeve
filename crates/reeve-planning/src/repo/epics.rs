@@ -47,23 +47,24 @@ impl EpicRepo for PgPlanningRepo {
         .map(epic_from)
         .collect())
     }
-    async fn set_closure(
+    async fn set_closing(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         key: &Key,
-        closure: Option<&EpicClosure>,
+        closing: Option<&EpicClosing>,
         now: DateTime<Utc>,
-    ) -> Result<i64, RepoError> {
-        sqlx::query_scalar("UPDATE epics SET closed_at=$2, closed_by=$3, resolution=$4, merged_into=$5, version=version+1, updated_at=$6 WHERE key=$1 RETURNING version")
+    ) -> Result<Epic, RepoError> {
+        let row = sqlx::query(&format!("UPDATE epics SET closed_at=$2, closed_by=$3, resolution=$4, merged_into=$5, version=version+1, updated_at=$6 WHERE key=$1 RETURNING {EPIC_COLS}"))
             .bind(key.to_string())
-            .bind(closure.map(|c| c.at))
-            .bind(closure.map(|c| c.by.as_str()))
-            .bind(closure.map(|c| c.resolution.as_str()))
-            .bind(closure.and_then(|c| c.merged_into.as_ref().map(ToString::to_string)))
+            .bind(closing.map(|c| c.at))
+            .bind(closing.map(|c| c.by.as_str()))
+            .bind(closing.map(|c| c.resolution.as_str()))
+            .bind(closing.and_then(|c| c.merged_into.as_ref().map(ToString::to_string)))
             .bind(now)
             .fetch_optional(&mut **tx)
             .await?
-            .ok_or(RepoError::NotFound)
+            .ok_or(RepoError::NotFound)?;
+        Ok(epic_from(&row))
     }
     async fn epic_keys_in(
         &self,

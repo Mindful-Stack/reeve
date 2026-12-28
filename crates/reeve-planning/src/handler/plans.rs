@@ -920,19 +920,17 @@ impl Handlers {
         Ok(())
     }
 
-    /// A closed epic takes no story (GRA-570), and a plan is refused for one before anything is written, with the
-    /// refusal a single create gets (`epic_closed`). Only the stories the plan still has to create are checked: one an
-    /// earlier apply of this plan made (found by its idempotency key) is answered as existing, so a replay resumes
-    /// though its epic has closed since. The epic is the existing one the reference resolved to, or for a plan
-    /// name the epic an earlier apply made under it (a new one is open).
+    /// A closed epic takes no story (kb/ADR-0036 R3), and a plan is refused for one before anything is written, as a
+    /// single create is (`epic_closed`). A story an earlier apply of this plan made is skipped, so a replay resumes
+    /// though its epic has closed since. A plan name is the epic an earlier apply made under it, if any.
     async fn check_plan_epics_open(&self, p: &ApplyPlan, refs: &Refs) -> Result<(), HandlerError> {
         let id = p.id.trim();
-        let mut closed: Vec<Key> = vec![];
+        let mut checked: HashSet<Key> = HashSet::new();
+        let mut refused = vec![];
         for s in &p.stories {
             let Some(r) = &s.epic else { continue };
-            if self
-                .ports
-                .keys
+            let keys = &self.ports.keys;
+            if keys
                 .find_by_idempotency(ItemType::Story, &plan_key(id, &s.name))
                 .await?
                 .is_some()
@@ -942,29 +940,22 @@ impl Handlers {
             let epic = match refs.get(r, Some(ItemType::Epic)) {
                 Some(Target::Existing(_, k)) => Some(k),
                 Some(Target::Planned(_)) => {
-                    self.ports
-                        .keys
-                        .find_by_idempotency(ItemType::Epic, &plan_key(id, r))
+                    keys.find_by_idempotency(ItemType::Epic, &plan_key(id, r))
                         .await?
                 }
                 None => None,
             };
-            let Some(epic) = epic else { continue };
-            if !closed.contains(&epic)
-                && self.ports.epics.get_epic(&epic).await?.closure().is_some()
-            {
-                closed.push(epic);
+            let Some(epic) = epic.filter(|e| checked.insert(e.clone())) else {
+                continue;
+            };
+            if let Err(r) = self.ports.epics.get_epic(&epic).await?.takes_stories() {
+                refused.push(r);
             }
         }
-        if closed.is_empty() {
+        if refused.is_empty() {
             Ok(())
         } else {
-            Err(HandlerError::Refused(
-                closed
-                    .into_iter()
-                    .map(|epic| reeve_protocol::Reason::EpicClosed { epic })
-                    .collect(),
-            ))
+            Err(HandlerError::Refused(refused))
         }
     }
 

@@ -233,7 +233,7 @@ fn epic_from(r: &sqlx::postgres::PgRow) -> Epic {
         r.get("brief"),
         mark(r.get("discovery_at"), r.get("discovery_by")),
         r.get("external_ref"),
-        closure(
+        closing(
             r.get("closed_at"),
             r.get("closed_by"),
             r.get("resolution"),
@@ -242,19 +242,20 @@ fn epic_from(r: &sqlx::postgres::PgRow) -> Epic {
         r.get("version"),
     )
 }
-/// The closing columns as the epic's closure; `None` while it is open. The table's check keeps them whole.
-fn closure(
+/// The closing columns as the epic's closing; `None` while it is open. The table's checks keep them whole.
+fn closing(
     at: Option<DateTime<Utc>>,
     by: Option<String>,
     resolution: Option<String>,
     merged_into: Option<String>,
-) -> Option<EpicClosure> {
+) -> Option<EpicClosing> {
     let resolution = match resolution.as_deref()? {
         "completed" => EpicResolution::Completed,
         "dropped" => EpicResolution::Dropped,
-        _ => EpicResolution::Merged,
+        "merged" => EpicResolution::Merged,
+        other => unreachable!("the epics table's check allows no resolution {other:?}"),
     };
-    Some(EpicClosure {
+    Some(EpicClosing {
         at: at?,
         by: by?,
         resolution,

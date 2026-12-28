@@ -149,45 +149,36 @@ impl StoryRepo for PgPlanningRepo {
             .map(|c| RepoError::Conflict { current: c })
             .unwrap_or(RepoError::NotFound))
     }
-    async fn lock_stories_in(
+    async fn lock_open_stories_in(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        epic: &Key,
+    ) -> Result<Vec<Key>, RepoError> {
+        let keys: Vec<String> = sqlx::query_scalar(
+            "SELECT key FROM stories WHERE epic_key = $1 AND delivery <> 'done' ORDER BY key COLLATE \"C\" FOR NO KEY UPDATE",
+        )
+        .bind(epic.to_string())
+        .fetch_all(&mut **tx)
+        .await?;
+        Ok(keys.iter().map(|k| key(k)).collect())
+    }
+    async fn move_stories_in(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         keys: &[Key],
-    ) -> Result<Vec<Story>, RepoError> {
-        let ks: Vec<String> = keys.iter().map(ToString::to_string).collect();
-        let rows = sqlx::query(&format!(
-            "SELECT {STORY_COLS} FROM stories WHERE key = ANY($1) ORDER BY key COLLATE \"C\" FOR NO KEY UPDATE"
-        ))
-        .bind(ks)
-        .fetch_all(&mut **tx)
-        .await?;
-        Ok(rows.iter().map(story_from).collect::<Result<Vec<_>, _>>()?)
-    }
-    async fn set_story_epic(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        k: &Key,
         epic: &Key,
-        expected: i64,
         now: DateTime<Utc>,
     ) -> Result<(), RepoError> {
-        let res = sqlx::query("UPDATE stories SET epic_key=$2, version=version+1, updated_at=$3 WHERE key=$1 AND version=$4")
-            .bind(k.to_string())
-            .bind(epic.to_string())
-            .bind(now)
-            .bind(expected)
-            .execute(&mut **tx)
-            .await?;
-        if res.rows_affected() == 1 {
-            return Ok(());
-        }
-        let current: Option<i64> = sqlx::query_scalar("SELECT version FROM stories WHERE key = $1")
-            .bind(k.to_string())
-            .fetch_optional(&mut **tx)
-            .await?;
-        Err(current
-            .map(|c| RepoError::Conflict { current: c })
-            .unwrap_or(RepoError::NotFound))
+        let keys: Vec<String> = keys.iter().map(ToString::to_string).collect();
+        sqlx::query(
+            "UPDATE stories SET epic_key=$2, version=version+1, updated_at=$3 WHERE key = ANY($1)",
+        )
+        .bind(keys)
+        .bind(epic.to_string())
+        .bind(now)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
     }
     async fn todo_column_for_update(
         &self,

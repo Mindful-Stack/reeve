@@ -91,7 +91,7 @@ async fn an_epic_is_closed_left_out_of_the_list_read_by_key_and_reopened() {
 }
 
 /// Criterion 3 on the wire: a refusal (HTTP 422, the CLI's exit 2) naming the open stories, not overridable. A merge
-/// target given with another resolution is a validation error. Catches a refusal sent as a bare error, which a
+/// without a target or into itself, and a target or a move without a merge, are validation errors. Catches a refusal sent as a bare error, which a
 /// client could not list the stories from.
 #[tokio::test]
 async fn closing_with_open_stories_is_refused_naming_them() {
@@ -111,14 +111,15 @@ async fn closing_with_open_stories_is_refused_naming_them() {
                "reasons": [{"reason": "epic_has_open_stories", "stories": [s]}]})
     );
     let other = epic(&h, "Other").await;
-    let (st, b) = post(
-        &h,
-        &format!("/api/v1/epics/{e}/close"),
+    for body in [
+        json!({"resolution": "merged"}),
         json!({"resolution": "dropped", "merged_into": other}),
-    )
-    .await;
-    assert_eq!(st, 400, "{b}");
-    assert_eq!(b["code"], "validation");
+        json!({"resolution": "completed", "move_stories": true}),
+        json!({"resolution": "merged", "merged_into": e, "move_stories": true}),
+    ] {
+        let (st, b) = post(&h, &format!("/api/v1/epics/{e}/close"), body.clone()).await;
+        assert_eq!((st, &b["code"]), (400, &json!("validation")), "{body} {b}");
+    }
 }
 
 /// The production activity writer, paused once after it records the first entry whose action is `pause_on`: the
@@ -207,9 +208,10 @@ async fn a_merge_and_an_edit_of_a_story_it_moves_never_deadlock() {
     let close = handlers.close_epic(
         &ctx,
         &from_k,
-        reeve_protocol::EpicResolution::Merged,
-        Some(into_k),
-        true,
+        reeve_planning::Closing::Merged {
+            into: into_k,
+            move_stories: true,
+        },
     );
     let edit = async {
         tokio::time::timeout(std::time::Duration::from_secs(10), gate.entered.notified())

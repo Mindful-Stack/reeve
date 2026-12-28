@@ -60,7 +60,7 @@ impl From<&Epic> for EpicDto {
             }),
             external_ref: e.external_ref().map(str::to_owned),
             version: e.version(),
-            closed: e.closure().map(|c| reeve_protocol::EpicClosedDto {
+            closed: e.closing().map(|c| reeve_protocol::EpicClosingDto {
                 at: c.at,
                 by: c.by.clone(),
                 resolution: c.resolution,

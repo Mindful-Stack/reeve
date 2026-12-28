@@ -11,7 +11,7 @@ confidence: medium
 reversibility: two-way
 blast_radius: shared
 sensitivity: []
-scope: ["reeve:crates/reeve-planning/migrations/1017_epic_closing.sql", "reeve:crates/reeve-planning/src/handler/epics.rs", "reeve:crates/reeve-protocol/src/**", "reeve:crates/reeve/src/commands/epic.rs"]
+scope: ["reeve:crates/reeve-planning/migrations/1017_epic_closing.sql", "reeve:crates/reeve-planning/src/domain/items.rs", "reeve:crates/reeve-protocol/src/**", "reeve:crates/reeve/src/commands/epic.rs"]
 supersedes: []
 superseded_by:
 depends_on: [kb/ADR-0002]

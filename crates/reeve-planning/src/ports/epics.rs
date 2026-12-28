@@ -32,15 +32,15 @@ pub trait EpicRepo: Send + Sync {
         tx: &mut Transaction<'_, Postgres>,
         keys: &[Key],
     ) -> Result<Vec<Epic>, RepoError>;
-    /// Writes the epic's closing (`None`: reopens it) and raises its version by one; answers the new version. Only
+    /// Writes the epic's closing (`None`: reopens it) and raises its version by one; answers the epic as written. Only
     /// this statement names the closing columns.
-    async fn set_closure(
+    async fn set_closing(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         key: &Key,
-        closure: Option<&EpicClosure>,
+        closing: Option<&EpicClosing>,
         now: DateTime<Utc>,
-    ) -> Result<i64, RepoError>;
+    ) -> Result<Epic, RepoError>;
     /// The keys of one initiative's epics, in no particular order, on the caller's transaction (the story list's
     /// `initiative` filter reads keys only).
     async fn epic_keys_in(

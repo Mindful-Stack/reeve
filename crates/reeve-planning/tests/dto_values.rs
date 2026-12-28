@@ -97,7 +97,7 @@ fn epic_dto_carries_every_field() {
             by: "disc@x".into(),
         }),
         Some("SCRUM-2".into()),
-        Some(EpicClosure {
+        Some(EpicClosing {
             at: t(8),
             by: "closer@x".into(),
             resolution: reeve_protocol::EpicResolution::Merged,
