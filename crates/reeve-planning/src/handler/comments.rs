@@ -1,5 +1,8 @@
 use super::*;
-use crate::{Answerer, CommentTarget, Conversation, NewComment, check_answer, check_body};
+use crate::{
+    Answerer, ChangeOutcome, ChangeRefused, Changer, CommentChange, CommentTarget, Conversation,
+    NewComment, check_answer, check_body, check_change,
+};
 use reeve_protocol::Via;
 use reeve_protocol::{CommentDto, Key};
 
@@ -180,8 +183,7 @@ impl Handlers {
                 &Answerer {
                     email: reeve_protocol::normalise_email(&c.actor),
                     thread_id: conv.reply_to,
-                    interactive: c.via == Via::Interactive,
-                    through_mcp: c.client.is_some(),
+                    in_person: in_person(c),
                     local_agent_session: conv.local_agent_session.is_some(),
                 },
             )
@@ -250,7 +252,9 @@ impl Handlers {
             && reeve_protocol::normalise_email(&facts.asker)
                 != reeve_protocol::normalise_email(&c.actor)
         {
-            return Err(HandlerError::Forbidden);
+            return Err(HandlerError::ForbiddenBecause(
+                "only the asker or an admin can withdraw an ask",
+            ));
         }
         if !facts.open {
             return Err(HandlerError::Validation(
@@ -276,6 +280,78 @@ impl Handlers {
             .await?;
         tx.commit().await?;
         Ok(())
+    }
+
+    /// GRA-1054: the author edits a comment's text (`check_change` holds the rules). Mentions stay as created and
+    /// nobody is told. Neither the row nor the activity entry keeps the earlier text. With a `version`, an edit of a
+    /// comment at another version is a `Conflict` naming the current one. Answers what the comment is on.
+    pub async fn edit_comment(
+        &self,
+        c: &Ctx,
+        id: i64,
+        body: &str,
+        version: Option<i64>,
+    ) -> Result<CommentTarget, HandlerError> {
+        self.change_comment(c, id, CommentChange::Edit { body, version })
+            .await
+    }
+
+    /// GRA-1054: the author removes a comment. Its row stays in the thread as a marker with its text emptied, so the
+    /// thread and its replies stay whole. Answers what the comment is on.
+    pub async fn remove_comment(&self, c: &Ctx, id: i64) -> Result<CommentTarget, HandlerError> {
+        self.change_comment(c, id, CommentChange::Remove).await
+    }
+
+    async fn change_comment(
+        &self,
+        c: &Ctx,
+        id: i64,
+        change: CommentChange<'_>,
+    ) -> Result<CommentTarget, HandlerError> {
+        let mut tx = self.pool.begin().await?;
+        let Some((facts, on)) = self.ports.comments.lock_comment(&mut tx, id).await? else {
+            return Err(HandlerError::NotFound);
+        };
+        let email = reeve_protocol::normalise_email(&c.actor);
+        let by = Changer {
+            email: &email,
+            in_person: in_person(c),
+        };
+        let outcome = check_change(&facts, by, change).map_err(|r| match r {
+            ChangeRefused::NotTheAuthor => {
+                HandlerError::ForbiddenBecause("only the comment's author can change it")
+            }
+            ChangeRefused::Invalid(m) => HandlerError::Validation(m),
+            ChangeRefused::Stale { current } => HandlerError::Conflict { current },
+        })?;
+        let (entity, key) = entity_of(&on);
+        let comments = &self.ports.comments;
+        let (action, withdrew) = match outcome {
+            ChangeOutcome::Nothing => return Ok(on),
+            ChangeOutcome::Edit(body) => {
+                comments.edit_comment(&mut tx, id, &body, c.now).await?;
+                ("comment_edited", false)
+            }
+            ChangeOutcome::Remove { withdraw_ask } => {
+                if withdraw_ask {
+                    comments.set_withdrawn(&mut tx, id, &c.actor, c.now).await?;
+                }
+                comments.remove_comment(&mut tx, id, c.now).await?;
+                ("comment_removed", withdraw_ask)
+            }
+        };
+        // Activity last, right before the commit (architecture.md): the writer's lock is held only that long.
+        if withdrew {
+            let withdrawn = serde_json::json!({"comment_id": id});
+            let rec = self.rec(c, entity, &key, "ask_withdrawn", withdrawn);
+            self.activity.record(&mut tx, rec).await?;
+        }
+        let payload = serde_json::json!({"comment_id": id, "thread_id": facts.thread_id});
+        self.activity
+            .record(&mut tx, self.rec(c, entity, &key, action, payload))
+            .await?;
+        tx.commit().await?;
+        Ok(on)
     }
 
     /// Open asks that wait on `email` (kb/ADR-0034 R3: "waiting on" means the open asks), oldest first.
@@ -314,4 +390,9 @@ fn entity_of(on: &CommentTarget) -> (&'static str, String) {
         CommentTarget::Item(ItemType::Initiative, k) => ("initiative", k.to_string()),
         CommentTarget::Decision(id) => ("decision", id.to_string()),
     }
+}
+
+/// The person themself: an interactive token, not acting through a connected app (kb/ADR-0034 R3).
+fn in_person(c: &Ctx) -> bool {
+    c.via == Via::Interactive && c.client.is_none()
 }

@@ -193,6 +193,85 @@ impl CommentRepo for PgPlanningRepo {
         }
     }
 
+    async fn lock_comment(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        id: i64,
+    ) -> Result<Option<(crate::CommentFacts, crate::CommentTarget)>, RepoError> {
+        use sqlx::Row;
+        // The thread's first comment first, as `comment_on` locks it; a comment never changes thread.
+        // FOR UPDATE, not NO KEY UPDATE: as in `lock_thread`.
+        let root: Option<i64> = sqlx::query_scalar(
+            "SELECT id FROM comments WHERE id = (SELECT thread_id FROM comments WHERE id = $1) FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if root.is_none() {
+            return Ok(None);
+        }
+        let row = sqlx::query(&format!(
+            "SELECT author, body, thread_id, version, removed_at IS NOT NULL AS removed, \
+               EXISTS (SELECT 1 FROM asks a WHERE a.comment_id = comments.id) AS is_ask, \
+               EXISTS (SELECT 1 FROM asks x WHERE x.answered_by = comments.id) AS answers, {TARGET_COLS} \
+             FROM comments WHERE id = $1 FOR UPDATE"
+        ))
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await?;
+        let ask_open = if row.get::<bool, _>("is_ask") {
+            self.lock_ask(tx, id).await?.map(|(a, _)| a.open)
+        } else {
+            None
+        };
+        Ok(Some((
+            crate::CommentFacts {
+                author: reeve_protocol::normalise_email(&row.get::<String, _>("author")),
+                body: row.get("body"),
+                thread_id: row.get("thread_id"),
+                removed: row.get("removed"),
+                ask_open,
+                answers: row.get("answers"),
+                version: row.get("version"),
+            },
+            target_from(&row),
+        )))
+    }
+
+    async fn edit_comment(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        id: i64,
+        body: &str,
+        at: DateTime<Utc>,
+    ) -> Result<(), RepoError> {
+        sqlx::query(
+            "UPDATE comments SET body = $2, edited_at = $3, version = version + 1 WHERE id = $1",
+        )
+        .bind(id)
+        .bind(body)
+        .bind(at)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+
+    async fn remove_comment(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        id: i64,
+        at: DateTime<Utc>,
+    ) -> Result<(), RepoError> {
+        sqlx::query(
+            "UPDATE comments SET body = '', removed_at = $2, version = version + 1 WHERE id = $1",
+        )
+        .bind(id)
+        .bind(at)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+
     async fn waiting_on(&self, email: &str) -> Result<Vec<reeve_protocol::WaitingDto>, RepoError> {
         use sqlx::Row;
         let rows = sqlx::query(

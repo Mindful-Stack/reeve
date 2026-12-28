@@ -315,6 +315,18 @@ In this order:
 
 To turn it off again, set `enabled = false` and restart: `/mcp`, the two documents, `/oauth/authorize`, `/oauth/token`, `/oauth/register` and the approval page's API routes answer 404 (signing in to Reeve itself is unaffected). That ends no connection: each stays listed and works again if the endpoint is turned back on before it ends. To end every one, run `reeve-server --config <reeve.toml> connections-revoke-all` while the server is stopped (`docker compose run --rm --no-deps server connections-revoke-all` on the reference stack); each is logged as a `connection_revoked` entry with reason `restored`, the only reason the command writes.
 
+## What your privacy statement must say about edited and removed comments
+
+This applies to every instance, with or without the MCP endpoint. Revised 2026-12-28 (GRA-1054); when this part changes,
+its date changes with it (kb/ADR-0019 R1).
+
+- A comment's author can edit or remove it; nobody else can, an admin included. The author is matched by email: a
+  comment imported from Jira can be changed only by the person whose email is its recorded author (most imports record
+  a display name, which matches nobody). No activity entry keeps a comment's text from before an edit or a removal.
+- A removal empties the comment's text at once and leaves a marker in its thread. Images pasted into the comment are
+  the item's attachments: they stay on the item. Exports and database dumps taken earlier keep what they captured
+  until they are rotated out (kb/ADR-0019 R5).
+
 ## CLI distribution
 
 Every published image carries the `reeve` CLI built for its release (kb/ADR-0033): the binaries for every supported
@@ -645,6 +657,11 @@ older build the server offers, and an open web tab needs a reload. Restoring is 
 image that made the backup, then upgrade); only a restore rehearsal that exports a backup taken before this deploy
 with the 0.10.0 image sees the mark fields differ, so rehearse against the new image with a backup taken after the
 deploy.
+
+Migration 1018 adds `edited_at`, `removed_at` and `version` to `comments` (GRA-1054), so a comment's author can edit or remove it
+(`reeve comment edit`, `reeve comment rm`, and the card drawer). As for 1013, a rollback past this release restores the
+pre-release backup (see "Restore after an incident"), and every edit and removal since that backup is lost: a removed
+comment's text comes back with the restore.
 
 Migration 1016 gives every comment a thread (`thread_id`, backfilled from the comment's id), plus `split_from` and
 `local_agent_session`. It also adds the `asks`, `ask_recipients` and `comment_mentions` tables. As for 1013, a rollback

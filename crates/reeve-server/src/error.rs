@@ -32,6 +32,7 @@ impl From<HandlerError> for AppError {
             HandlerError::Validation(m) => Self::Validation(m),
             HandlerError::Refused(r) => Self::Refused(r),
             HandlerError::Forbidden => Self::Forbidden,
+            HandlerError::ForbiddenBecause(why) => Self::ForbiddenBecause(why),
             HandlerError::Db(e) => AppError::from(e),
         }
     }

@@ -252,10 +252,10 @@
 			initiatives = inis;
 			loadError = null;
 			staleNotice = null;
-			// Advisory reads: each fails to an empty list rather than failing the page.
+			// Advisory reads: each fails to an empty list (the comments: to the last good one) rather than failing the page.
 			const [f, t, a] = await Promise.all([
 				unwrap(api.GET('/api/v1/epics/{key}/findings', { params: { path: { key: k } } })).catch(() => []),
-				unwrap(api.GET('/api/v1/items/{key}/comments', { params: { path: { key: k } } })).catch(() => []),
+				unwrap(api.GET('/api/v1/items/{key}/comments', { params: { path: { key: k } } })).catch(() => comments),
 				unwrap(api.GET('/api/v1/activity', { params: { query: { entity_type: 'epic', entity_key: e.key } } })).catch(() => [])
 			]);
 			if (seq !== latest) return;
@@ -787,7 +787,9 @@
 						<Comments
 							itemKey={ep.key}
 							{comments}
-							onposted={(t) => {
+							onposted={(t, k) => {
+								// A write sent from another item answers for that item's thread, not this one.
+								if (k !== epic?.key) return;
 								// A reload started before the post could answer with the thread before it; reloading now supersedes it.
 								comments = t;
 								reload();

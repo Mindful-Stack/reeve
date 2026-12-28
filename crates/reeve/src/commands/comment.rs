@@ -46,6 +46,28 @@ pub enum Comment {
         #[arg(long)]
         no_agent: bool,
     },
+    /// Change the text of a comment you wrote (its id, as `comment ls` shows it); prints its thread, marked edited.
+    /// Only its author may: anyone else, an admin included, is refused (exit 2). An ask can't be edited (remove it and
+    /// ask again); an answer is edited only interactively, not with an automation token. Mentions stay as written, and
+    /// nobody is told. The same text again changes nothing.
+    Edit {
+        /// The comment's id.
+        id: i64,
+        /// The new text.
+        #[arg(long, allow_hyphen_values = true)]
+        body: String,
+        /// The comment's version as you read it (`version` in `comment ls --json`): if it has changed since, the
+        /// edit is refused as a conflict (exit 1) naming the current version, unless the text is already this.
+        #[arg(long)]
+        version: Option<i64>,
+    },
+    /// Remove a comment you wrote (its id); prints its thread, where it stays as a marker of who removed it and when,
+    /// without its text. Only its author may: anyone else, an admin included, is refused (exit 2). Removing an open ask
+    /// withdraws it. Removing it again changes nothing.
+    Rm {
+        /// The comment's id.
+        id: i64,
+    },
     /// List the comments on an initiative, an epic or a story (--item) or a required decision (--decision).
     Ls {
         /// Initiative, epic or story to list comments of (`--story` is an alias).
@@ -178,6 +200,21 @@ pub async fn run(c: &Client, cmd: Comment, json: bool) -> anyhow::Result<i32> {
             }
             finish(out, json, |cs| crate::render::thread(cs))
         }
+        Comment::Edit { id, body, version } => finish(
+            c.patch::<Vec<CommentDto>>(
+                &format!("/comments/{id}"),
+                serde_json::to_value(EditComment { body, version })?,
+            )
+            .await?,
+            json,
+            |cs| crate::render::thread(cs),
+        ),
+        Comment::Rm { id } => finish(
+            c.delete::<Vec<CommentDto>>(&format!("/comments/{id}"))
+                .await?,
+            json,
+            |cs| crate::render::thread(cs),
+        ),
         Comment::Ls { item, decision } => finish(
             c.get::<Vec<CommentDto>>(&base(item, decision)).await?,
             json,

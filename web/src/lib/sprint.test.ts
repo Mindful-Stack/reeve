@@ -277,7 +277,7 @@ describe('initiativeTag', () => {
 describe('skipOnSprint', () => {
 	// What would go red: a list that drops one of the page-neutral actions, or that grows a page-changing one.
 	it('skips exactly the comment, withdrawn ask, attachment, urgent-mark and pull-request status actions', () => {
-		expect([...SPRINT_SKIP]).toEqual(['commented', 'ask_withdrawn', 'attachment_added', 'attachment_removed', 'urgent_marked', 'urgent_renewed', 'urgent_cleared', 'pr_updated']);
+		expect([...SPRINT_SKIP]).toEqual(['commented', 'ask_withdrawn', 'comment_edited', 'comment_removed', 'attachment_added', 'attachment_removed', 'urgent_marked', 'urgent_renewed', 'urgent_cleared', 'pr_updated']);
 		for (const action of SPRINT_SKIP) expect(skipOnSprint({ action }), action).toBe(true);
 	});
 	it('never skips an action that can change the page, nor one it does not know', () => {

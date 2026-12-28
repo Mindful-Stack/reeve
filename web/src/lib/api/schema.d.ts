@@ -219,6 +219,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/comments/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * GRA-1054: the author removes a comment; anyone else, admins included, is refused (403). It stays in its thread as
+         *     a marker without its text. Removing an open ask withdraws it. Answers the comments on what it was on; a repeat
+         *     writes nothing.
+         */
+        delete: operations["comment_remove"];
+        options?: never;
+        head?: never;
+        /**
+         * GRA-1054: the author edits a comment's text; anyone else, admins included, is refused (403). Answers the comments
+         *     on what it is on, as an add does. The same text again writes nothing. A `version` the comment is no longer at is
+         *     a conflict (409) naming the current one.
+         */
+        patch: operations["comment_edit"];
+        trace?: never;
+    };
     "/api/v1/config": {
         parameters: {
             query?: never;
@@ -1787,6 +1813,11 @@ export interface components {
             at: string;
             author: string;
             body: string;
+            /**
+             * Format: date-time
+             * @description When its author last edited it (GRA-1054); `at` stays the time it was written.
+             */
+            edited_at?: string | null;
             external_ref?: string | null;
             /** Format: int64 */
             id: number;
@@ -1800,6 +1831,12 @@ export interface components {
             on_initiative?: null | components["schemas"]["Key"];
             on_story?: null | components["schemas"]["Key"];
             /**
+             * Format: date-time
+             * @description When its author removed it (GRA-1054): `body` is then empty, and the comment stays in its thread as a marker.
+             *     Only the author removes a comment, so `author` is who removed it.
+             */
+            removed_at?: string | null;
+            /**
              * Format: int64
              * @description On a thread's first comment: the comment this conversation split from, on any item.
              */
@@ -1810,6 +1847,12 @@ export interface components {
              *     a thread of its own.
              */
             thread_id?: number | null;
+            /**
+             * Format: int64
+             * @description Counts the comment's changes: 1 as written, one more per edit or removal. An edit may name the version it read
+             *     (`EditComment::version`).
+             */
+            version?: number;
         };
         /** @enum {string} */
         Confidence: "on_track" | "at_risk" | "off_track";
@@ -2113,6 +2156,16 @@ export interface components {
             name?: string | null;
             /** Format: int64 */
             version: number;
+        };
+        /** @description `PATCH /api/v1/comments/{id}`: the comment's new text. Only its author may edit it (GRA-1054). */
+        EditComment: {
+            body: string;
+            /**
+             * Format: int64
+             * @description The comment's `version` as the caller read it. When the comment is at another one the edit is refused with a
+             *     conflict (409, `current` the comment's version), unless its text is already `body`. Absent: no check.
+             */
+            version?: number | null;
         };
         /**
          * @description Edits a required decision's planner-side fields (kb/ADR-0004 R2). The record reference is set with `link`, the check
@@ -4429,6 +4482,11 @@ export interface components {
                 at: string;
                 author: string;
                 body: string;
+                /**
+                 * Format: date-time
+                 * @description When its author last edited it (GRA-1054); `at` stays the time it was written.
+                 */
+                edited_at?: string | null;
                 external_ref?: string | null;
                 /** Format: int64 */
                 id: number;
@@ -4442,6 +4500,12 @@ export interface components {
                 on_initiative?: null | components["schemas"]["Key"];
                 on_story?: null | components["schemas"]["Key"];
                 /**
+                 * Format: date-time
+                 * @description When its author removed it (GRA-1054): `body` is then empty, and the comment stays in its thread as a marker.
+                 *     Only the author removes a comment, so `author` is who removed it.
+                 */
+                removed_at?: string | null;
+                /**
                  * Format: int64
                  * @description On a thread's first comment: the comment this conversation split from, on any item.
                  */
@@ -4452,6 +4516,12 @@ export interface components {
                  *     a thread of its own.
                  */
                 thread_id?: number | null;
+                /**
+                 * Format: int64
+                 * @description Counts the comment's changes: 1 as written, one more per edit or removal. An edit may name the version it read
+                 *     (`EditComment::version`).
+                 */
+                version?: number;
             }[];
         } | {
             /** @enum {string} */
@@ -6620,6 +6690,160 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description version conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description refused with reasons */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+        };
+    };
+    comment_remove: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Vec_CommentDto"];
+                };
+            };
+            /** @description validation error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description not the comment's author */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description version conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description refused with reasons */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+        };
+    };
+    comment_edit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EditComment"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Vec_CommentDto"];
+                };
+            };
+            /** @description validation error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description not the comment's author */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
             };
             /** @description not found */
             404: {
