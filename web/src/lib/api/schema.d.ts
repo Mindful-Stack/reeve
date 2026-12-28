@@ -1530,6 +1530,11 @@ export interface components {
             /** Format: int64 */
             id: number;
             payload: unknown;
+            /**
+             * @description What changed, in words, as every client shows it ("moved to in progress, now owned by ann@example.com"), with
+             *     " via <client>" for a write made through an MCP client. Stored text put together: escape it as such.
+             */
+            text: string;
             via: components["schemas"]["Via"];
         };
         AddComment: {
@@ -1670,6 +1675,11 @@ export interface components {
         };
         BlockEdge: {
             blocker: components["schemas"]["KeyRef"];
+        };
+        /** @description A story that blocks another, with its title, so a row can say what it is waiting on without a second read. */
+        BlockerDto: {
+            key: components["schemas"]["Key"];
+            title: string;
         };
         /** @description A brief template as every member reads it. `version` is what an edit must name; the default mark changes none. */
         BriefTemplateDto: {
@@ -4155,6 +4165,8 @@ export interface components {
             outcome: "ok";
             value: {
                 blocked_by: components["schemas"]["Key"][];
+                /** @description The same stories, in the same order, each with its title (GRA-885). */
+                blocked_by_titled: components["schemas"]["BlockerDto"][];
                 criteria: components["schemas"]["CriterionDto"][];
                 delivery: components["schemas"]["DeliveryState"];
                 description: string;
@@ -4261,6 +4273,11 @@ export interface components {
                 /** Format: int64 */
                 id: number;
                 payload: unknown;
+                /**
+                 * @description What changed, in words, as every client shows it ("moved to in progress, now owned by ann@example.com"), with
+                 *     " via <client>" for a write made through an MCP client. Stored text put together: escape it as such.
+                 */
+                text: string;
                 via: components["schemas"]["Via"];
             }[];
         } | {
@@ -5177,6 +5194,8 @@ export interface components {
         };
         StoryDto: {
             blocked_by: components["schemas"]["Key"][];
+            /** @description The same stories, in the same order, each with its title (GRA-885). */
+            blocked_by_titled: components["schemas"]["BlockerDto"][];
             criteria: components["schemas"]["CriterionDto"][];
             delivery: components["schemas"]["DeliveryState"];
             description: string;

@@ -1,5 +1,6 @@
 //! The `reeve` CLI. `main.rs` is the binary; the library target exists so the TUI's integration tests can drive
 //! `tui::Driver`. Every module except `tui` stays private to the crate.
+mod activity;
 mod atomic_file;
 mod browser;
 mod cli_version;
@@ -54,6 +55,7 @@ pub async fn cli() -> i32 {
         Ok(c) => c,
         Err(e) => {
             let code = if e.use_stderr() { 1 } else { 0 };
+            #[allow(clippy::disallowed_methods)] // clap's own help, version and usage output
             let _ = e.print();
             return code;
         }

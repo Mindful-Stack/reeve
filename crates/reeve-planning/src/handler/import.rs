@@ -58,6 +58,28 @@ pub(super) fn with_ref(mut payload: serde_json::Value, r: Option<&str>) -> serde
     payload
 }
 
+/// An `edited` entry's payload: `fields` names every field the edit changed (none: no `fields`), an external reference
+/// set for the first time among them and beside them; a move to another parent (`level` is `epic` or `initiative`)
+/// carries the key it left and joined, null for none, since it changes what the item's stories wait on.
+pub(super) fn edited_payload(
+    mut fields: Vec<&str>,
+    set: Option<&str>,
+    moved: Option<(&str, Option<&Key>, Option<&Key>)>,
+) -> serde_json::Value {
+    if set.is_some() {
+        fields.push("external_ref");
+    }
+    let mut payload = serde_json::json!({});
+    if !fields.is_empty() {
+        payload["fields"] = serde_json::json!(fields);
+    }
+    if let Some((level, from, to)) = moved {
+        payload["from"] = serde_json::json!({ level: from.map(ToString::to_string) });
+        payload["to"] = serde_json::json!({ level: to.map(ToString::to_string) });
+    }
+    with_ref(payload, set)
+}
+
 /// What `claim_ref` found: the (validated) reference is free to record, or a retry of this create already holds it.
 pub(super) enum Claim {
     Free(Option<String>),
@@ -84,7 +106,6 @@ impl Handlers {
         i: ImportInitiative,
     ) -> Result<Imported, HandlerError> {
         let r = check_item_ref(&i.external_ref, &self.settings.key_prefix)?;
-        let owner = i.owner.map(|e| reeve_protocol::normalise_email(&e));
         // Validated before anything is looked up, so a malformed row is refused even on a re-run.
         let probe = Initiative::new(
             Key::new(&self.settings.key_prefix, 1).expect("prefix validated by config"),
@@ -93,7 +114,7 @@ impl Handlers {
             &i.horizon,
             &self.settings.horizon_buckets,
             i.target_month.clone(),
-            owner.clone(),
+            i.owner,
         )?;
         let mut tx = self.pool.begin().await?;
         if let Some(k) = self.imported_as(&mut tx, ItemType::Initiative, &r).await? {
@@ -178,10 +199,7 @@ impl Handlers {
             s.epic.clone(),
             s.description.as_deref().unwrap_or(""),
             s.criteria.iter().map(|x| x.text.clone()).collect(),
-            // A blank owner is no owner (kb/ADR-0027 R6).
-            s.owner
-                .map(|e| reeve_protocol::normalise_email(&e))
-                .filter(|e| !e.is_empty()),
+            supplied_owner(s.owner.as_deref()),
             s.labels,
         )?;
         if let Some(ek) = &s.epic {

@@ -386,7 +386,7 @@ mod tests {
     }
     fn opened(id: i64, left_out: serde_json::Value) -> ActivityEntryDto {
         serde_json::from_value(serde_json::json!({"id":id,"at":"2026-11-04T09:00:00Z","actor":"dan@example.com",
-            "via":"interactive","entity_type":"sprint","entity_key":"4","action":"opened","payload":{"left_out":left_out}}))
+            "via":"interactive","entity_type":"sprint","entity_key":"4","action":"opened","payload":{"left_out":left_out},"text":"opened"}))
         .unwrap()
     }
 
