@@ -90,3 +90,13 @@ pub enum AccountEntries {
     /// Every one: an admin.
     All,
 }
+
+impl AccountEntries {
+    /// The visibility policy (kb/ADR-0019 R6): an admin reads every account entry, anyone else those about itself.
+    pub fn for_reader(role: reeve_protocol::Role, email: &str) -> Self {
+        match role {
+            reeve_protocol::Role::Admin => Self::All,
+            reeve_protocol::Role::Member => Self::About(email.to_owned()),
+        }
+    }
+}
