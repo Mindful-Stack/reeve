@@ -45,7 +45,6 @@ impl Handlers {
         } else {
             TokenKind::Interactive
         };
-        let owner_before = story.owner().map(String::from);
         let outcome = story.move_to(
             Move {
                 to,
@@ -56,7 +55,7 @@ impl Handlers {
             token,
             &actor,
         );
-        let (from, override_reason) = match outcome {
+        let (from, override_reason, took_owner) = match outcome {
             Ok(Moved::Unchanged) => {
                 tx.rollback().await?;
                 return Ok(story);
@@ -64,7 +63,8 @@ impl Handlers {
             Ok(Moved::Moved {
                 from,
                 override_reason,
-            }) => (from, override_reason),
+                took_owner,
+            }) => (from, override_reason, took_owner),
             Err(e) => {
                 tx.rollback().await?;
                 return Err(HandlerError::Refused(match e {
@@ -102,9 +102,8 @@ impl Handlers {
                 .await?;
         }
         let mut moved = serde_json::json!({"from": from, "to": story.delivery(), "resolution": story.resolution()});
-        // A move that made its mover the owner (kb/ADR-0027 R6) names the new owner; a move that kept the owner
-        // adds nothing, and older entries have no such field.
-        if story.owner().map(String::from) != owner_before {
+        // A move that made its mover the owner (kb/ADR-0027 R6) names the new owner.
+        if took_owner {
             moved["owner"] = serde_json::json!(story.owner());
         }
         self.activity

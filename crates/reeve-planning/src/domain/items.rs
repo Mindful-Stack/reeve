@@ -71,6 +71,8 @@ pub enum Moved {
     Moved {
         from: DeliveryState,
         override_reason: Option<String>,
+        /// The move made its mover the owner (kb/ADR-0027 R6).
+        took_owner: bool,
     },
 }
 
@@ -456,12 +458,14 @@ impl Story {
         };
         self.delivery = m.to;
         self.resolution = resolution;
-        if m.to.is_active() && self.owner.is_none() {
+        let took_owner = m.to.is_active() && self.owner.is_none();
+        if took_owner {
             self.owner = Some(actor_email.to_string());
         }
         Ok(Moved::Moved {
             from,
             override_reason,
+            took_owner,
         })
     }
 }
@@ -628,10 +632,12 @@ mod tests {
             let r = s.move_to(mv(to, resolution, why), ready, via, "dan@example.com");
             (r, s)
         }
-        fn plain(from: DeliveryState) -> Result<Moved, MoveRefused> {
+        /// `go`'s story has no owner, so a move into work makes its mover the owner.
+        fn plain(from: DeliveryState, to: DeliveryState) -> Result<Moved, MoveRefused> {
             Ok(Moved::Moved {
                 from,
                 override_reason: None,
+                took_owner: to.is_active(),
             })
         }
         const I: TokenKind = TokenKind::Interactive;
@@ -642,7 +648,7 @@ mod tests {
             for from in [Todo, Done] {
                 for to in [InProgress, InReview, Testing] {
                     let (r, s) = go(from, None, to, true, None, None, I);
-                    assert_eq!(r, plain(from));
+                    assert_eq!(r, plain(from, to));
                     assert_eq!((s.delivery(), s.resolution()), (to, None));
                 }
             }
@@ -658,7 +664,8 @@ mod tests {
                 r,
                 Ok(Moved::Moved {
                     from: Todo,
-                    override_reason: Some("urgent fix".into())
+                    override_reason: Some("urgent fix".into()),
+                    took_owner: true
                 })
             );
             assert_eq!(s.delivery(), Testing);
@@ -679,11 +686,11 @@ mod tests {
                 (Testing, InProgress),
                 (InReview, InProgress),
             ] {
-                assert_eq!(go(a, None, b, false, None, None, I).0, plain(a));
+                assert_eq!(go(a, None, b, false, None, None, I).0, plain(a, b));
             }
             assert_eq!(
                 go(InProgress, None, Todo, false, None, None, I).0,
-                plain(InProgress),
+                plain(InProgress, Todo),
                 "release is free"
             );
         }
@@ -702,7 +709,7 @@ mod tests {
                 None,
                 I,
             );
-            assert_eq!(r, plain(Testing));
+            assert_eq!(r, plain(Testing, Done));
             assert_eq!(s.resolution(), Some(Resolution::Completed));
             assert_eq!(
                 go(
@@ -718,7 +725,11 @@ mod tests {
                 Err(MoveRefused::CompletedNeedsActiveOrigin)
             );
             let (r, s) = go(Todo, None, Done, false, Some(Resolution::Dropped), None, I);
-            assert_eq!(r, plain(Todo), "dropping from todo is the one ungated exit");
+            assert_eq!(
+                r,
+                plain(Todo, Done),
+                "dropping from todo is the one ungated exit"
+            );
             assert_eq!(s.resolution(), Some(Resolution::Dropped));
         }
         #[test]
@@ -726,7 +737,7 @@ mod tests {
             for (from, to) in [(Todo, InProgress), (Done, Testing)] {
                 for tk in [I, A] {
                     let (r, _) = go(from, None, to, true, None, Some("why"), tk);
-                    assert_eq!(r, plain(from));
+                    assert_eq!(r, plain(from, to));
                 }
             }
             let dropped = Some(Resolution::Dropped);
@@ -765,11 +776,14 @@ mod tests {
             );
             assert_eq!(
                 r,
-                plain(Done),
+                plain(Done, Done),
                 "a completed story may be re-resolved as dropped"
             );
             assert_eq!(s.resolution(), dropped);
-            assert_eq!(go(Done, None, Todo, false, None, None, I).0, plain(Done));
+            assert_eq!(
+                go(Done, None, Todo, false, None, None, I).0,
+                plain(Done, Todo)
+            );
             assert_eq!(
                 go(Done, None, InProgress, false, None, None, I).0,
                 Err(MoveRefused::NotReady)
@@ -784,7 +798,7 @@ mod tests {
                     None,
                     I,
                 );
-                assert_eq!(r, plain(from));
+                assert_eq!(r, plain(from, Done));
                 assert_eq!(s.resolution(), Some(Resolution::Completed));
             }
             assert_eq!(
@@ -795,7 +809,8 @@ mod tests {
                 go(Todo, None, Testing, false, None, Some("  urgent  "), I).0,
                 Ok(Moved::Moved {
                     from: Todo,
-                    override_reason: Some("urgent".into())
+                    override_reason: Some("urgent".into()),
+                    took_owner: true
                 })
             );
         }
@@ -917,7 +932,8 @@ mod tests {
                     .unwrap(),
                 Moved::Moved {
                     from: InProgress,
-                    override_reason: None
+                    override_reason: None,
+                    took_owner: false
                 }
             );
             assert_eq!(
@@ -928,7 +944,8 @@ mod tests {
                 s.move_to(mv(InProgress, None, None), true, I, "d").unwrap(),
                 Moved::Moved {
                     from: Done,
-                    override_reason: None
+                    override_reason: None,
+                    took_owner: true
                 }
             );
             assert_eq!((s.delivery(), s.resolution()), (InProgress, None));
