@@ -240,6 +240,21 @@ describe('Comments edit and remove', () => {
 		expect(li().querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('my draft');
 	});
 
+	it('closes the editor and drops its draft when another person signs in, and keeps it for the same person', () => {
+		const { li } = startEditing([mine(7, 'v1')]);
+		type(li(), 'private draft');
+		session.me = me({ email: 'DAN@example.com' });
+		flushSync();
+		expect(li().querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('private draft');
+		session.me = me({ email: 'eva@example.com' });
+		flushSync();
+		expect(li().querySelector('textarea')).toBeNull();
+		expect(document.body.textContent).not.toContain('private draft');
+		session.me = me({ email: 'dan@example.com' });
+		flushSync();
+		expect(li().querySelector('textarea')).toBeNull();
+	});
+
 	it('removes through DELETE on the comment, after a confirm that says images stay, and hands back the server’s thread', async () => {
 		session.me = me({ email: 'dan@example.com' });
 		net.sent = [];

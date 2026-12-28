@@ -5,8 +5,9 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActivityEntry, Epic, Initiative, Reason, RequiredDecision, Story, StoryWithReadiness } from '#lib/api/types.ts';
-import { activity, decision, epic, withReadiness } from '#lib/test/fixtures.ts';
-import type { FakePage } from '#lib/test/net.ts';
+import { activity, decision, epic, me, withReadiness } from '#lib/test/fixtures.ts';
+import { session } from '#lib/me.svelte.ts';
+import { settle, type FakePage } from '#lib/test/net.ts';
 import Page from './+page.svelte';
 
 const live = vi.hoisted(() => ({ fns: [] as (() => unknown)[], polls: [] as (() => unknown)[] }));
@@ -59,16 +60,27 @@ const net = vi.hoisted(() => {
 		deferCreates: false,
 		createQueue: [] as ((ok: boolean) => void)[],
 		/** GETs of ABC-2, the initiative the New epic tests move to: a create's refresh reads it once the create answers. */
-		otherReads: 0
+		otherReads: 0,
+		/** ABC-2's comment reads so far: only the first answers. */
+		otherCommentReads: 0,
+		/** While set, a comment edit answers only when this is called. */
+		finishEdit: null as null | (() => void)
 	};
 	return s;
 });
 // The client captures `fetch` when it is created, so the fake goes in before the real module loads (#lib/test/net.ts).
 vi.mock('#lib/api/client.ts', async (orig) => {
 	const { installFetch, failure, json } = await import('#lib/test/net.ts');
-	const { decision } = await import('#lib/test/fixtures.ts');
+	const { comment, decision } = await import('#lib/test/fixtures.ts');
 	const s = net;
 	installFetch(async ({ method, url, path, body }) => {
+		if (method === 'GET' && path === '/api/v1/items/ABC-1/comments') return [comment({ id: 1, body: 'from one', on_initiative: 'ABC-1', version: 1 })];
+		if (method === 'GET' && path === '/api/v1/items/ABC-2/comments')
+			return ++s.otherCommentReads === 1 ? [comment({ id: 2, body: 'from two', on_initiative: 'ABC-2', author: 'eva@example.com' })] : failure('down');
+		if (method === 'PATCH' && path === '/api/v1/comments/1') {
+			await new Promise<void>((r) => (s.finishEdit = r));
+			return [comment({ id: 1, body: 'updated one', on_initiative: 'ABC-1', version: 2 })];
+		}
 		if ((method === 'POST' || method === 'DELETE') && path === '/api/v1/initiatives/ABC-1/urgent') {
 			s.urgentWrites.push({ method, path, body });
 			if (s.urgentFail) return failure('boom');
@@ -167,6 +179,9 @@ afterEach(() => {
 	net.decisionQueue.length = 0;
 	net.deferCreates = false;
 	net.createQueue.length = 0;
+	net.otherCommentReads = 0;
+	net.finishEdit = null;
+	session.me = null;
 	route.fake!.reset();
 });
 
@@ -1360,5 +1375,36 @@ describe('initiative page: relations', () => {
 		expect(section('Web links')!.querySelector('a[href="https://example.com/wiki/scenario"]')?.textContent).toContain('Scenario page');
 		const order = [...document.body.querySelectorAll('.page > section')].map((s) => s.querySelector('h2')?.textContent?.trim().split(' ')[0]);
 		expect(order.slice(order.indexOf('Brief'), order.indexOf('Epics') + 1)).toEqual(['Brief', 'Relations', 'Web', 'Epics']);
+	});
+});
+
+describe('initiative page: comments across a page change', () => {
+	it("an edit answering after the page moved on never shows the old initiative's thread, even when the new one's refresh fails", async () => {
+		session.me = me({ email: 'dan@example.com' });
+		await open();
+		const thread = () => document.body.querySelector('.thread')!;
+		await vi.waitFor(() => {
+			flushSync();
+			expect(thread().textContent).toContain('from one');
+		});
+		btn('Edit').click();
+		flushSync();
+		type(thread().querySelector('textarea') as unknown as HTMLInputElement, 'updated one');
+		thread().querySelector('form')!.requestSubmit();
+		await vi.waitFor(() => expect(net.finishEdit).not.toBeNull());
+		route.fake!.params.set('key', 'ABC-2');
+		await vi.waitFor(() => {
+			flushSync();
+			expect(thread().textContent).toContain('from two');
+		});
+		net.finishEdit!();
+		await settle();
+		// A live event then refreshes ABC-2, and its thread read fails: the page keeps ABC-2's last good thread.
+		await fireLive();
+		expect(net.otherCommentReads).toBeGreaterThanOrEqual(2);
+		await settle();
+		flushSync();
+		expect(thread().textContent).toContain('from two');
+		expect(thread().textContent).not.toContain('one');
 	});
 });

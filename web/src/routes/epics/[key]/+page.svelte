@@ -781,7 +781,9 @@
 						<Comments
 							itemKey={ep.key}
 							{comments}
-							onposted={(t) => {
+							onposted={(t, k) => {
+								// A write sent from another item answers for that item's thread, not this one.
+								if (k !== epic?.key) return;
 								// A reload started before the post could answer with the thread before it; reloading now supersedes it.
 								comments = t;
 								reload();
