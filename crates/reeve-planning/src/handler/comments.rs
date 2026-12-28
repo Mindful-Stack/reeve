@@ -325,28 +325,27 @@ impl Handlers {
             ChangeRefused::Stale { current } => HandlerError::Conflict { current },
         })?;
         let (entity, key) = entity_of(&on);
-        let action = match outcome {
+        let comments = &self.ports.comments;
+        let (action, withdrew) = match outcome {
             ChangeOutcome::Nothing => return Ok(on),
             ChangeOutcome::Edit(body) => {
-                let comments = &self.ports.comments;
                 comments.edit_comment(&mut tx, id, &body, c.now).await?;
-                "comment_edited"
+                ("comment_edited", false)
             }
             ChangeOutcome::Remove { withdraw_ask } => {
                 if withdraw_ask {
-                    let comments = &self.ports.comments;
                     comments.set_withdrawn(&mut tx, id, &c.actor, c.now).await?;
-                    let withdrawn = serde_json::json!({"comment_id": id});
-                    let rec = self.rec(c, entity, &key, "ask_withdrawn", withdrawn);
-                    self.activity.record(&mut tx, rec).await?;
                 }
-                self.ports
-                    .comments
-                    .remove_comment(&mut tx, id, c.now)
-                    .await?;
-                "comment_removed"
+                comments.remove_comment(&mut tx, id, c.now).await?;
+                ("comment_removed", withdraw_ask)
             }
         };
+        // Activity last, right before the commit (architecture.md): the writer's lock is held only that long.
+        if withdrew {
+            let withdrawn = serde_json::json!({"comment_id": id});
+            let rec = self.rec(c, entity, &key, "ask_withdrawn", withdrawn);
+            self.activity.record(&mut tx, rec).await?;
+        }
         let payload = serde_json::json!({"comment_id": id, "thread_id": facts.thread_id});
         self.activity
             .record(&mut tx, self.rec(c, entity, &key, action, payload))

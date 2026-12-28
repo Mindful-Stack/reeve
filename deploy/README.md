@@ -319,9 +319,9 @@ To turn it off again, set `enabled = false` and restart: `/mcp`, the two documen
 This applies to every instance, with or without the MCP endpoint. Revised 2026-12-28 (GRA-1054); when this part changes,
 its date changes with it (kb/ADR-0019 R1).
 
-- A comment's author can edit or remove it; nobody else can, an admin included. A comment imported from Jira has no
-  signed-in author, so nobody can edit or remove it. No activity entry keeps a comment's text from before an edit or
-  a removal.
+- A comment's author can edit or remove it; nobody else can, an admin included. The author is matched by email: a
+  comment imported from Jira can be changed only by the person whose email is its recorded author (most imports record
+  a display name, which matches nobody). No activity entry keeps a comment's text from before an edit or a removal.
 - A removal empties the comment's text at once and leaves a marker in its thread. Images pasted into the comment are
   the item's attachments: they stay on the item. Exports and database dumps taken earlier keep what they captured
   until they are rotated out (kb/ADR-0019 R5).

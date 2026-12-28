@@ -473,7 +473,7 @@ mod tests {
     });
 
     /// Catches: a change by anyone but the author accepted, whatever it is (admins have no flag here at all), and an
-    /// imported comment (its author is the Jira display text, not an email) taken as its person's.
+    /// imported comment whose author is a Jira display text, not an email, taken as its person's.
     #[test]
     fn only_the_author_changes_a_comment() {
         let eva = Changer {
