@@ -56,12 +56,11 @@ async fn discovery(
     let key = s.handlers.resolve_ref(&key, ItemType::Initiative).await?;
     let written = s
         .handlers
-        .mark_discovery(&c.ctx(), ItemType::Initiative, &key, b.version, b.complete)
-        .await?
-        .initiative()?;
+        .mark_initiative_discovery(&c.ctx(), &key, b.version, b.complete)
+        .await?;
     Ok(ok(s
         .handlers
-        .initiative_dto_written(&written, c.ctx().now)
+        .initiative_dto_as_written(&written, c.ctx().now)
         .await?))
 }
 
@@ -85,15 +84,10 @@ async fn mark_urgent(
 ) -> Result<Json<Response<InitiativeDto>>, AppError> {
     let key = s.handlers.resolve_ref(&key, ItemType::Initiative).await?;
     let ctx = c.ctx();
-    let written = s
-        .handlers
+    s.handlers
         .mark_urgent(&ctx, ItemType::Initiative, &key, b.reason)
-        .await?
-        .initiative()?;
-    Ok(ok(s
-        .handlers
-        .initiative_dto_written(&written, ctx.now)
-        .await?))
+        .await?;
+    Ok(ok(s.handlers.initiative_dto(&key, ctx.now).await?))
 }
 #[utoipa::path(delete, path = "/initiatives/{key}/urgent", params(("key" = String, Path)), responses((status = 200, body = Response<InitiativeDto>)))]
 async fn clear_urgent(
@@ -103,15 +97,10 @@ async fn clear_urgent(
 ) -> Result<Json<Response<InitiativeDto>>, AppError> {
     let key = s.handlers.resolve_ref(&key, ItemType::Initiative).await?;
     let ctx = c.ctx();
-    let written = s
-        .handlers
+    s.handlers
         .clear_urgent(&ctx, ItemType::Initiative, &key)
-        .await?
-        .initiative()?;
-    Ok(ok(s
-        .handlers
-        .initiative_dto_written(&written, ctx.now)
-        .await?))
+        .await?;
+    Ok(ok(s.handlers.initiative_dto(&key, ctx.now).await?))
 }
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()

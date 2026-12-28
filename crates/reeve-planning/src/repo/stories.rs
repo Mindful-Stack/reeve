@@ -35,20 +35,6 @@ impl StoryRepo for PgPlanningRepo {
         .ok_or(RepoError::NotFound)?;
         Ok(story_from(&r)?)
     }
-    async fn delivery_row_in(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        k: &Key,
-    ) -> Result<DeliveryWritten, RepoError> {
-        let r = sqlx::query(&format!(
-            "SELECT {DELIVERY_ROW_COLS} FROM stories WHERE key = $1"
-        ))
-        .bind(k.to_string())
-        .fetch_optional(&mut **tx)
-        .await?
-        .ok_or(RepoError::NotFound)?;
-        Ok(delivery_written(&r)?)
-    }
     async fn list_stories(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -148,12 +134,12 @@ impl StoryRepo for PgPlanningRepo {
         story: &Story,
         expected: i64,
         now: DateTime<Utc>,
-    ) -> Result<DeliveryWritten, RepoError> {
+    ) -> Result<Story, RepoError> {
         let k = story.key();
-        let row = sqlx::query(&format!("UPDATE stories SET delivery=$2, resolution=$3, owner=COALESCE(owner, $4), version=version+1, updated_at=$5, done_at = CASE WHEN $2 <> 'done' THEN NULL WHEN delivery = 'done' THEN done_at ELSE $5 END, started_at = CASE WHEN $2 IN ('in_progress', 'in_review', 'testing') AND delivery IN ('todo', 'done') THEN $5 ELSE started_at END WHERE key=$1 AND version=$6 RETURNING {DELIVERY_ROW_COLS}"))
+        let row = sqlx::query(&format!("UPDATE stories SET delivery=$2, resolution=$3, owner=COALESCE(owner, $4), version=version+1, updated_at=$5, done_at = CASE WHEN $2 <> 'done' THEN NULL WHEN delivery = 'done' THEN done_at ELSE $5 END, started_at = CASE WHEN $2 IN ('in_progress', 'in_review', 'testing') AND delivery IN ('todo', 'done') THEN $5 ELSE started_at END WHERE key=$1 AND version=$6 RETURNING {STORY_COLS}"))
             .bind(k.to_string()).bind(delivery_str(story.delivery())).bind(story.resolution().map(resolution_str)).bind(story.owner()).bind(now).bind(expected).fetch_optional(&mut **tx).await?;
-        if let Some(r) = row {
-            return Ok(delivery_written(&r)?);
+        if let Some(row) = row {
+            return Ok(story_from(&row)?);
         }
         let current: Option<i64> = sqlx::query_scalar("SELECT version FROM stories WHERE key = $1")
             .bind(k.to_string())
@@ -196,17 +182,17 @@ impl StoryRepo for PgPlanningRepo {
         k: &Key,
         expected: i64,
         now: DateTime<Utc>,
-    ) -> Result<(), RepoError> {
-        let res = sqlx::query(
-            "UPDATE stories SET version=version+1, updated_at=$2 WHERE key=$1 AND version=$3",
-        )
+    ) -> Result<Story, RepoError> {
+        let row = sqlx::query(&format!(
+            "UPDATE stories SET version=version+1, updated_at=$2 WHERE key=$1 AND version=$3 RETURNING {STORY_COLS}"
+        ))
         .bind(k.to_string())
         .bind(now)
         .bind(expected)
-        .execute(&mut **tx)
+        .fetch_optional(&mut **tx)
         .await?;
-        if res.rows_affected() == 1 {
-            return Ok(());
+        if let Some(row) = row {
+            return Ok(story_from(&row)?);
         }
         let current: Option<i64> = sqlx::query_scalar("SELECT version FROM stories WHERE key = $1")
             .bind(k.to_string())
@@ -238,23 +224,4 @@ impl StoryRepo for PgPlanningRepo {
             .await?;
         Ok(r.rows_affected() == 1)
     }
-}
-
-/// The columns `delivery_written` reads: a move's `RETURNING` list and `delivery_row_in`'s select list.
-const DELIVERY_ROW_COLS: &str = "done_at, urgent_at, urgent_by, urgent_reason, promised_on AS p_on, promised_by AS p_by, promised_at AS p_at, promised_to AS p_to";
-
-/// What a move left on the story's row beside the aggregate, from a row of `DELIVERY_ROW_COLS`.
-fn delivery_written(r: &sqlx::postgres::PgRow) -> Result<DeliveryWritten, sqlx::Error> {
-    let mark = r
-        .try_get::<Option<DateTime<Utc>>, _>("urgent_at")?
-        .map(|at| UrgentMark {
-            at,
-            by: r.get("urgent_by"),
-            reason: r.get("urgent_reason"),
-        });
-    Ok(DeliveryWritten {
-        done_at: r.try_get("done_at")?,
-        mark,
-        promise: promise_cols(r, "p_")?,
-    })
 }

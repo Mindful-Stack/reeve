@@ -31,7 +31,6 @@ impl From<HandlerError> for AppError {
             HandlerError::Refused(r) => Self::Refused(r),
             HandlerError::Forbidden => Self::Forbidden,
             HandlerError::Db(e) => AppError::from(e),
-            HandlerError::Internal(m) => Self::Internal(anyhow::anyhow!(m)),
         }
     }
 }

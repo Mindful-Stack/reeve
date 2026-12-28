@@ -1,6 +1,5 @@
 use super::dto::urgent_fields;
 use super::import::{Claim, with_ref};
-use super::urgent::OwnMark;
 use super::*;
 use crate::domain::{items::*, progress::progress, urgency::Urgency};
 use reeve_protocol::{InitiativeDto, ItemType, Key};
@@ -374,8 +373,7 @@ impl Handlers {
                 .initiatives
                 .get_initiative_in(&mut tx, key)
                 .await?;
-            self.whole_initiative_dto_in(&mut tx, &i, &RowFacts::default(), now)
-                .await
+            self.whole_initiative_dto_in(&mut tx, &i, now).await
         }
         .await;
         end_read(tx, out).await
@@ -394,26 +392,7 @@ impl Handlers {
             .pool
             .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .await?;
-        let out = self
-            .whole_initiative_dto_in(&mut tx, written, &RowFacts::default(), now)
-            .await;
-        end_read(tx, out).await
-    }
-
-    /// `initiative_dto_as_written` for a write that also read the initiative's row on its own transaction
-    /// (`Written`): its urgent mark is the answer's, in place of the read after the commit.
-    pub async fn initiative_dto_written(
-        &self,
-        written: &Written<Initiative>,
-        now: DateTime<Utc>,
-    ) -> Result<InitiativeDto, HandlerError> {
-        let mut tx = self
-            .pool
-            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .await?;
-        let out = self
-            .whole_initiative_dto_in(&mut tx, &written.item, &written.row, now)
-            .await;
+        let out = self.whole_initiative_dto_in(&mut tx, written, now).await;
         end_read(tx, out).await
     }
 
@@ -423,17 +402,9 @@ impl Handlers {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         i: &Initiative,
-        row: &RowFacts,
         now: DateTime<Utc>,
     ) -> Result<InitiativeDto, HandlerError> {
-        let own = row.mark.clone().map(|mark| OwnMark {
-            item: ItemType::Initiative,
-            key: i.key(),
-            parent: None,
-            done: false,
-            mark: Some(mark),
-        });
-        let urg = self.urgency_with_in(tx, now, own).await?;
+        let urg = self.urgency_in(tx, now).await?;
         let mut dto = self.initiative_dto_of_in(tx, i, &urg).await?;
         dto.links = Some(self.item_link_dtos_in(tx, i.key()).await?);
         dto.web_links = Some(self.web_link_dtos_in(tx, i.key()).await?);
@@ -577,111 +548,124 @@ impl Handlers {
         }))
     }
 
-    /// Discovery mark on an initiative or an epic; clearing it is logged like setting it. Answers the item as this
-    /// mark left it, read on its transaction (the row it read, when the mark would not change).
-    pub async fn mark_discovery(
+    /// Discovery mark on an initiative; clearing it is logged like setting it. A stale version is a conflict like
+    /// every other edit, even when the mark would not change; re-marking keeps the first mark and reopening an
+    /// unmarked initiative is a no-op. Answers the initiative as this write left it, read on its transaction.
+    pub async fn mark_initiative_discovery(
         &self,
         c: &Ctx,
-        item: ItemType,
         key: &Key,
         version: i64,
         complete: bool,
-    ) -> Result<WrittenItem, HandlerError> {
-        // Reads and validation happen before the transaction so no connection is held while the pool is used.
-        enum Cur {
-            I(Initiative),
-            E(Epic),
-        }
-        let (cur, entity) = match item {
-            ItemType::Initiative => (
-                Cur::I(self.ports.initiatives.get_initiative(key).await?),
-                "initiative",
-            ),
-            ItemType::Epic => (Cur::E(self.ports.epics.get_epic(key).await?), "epic"),
-            ItemType::Story => {
-                return Err(HandlerError::Validation(
-                    "stories have no discovery mark".into(),
-                ));
-            }
-        };
-        let (already, current) = match &cur {
-            Cur::I(i) => (i.discovery().is_some(), i.version()),
-            Cur::E(e) => (e.discovery().is_some(), e.version()),
-        };
-        // A stale version is a conflict like every other edit, even when the mark would not change.
-        if version != current {
-            return Err(HandlerError::Conflict { current });
-        }
-        if complete == already {
-            // The first mark stands; reopening an unmarked item is a no-op.
-            return Ok(match cur {
-                Cur::I(i) => WrittenItem::Initiative(Written::bare(i)),
-                Cur::E(e) => WrittenItem::Epic(Written::bare(e)),
+    ) -> Result<Initiative, HandlerError> {
+        let i = self.ports.initiatives.get_initiative(key).await?;
+        if version != i.version() {
+            return Err(HandlerError::Conflict {
+                current: i.version(),
             });
         }
-        let mark = if complete {
-            Some(DiscoveryMark {
-                at: c.now,
-                by: c.actor.clone(),
-            })
-        } else {
-            None
-        };
-        let mut tx = self.pool.begin().await?;
-        match cur {
-            Cur::I(i) => {
-                let n = Initiative::from_persisted(
-                    i.key().clone(),
-                    i.title().into(),
-                    i.brief().into(),
-                    i.horizon().into(),
-                    i.target_month().map(String::from),
-                    i.owner().map(String::from),
-                    mark,
-                    i.external_ref().map(String::from),
-                    i.version(),
-                );
-                self.ports
-                    .initiatives
-                    .update_initiative(&mut tx, &n, version, c.now)
-                    .await?;
-            }
-            Cur::E(e) => {
-                let n = Epic::from_persisted(
-                    e.key().clone(),
-                    e.title().into(),
-                    e.initiative().cloned(),
-                    e.brief().into(),
-                    mark,
-                    e.external_ref().map(String::from),
-                    e.version(),
-                );
-                self.ports
-                    .epics
-                    .update_epic(&mut tx, &n, version, c.now)
-                    .await?;
-            }
+        if complete == i.discovery().is_some() {
+            return Ok(i);
         }
-        // The item as this mark left it, read on its own transaction (the mark's time as stored) before the entry,
-        // which is recorded last.
-        let written = self.written_in(&mut tx, item, key).await?;
-        self.activity
-            .record(
-                &mut tx,
-                self.rec(
-                    c,
-                    entity,
-                    &key.to_string(),
-                    if complete {
-                        "discovery_marked"
-                    } else {
-                        "discovery_reopened"
-                    },
-                    serde_json::json!({"item_type": entity, "complete": complete}),
-                ),
-            )
+        let n = Initiative::from_persisted(
+            i.key().clone(),
+            i.title().into(),
+            i.brief().into(),
+            i.horizon().into(),
+            i.target_month().map(String::from),
+            i.owner().map(String::from),
+            discovery_mark(c, complete),
+            i.external_ref().map(String::from),
+            i.version(),
+        );
+        let mut tx = self.pool.begin().await?;
+        self.ports
+            .initiatives
+            .update_initiative(&mut tx, &n, version, c.now)
+            .await?;
+        let written = self
+            .ports
+            .initiatives
+            .get_initiative_in(&mut tx, key)
+            .await?;
+        self.record_discovery(&mut tx, c, "initiative", key, complete)
             .await?;
         tx.commit().await?;
         Ok(written)
     }
+
+    /// Discovery mark on an epic, as `mark_initiative_discovery` marks an initiative.
+    pub async fn mark_epic_discovery(
+        &self,
+        c: &Ctx,
+        key: &Key,
+        version: i64,
+        complete: bool,
+    ) -> Result<Epic, HandlerError> {
+        let e = self.ports.epics.get_epic(key).await?;
+        if version != e.version() {
+            return Err(HandlerError::Conflict {
+                current: e.version(),
+            });
+        }
+        if complete == e.discovery().is_some() {
+            return Ok(e);
+        }
+        let n = Epic::from_persisted(
+            e.key().clone(),
+            e.title().into(),
+            e.initiative().cloned(),
+            e.brief().into(),
+            discovery_mark(c, complete),
+            e.external_ref().map(String::from),
+            e.version(),
+        );
+        let mut tx = self.pool.begin().await?;
+        self.ports
+            .epics
+            .update_epic(&mut tx, &n, version, c.now)
+            .await?;
+        let written = self.ports.epics.get_epic_in(&mut tx, key).await?;
+        self.record_discovery(&mut tx, c, "epic", key, complete)
+            .await?;
+        tx.commit().await?;
+        Ok(written)
+    }
+
+    /// The entry a discovery mark records, last in its transaction.
+    async fn record_discovery(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        c: &Ctx,
+        entity: &'static str,
+        key: &Key,
+        complete: bool,
+    ) -> Result<(), HandlerError> {
+        let action = if complete {
+            "discovery_marked"
+        } else {
+            "discovery_reopened"
+        };
+        self.activity
+            .record(
+                tx,
+                self.rec(
+                    c,
+                    entity,
+                    &key.to_string(),
+                    action,
+                    serde_json::json!({"item_type": entity, "complete": complete}),
+                ),
+            )
+            .await?;
+        Ok(())
+    }
+}
+
+/// The mark a discovery write sets: this caller's, now, when it completes discovery; none when it reopens it.
+fn discovery_mark(c: &Ctx, complete: bool) -> Option<DiscoveryMark> {
+    complete.then(|| DiscoveryMark {
+        at: c.now,
+        by: c.actor.clone(),
+    })
 }

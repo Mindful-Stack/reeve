@@ -1,12 +1,11 @@
-//! A write answers the item as its own write left it (GRA-969, the rule GRA-913 set for the edits): another caller's
-//! write that lands between the commit and the answer never shows in the answer's version or title.
+//! A write that raises a version answers the item as its own write left it (GRA-969, the rule GRA-913 set for the
+//! edits): another caller's write that lands between the commit and the answer never shows in the answer's version
+//! or title.
 //!
 //! The seam: the router is rebuilt on a pool whose connection hooks land another caller's write on the first
 //! connection taken after the write under test has committed (its activity entry, recorded in the write's own
 //! transaction, is then visible). Any read of the item after the commit runs after that other write, so an answer
-//! built from such a read carries its title and version; an answer built from the write does not. Where a write
-//! writes a field on the item's row that no aggregate carries (the urgent mark, the promise, a move's `done_at`), the
-//! other write also undoes that field, so an answer that reads it after the commit shows the other write's.
+//! built from such a read carries its title and version; an answer built from the write does not.
 mod common;
 use common::*;
 use reeve_server::*;
@@ -35,30 +34,8 @@ struct Armed {
     checked: Option<(i64, Option<String>)>,
 }
 
-/// `also` for a write that sets the urgent mark: the other write clears it.
-const CLEARS_MARK: &str = ", urgent_at = NULL, urgent_by = NULL, urgent_reason = NULL";
-/// `also` for a write that clears the urgent mark: the other write sets one.
-const SETS_MARK: &str =
-    ", urgent_at = now(), urgent_by = 'them@example.com', urgent_reason = 'theirs'";
-/// `also` for a write that sets a promise: the other write clears it.
-const CLEARS_PROMISE: &str =
-    ", promised_on = NULL, promised_by = NULL, promised_at = NULL, promised_to = NULL";
-/// `also` for a write that clears a promise: the other write sets one.
-const SETS_PROMISE: &str = ", promised_on = (now() + interval '200 days')::date, \
-    promised_by = 'them@example.com', promised_at = now(), promised_to = NULL";
-
 impl Between {
     async fn arm(&self, h: &Harness, table: &'static str, action: &'static str) {
-        self.arm_with(h, table, action, "").await
-    }
-
-    async fn arm_with(
-        &self,
-        h: &Harness,
-        table: &'static str,
-        action: &'static str,
-        also: &'static str,
-    ) {
         let after: i64 = sqlx::query_scalar("SELECT COALESCE(max(id), 0) FROM activity")
             .fetch_one(&h.state.pool)
             .await
@@ -68,7 +45,7 @@ impl Between {
             after,
             action,
             table,
-            also,
+            also: "",
             checked: None,
         });
     }
@@ -238,23 +215,13 @@ async fn initiative(h: &Harness, idem: &str) -> String {
     .await)
 }
 
-/// Moving a story, over the chat tool and over the route, answers the version its move wrote, and a move to done
-/// answers the `done_at` it stamped (through the promise it keeps). Catches a move that answers a read after the
-/// commit: it would carry "Theirs", the version after the other write, and the other write's `done_at`, which makes
-/// the promise late.
+/// Moving a story, over the chat tool and over the route, answers the version its move wrote. Catches a move that
+/// answers a read after the commit: it would carry "Theirs" and the version after the other write.
 #[tokio::test]
 async fn a_move_answers_the_story_its_move_left() {
     let mut h = mcp_harness().await;
     let e = ready_epic(&h, "mv-e").await;
     let s = story(&h, "mv-s", Some(&e)).await;
-    let on = (chrono::Utc::now().date_naive() + chrono::Days::new(60)).to_string();
-    ok(
-        &h,
-        "POST",
-        &format!("/api/v1/stories/{s}/promise"),
-        Some(json!({"on": on})),
-    )
-    .await;
     let between = interleaved(&mut h).await;
 
     // The chat tool: its receipt is the story as its move left it.
@@ -279,15 +246,8 @@ async fn a_move_answers_the_story_its_move_left() {
     );
     landed(&h, &format!("/api/v1/stories/{s}"), 2).await;
 
-    // The route, to done: the other write moves `done_at` past the promised day.
-    between
-        .arm_with(
-            &h,
-            "stories",
-            "moved",
-            ", done_at = now() + interval '90 days'",
-        )
-        .await;
+    // The route, to done.
+    between.arm(&h, "stories", "moved").await;
     let moved = ok(
         &h,
         "POST",
@@ -298,87 +258,7 @@ async fn a_move_answers_the_story_its_move_left() {
     between.assert_fired("move");
     assert_eq!(tv(&moved), (Some("Theirs"), Some(4)), "{moved}");
     assert_eq!(moved["delivery"], "done");
-    assert_eq!(
-        moved["promise"]["state"], "kept",
-        "the promise as this move's done_at keeps it: {moved}"
-    );
     landed_title(&h, &format!("/api/v1/stories/{s}"), 5).await;
-}
-
-/// A move to done of a marked, promised story under a marked epic answers its own mark and promise as the move left
-/// the row, and its urgency from the delivery the move wrote (kb/ADR-0024 R5: a mark on a done story makes nothing
-/// urgent, and an epic's mark skips its done stories). The other write reopens the story, clears its promise and
-/// replaces its mark. Catches a move whose answer reads the mark, the promise or the story's delivery after the
-/// commit: it would say `delivery: done` beside `urgent_mark.done: false`, list the story or its epic as an urgent
-/// source, and carry the other write's mark and no promise.
-#[tokio::test]
-async fn a_move_answers_the_mark_and_promise_its_move_left() {
-    let mut h = harness().await;
-    let e = epic(&h, "mvu-e").await;
-    ok(
-        &h,
-        "POST",
-        &format!("/api/v1/epics/{e}/urgent"),
-        Some(json!({"reason": "the epic's"})),
-    )
-    .await;
-    let s = story(&h, "mvu-s", Some(&e)).await;
-    let on = (chrono::Utc::now().date_naive() + chrono::Days::new(60)).to_string();
-    ok(
-        &h,
-        "POST",
-        &format!("/api/v1/stories/{s}/promise"),
-        Some(json!({"on": on})),
-    )
-    .await;
-    ok(
-        &h,
-        "POST",
-        &format!("/api/v1/stories/{s}/urgent"),
-        Some(json!({"reason": "mine"})),
-    )
-    .await;
-    let between = interleaved(&mut h).await;
-    between
-        .arm_with(
-            &h,
-            "stories",
-            "moved",
-            ", delivery = 'in_progress', resolution = NULL, done_at = NULL, \
-             urgent_at = now(), urgent_by = 'them@example.com', urgent_reason = 'theirs', \
-             promised_on = NULL, promised_by = NULL, promised_at = NULL, promised_to = NULL",
-        )
-        .await;
-    let moved = ok(
-        &h,
-        "POST",
-        &format!("/api/v1/stories/{s}/move"),
-        Some(json!({"version": 1, "to": "done", "resolution": "dropped",
-                    "override_reason": "not needed"})),
-    )
-    .await;
-    between.assert_fired("move");
-    assert_eq!(tv(&moved), (Some("Mine"), Some(2)), "{moved}");
-    assert_eq!(moved["delivery"], "done", "{moved}");
-    assert_eq!(
-        (
-            moved["urgent_mark"]["reason"].as_str(),
-            moved["urgent_mark"]["done"].as_bool()
-        ),
-        (Some("mine"), Some(true)),
-        "the mark as the move left it, on a done story: {moved}"
-    );
-    assert_eq!(
-        moved["urgent_sources"],
-        json!([]),
-        "neither its own mark nor its epic's makes a done story urgent: {moved}"
-    );
-    assert_eq!(
-        moved.pointer("/promise/on").and_then(Value::as_str),
-        Some(on.as_str()),
-        "the promise as the move left it: {moved}"
-    );
-    landed(&h, &format!("/api/v1/stories/{s}"), 2).await;
 }
 
 /// After a second retitle to "Theirs", the version only tells the writes apart.
@@ -438,133 +318,6 @@ async fn a_discovery_mark_answers_the_item_its_mark_left() {
         assert_eq!(tv(&marked), (Some("Mine"), Some(2)), "{path}: {marked}");
         assert!(!marked["discovery_complete"].is_null(), "{marked}");
         landed(&h, &path, 2).await;
-    }
-}
-
-/// Setting and clearing a promise on a story and on an epic answers the item as it was when the promise was
-/// written: a promise raises no version, so the version is the one the row had then. Catches a promise write that
-/// answers a read after the commit.
-#[tokio::test]
-async fn a_promise_answers_the_item_as_its_write_left_it() {
-    let mut h = harness().await;
-    let s = story(&h, "pr-s", None).await;
-    let e = epic(&h, "pr-e").await;
-    let between = interleaved(&mut h).await;
-    let on = (chrono::Utc::now().date_naive() + chrono::Days::new(60)).to_string();
-    // Where each level's DTO shows its own promise's date.
-    for (table, path, field, own_on) in [
-        (
-            "stories",
-            format!("/api/v1/stories/{s}"),
-            "story",
-            "/promise/on",
-        ),
-        (
-            "epics",
-            format!("/api/v1/epics/{e}"),
-            "epic",
-            "/promise/fact/on",
-        ),
-    ] {
-        between
-            .arm_with(&h, table, "promised", CLEARS_PROMISE)
-            .await;
-        let set = ok(
-            &h,
-            "POST",
-            &format!("{path}/promise"),
-            Some(json!({"on": on})),
-        )
-        .await;
-        between.assert_fired(&path);
-        assert_eq!(tv(&set), (Some("Mine"), Some(1)), "{path}: {set}");
-        assert_eq!(
-            set.pointer(own_on).and_then(Value::as_str),
-            Some(on.as_str()),
-            "{path}: the promise this write set: {set}"
-        );
-        landed(&h, &path, 1).await;
-
-        // The other write cleared it: promise again, unarmed, so the clear has one to clear.
-        ok(
-            &h,
-            "POST",
-            &format!("{path}/promise"),
-            Some(json!({"on": on})),
-        )
-        .await;
-        between
-            .arm_with(&h, table, "promise_cleared", SETS_PROMISE)
-            .await;
-        let cleared = ok(&h, "DELETE", &format!("{path}/promise"), None).await;
-        between.assert_fired(&path);
-        assert_eq!(cleared["cleared"], true, "{cleared}");
-        assert_eq!(
-            tv(&cleared[field]),
-            (Some("Theirs"), Some(2)),
-            "{path}: the row as the clear found it, not after the next write: {cleared}"
-        );
-        assert!(
-            cleared[field]["promise"].is_null(),
-            "{path}: no promise, as this clear left it: {cleared}"
-        );
-        landed_title(&h, &path, 3).await;
-    }
-}
-
-/// Marking and clearing urgent at all three levels answers the item as it was when the mark was written (a mark
-/// raises no version). Catches an urgent write that answers a read after the commit.
-#[tokio::test]
-async fn an_urgent_mark_answers_the_item_as_its_write_left_it() {
-    let mut h = harness().await;
-    let s = story(&h, "ur-s", None).await;
-    let e = epic(&h, "ur-e").await;
-    let i = initiative(&h, "ur-i").await;
-    let between = interleaved(&mut h).await;
-    for (table, path) in [
-        ("stories", format!("/api/v1/stories/{s}")),
-        ("epics", format!("/api/v1/epics/{e}")),
-        ("initiatives", format!("/api/v1/initiatives/{i}")),
-    ] {
-        between
-            .arm_with(&h, table, "urgent_marked", CLEARS_MARK)
-            .await;
-        let marked = ok(
-            &h,
-            "POST",
-            &format!("{path}/urgent"),
-            Some(json!({"reason": "mine"})),
-        )
-        .await;
-        between.assert_fired(&path);
-        assert_eq!(tv(&marked), (Some("Mine"), Some(1)), "{path}: {marked}");
-        assert_eq!(
-            marked["urgent_mark"]["reason"], "mine",
-            "{path}: the mark this write set: {marked}"
-        );
-        assert!(
-            !marked["urgent_sources"].as_array().unwrap().is_empty(),
-            "{path}: urgent through its own mark: {marked}"
-        );
-        landed(&h, &path, 1).await;
-
-        // The other write cleared it: mark again, unarmed, so the clear has one to clear.
-        ok(&h, "POST", &format!("{path}/urgent"), Some(json!({}))).await;
-        between
-            .arm_with(&h, table, "urgent_cleared", SETS_MARK)
-            .await;
-        let cleared = ok(&h, "DELETE", &format!("{path}/urgent"), None).await;
-        between.assert_fired(&path);
-        assert_eq!(
-            tv(&cleared),
-            (Some("Theirs"), Some(2)),
-            "{path}: the row as the clear found it: {cleared}"
-        );
-        assert!(
-            cleared["urgent_mark"].is_null(),
-            "{path}: no mark, as this clear left it: {cleared}"
-        );
-        landed_title(&h, &path, 3).await;
     }
 }
 

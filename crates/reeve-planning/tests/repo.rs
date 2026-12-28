@@ -827,7 +827,7 @@ async fn batched_readiness_equals_one_key_at_a_time() {
         .create_initiative(&c, "i2", "I2", "", "Now", None, None, None)
         .await
         .unwrap();
-    h.mark_discovery(&c, ItemType::Initiative, i1.key(), i1.version(), true)
+    h.mark_initiative_discovery(&c, i1.key(), i1.version(), true)
         .await
         .unwrap();
     let e1 = h
@@ -839,7 +839,7 @@ async fn batched_readiness_equals_one_key_at_a_time() {
         .await
         .unwrap();
     let e3 = h.create_epic(&c, "e3", "E3", None, "", None).await.unwrap();
-    h.mark_discovery(&c, ItemType::Epic, e1.key(), e1.version(), true)
+    h.mark_epic_discovery(&c, e1.key(), e1.version(), true)
         .await
         .unwrap();
 
@@ -3183,7 +3183,7 @@ async fn decision_lineage_in_walks_story_epic_initiative() {
         .create_epic(&c, "e3", "E3", Some(ini2.key().clone()), "", None)
         .await
         .unwrap();
-    h.mark_discovery(&c, ItemType::Epic, epic.key(), epic.version(), true)
+    h.mark_epic_discovery(&c, epic.key(), epic.version(), true)
         .await
         .unwrap();
 

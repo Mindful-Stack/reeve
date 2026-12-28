@@ -55,12 +55,11 @@ async fn discovery(
     let key = s.handlers.resolve_ref(&key, ItemType::Epic).await?;
     let written = s
         .handlers
-        .mark_discovery(&c.ctx(), ItemType::Epic, &key, b.version, b.complete)
-        .await?
-        .epic()?;
+        .mark_epic_discovery(&c.ctx(), &key, b.version, b.complete)
+        .await?;
     Ok(ok(s
         .handlers
-        .epic_dto_written(&written, c.ctx().now)
+        .epic_dto_as_written(&written, c.ctx().now)
         .await?))
 }
 
@@ -86,15 +85,13 @@ async fn set_promise(
 ) -> Result<Json<Response<EpicDto>>, AppError> {
     let key = s.handlers.resolve_ref(&key, ItemType::Epic).await?;
     let ctx = c.ctx();
-    let written = s
-        .handlers
+    s.handlers
         .set_promise(&ctx, ItemType::Epic, &key, b)
-        .await?
-        .epic()?;
-    Ok(ok(s.handlers.epic_dto_written(&written, ctx.now).await?))
+        .await?;
+    Ok(ok(s.handlers.epic_dto(&key, ctx.now).await?))
 }
 /// Clears the promise (R2); clearing none changes nothing. Interactive only. `cleared` says whether this request
-/// cleared the epic's promise; the epic is as the clear left it.
+/// cleared the epic's promise; the epic is read after the write.
 #[utoipa::path(delete, path = "/epics/{key}/promise", params(("key" = String, Path)), responses((status = 200, body = Response<EpicPromiseCleared>)))]
 async fn clear_promise(
     State(s): State<AppState>,
@@ -103,13 +100,10 @@ async fn clear_promise(
 ) -> Result<Json<Response<EpicPromiseCleared>>, AppError> {
     let key = s.handlers.resolve_ref(&key, ItemType::Epic).await?;
     let ctx = c.ctx();
-    let (cleared, written) = s.handlers.clear_promise(&ctx, ItemType::Epic, &key).await?;
+    let cleared = s.handlers.clear_promise(&ctx, ItemType::Epic, &key).await?;
     Ok(ok(EpicPromiseCleared {
         cleared,
-        epic: s
-            .handlers
-            .epic_dto_written(&written.epic()?, ctx.now)
-            .await?,
+        epic: s.handlers.epic_dto(&key, ctx.now).await?,
     }))
 }
 #[utoipa::path(post, path = "/epics/{key}/urgent", params(("key" = String, Path)), request_body = MarkUrgent, responses((status = 200, body = Response<EpicDto>)))]
@@ -121,12 +115,10 @@ async fn mark_urgent(
 ) -> Result<Json<Response<EpicDto>>, AppError> {
     let key = s.handlers.resolve_ref(&key, ItemType::Epic).await?;
     let ctx = c.ctx();
-    let written = s
-        .handlers
+    s.handlers
         .mark_urgent(&ctx, ItemType::Epic, &key, b.reason)
-        .await?
-        .epic()?;
-    Ok(ok(s.handlers.epic_dto_written(&written, ctx.now).await?))
+        .await?;
+    Ok(ok(s.handlers.epic_dto(&key, ctx.now).await?))
 }
 #[utoipa::path(delete, path = "/epics/{key}/urgent", params(("key" = String, Path)), responses((status = 200, body = Response<EpicDto>)))]
 async fn clear_urgent(
@@ -136,12 +128,8 @@ async fn clear_urgent(
 ) -> Result<Json<Response<EpicDto>>, AppError> {
     let key = s.handlers.resolve_ref(&key, ItemType::Epic).await?;
     let ctx = c.ctx();
-    let written = s
-        .handlers
-        .clear_urgent(&ctx, ItemType::Epic, &key)
-        .await?
-        .epic()?;
-    Ok(ok(s.handlers.epic_dto_written(&written, ctx.now).await?))
+    s.handlers.clear_urgent(&ctx, ItemType::Epic, &key).await?;
+    Ok(ok(s.handlers.epic_dto(&key, ctx.now).await?))
 }
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()

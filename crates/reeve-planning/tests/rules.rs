@@ -71,7 +71,7 @@ async fn chore(h: &Handlers, idem: &str, criteria: &[&str], owner: Option<&str>)
         .await
         .unwrap();
     setup
-        .mark_discovery(&dan(), ItemType::Epic, epic.key(), 1, true)
+        .mark_epic_discovery(&dan(), epic.key(), 1, true)
         .await
         .unwrap();
     h.create_story(
