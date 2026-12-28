@@ -338,7 +338,7 @@ async fn move_entries_carry_the_state_before_the_move() {
             ),
             (
                 "moved",
-                json!({"from": "todo", "to": "in_progress", "resolution": null})
+                json!({"from": "todo", "to": "in_progress", "resolution": null, "owner": "dan@example.com"})
             ),
             (
                 "moved",
@@ -530,7 +530,7 @@ async fn link_record_validates_first_with_todays_messages() {
             "a.md",
             "kb/ADR-1",
             None,
-            "repo `a/b` is not a single repository name",
+            "a record's repository must be one plain directory name (no slashes, spaces, tabs, line breaks or direction characters, and no leading dot or dash)",
         ),
         (
             "kb",

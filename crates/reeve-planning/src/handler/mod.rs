@@ -29,6 +29,7 @@ pub use dto::{
     sprint_promise_dto, sprint_view_dto, story_promise_field,
 };
 pub use epics::EpicMove;
+pub use plans::hand_written_key;
 use reeve_protocol::{ItemType, Key, KeyRef, Reason, Via};
 pub use similar::SIMILAR_MIN;
 pub use sprints::{SprintPlanning, SprintView, Sprints};

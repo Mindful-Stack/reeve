@@ -4,6 +4,7 @@ use utoipa::OpenApi;
 use utoipa_axum::router::OpenApiRouter;
 pub mod access;
 pub mod activity;
+mod activity_text;
 pub mod attachments;
 pub mod cli_dist;
 pub mod comments;

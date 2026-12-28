@@ -755,7 +755,7 @@ fn a_load_in_flight_when_an_activity_entry_arrives_is_dropped_and_replaced() {
     sim.char('r'); // a load is in flight
     let entry = serde_json::json!({
         "id": 6, "at": "2026-10-28T10:00:00Z", "actor": "anna@example.com", "via": "interactive",
-        "entity_type": "story", "entity_key": "ABC-2", "action": "created", "payload": {},
+        "entity_type": "story", "entity_key": "ABC-2", "action": "created", "payload": {}, "text": "created",
     });
     sim.stream(StreamEvent::Frame(crate::tui::sse::Frame {
         event: Some("activity".into()),

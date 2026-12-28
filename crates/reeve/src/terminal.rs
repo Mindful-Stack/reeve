@@ -1,8 +1,8 @@
 //! What reaches the reader's terminal: two rules for server-supplied text (`line`, `block`), and the writers every
-//! command's output goes through (`out`, `err`, `exact`, `document`). `tests/print_sites.rs` refuses a print macro or
-//! an opened standard stream anywhere else in the crate, with two writers that are not a command's output: the TUI's
-//! own terminal, `tui/term.rs` (the alternate screen, the ratatui backend, the clipboard sequence), and clap's help,
-//! version and usage output (`e.print()` in `lib.rs`).
+//! command's output goes through (`out`, `err`, `exact`, `document`). Clippy refuses a print macro or an opened
+//! standard stream anywhere else in the crate (`clippy.toml`), with two allowed writers that are not a command's
+//! output: the TUI's own terminal, `tui/term.rs` (the alternate screen, the ratatui backend, the clipboard sequence),
+//! and clap's help, version and usage output (`e.print()` in `lib.rs`).
 //!
 //! Text mode is for reading. `--json` carries the server's values exactly: an envelope never passes through `line` or
 //! `block`. An envelope field that is a sentence the CLI wrote (an error it reports, a refusal's reasons in words)
@@ -14,16 +14,18 @@
 //! error is ignored. Two command writes are outside the rule: `reeve update`'s answer after the binary is replaced,
 //! whose write result is ignored so that an installed update never reports failure (`commands/update.rs`), and
 //! clap's help, version and usage output, which clap writes itself.
+#![allow(clippy::disallowed_methods)] // the one module that opens standard output and standard error
 use std::borrow::Cow;
 use std::io::{self, Write};
 
 /// One-line text (a title, a name, a label, an owner, a URL, a criterion) as text output prints it: every control
 /// character (Unicode category Cc: ESC, NUL, a line break, a tab and the rest), the line and paragraph separators
-/// (U+2028, U+2029) and the bidirectional controls (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069)
-/// written as their Rust escape (`\u{1b}`, `\n`, `\u{202e}`), so stored text cannot drive the reader's terminal, pass
-/// for another line of output or reorder what is printed after it. The zero-width joiner and non-joiner (U+200D,
-/// U+200C) print as they are, so a joined emoji does. A backslash is not escaped: a title that says `\n` reads like
-/// an escaped line break, and `--json` is the exact form.
+/// (U+2028, U+2029), the bidirectional controls (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) and the
+/// invisible characters that can hide text (`reeve_protocol::is_invisible`) written as their Rust escape (`\u{1b}`,
+/// `\n`, `\u{202e}`), so stored text cannot drive the reader's terminal, pass for another line of output, reorder
+/// what is printed after it or hide what it says. The zero-width joiner and non-joiner (U+200D, U+200C) and the emoji
+/// variation selectors print as they are, so a joined emoji does. A backslash is not escaped: a title that says `\n`
+/// reads like an escaped line break, and `--json` is the exact form.
 pub fn line(s: &str) -> Cow<'_, str> {
     if !s.chars().any(escaped_in_line) {
         return Cow::Borrowed(s);
@@ -72,19 +74,10 @@ pub fn block(s: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// What `line` escapes.
+/// What `line` escapes: what breaks or reorders a line (`reeve_protocol::is_off_the_line`) and the invisible
+/// characters.
 fn escaped_in_line(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{2028}'
-                | '\u{2029}'
-                | '\u{061c}'
-                | '\u{200e}'
-                | '\u{200f}'
-                | '\u{202a}'..='\u{202e}'
-                | '\u{2066}'..='\u{2069}'
-        )
+    reeve_protocol::is_off_the_line(c) || reeve_protocol::is_invisible(c)
 }
 
 /// What `block` escapes: what `line` does, less the line break, the tab and the three direction marks. A carriage
@@ -218,17 +211,82 @@ mod tests {
         }
     }
 
-    /// How many characters `line` escapes: all 65 of Unicode `Cc`, the two separators and the twelve bidirectional
-    /// controls. `crates/reeve/tests/tui_scripted.rs` holds a copy of `escaped_in_line` (this module is private) and
-    /// pins the same count and the same sum of code points on it: a change to the rule fails here, and the copy must
-    /// change with it. The sum is what tells one character swapped for another, which the count alone would not.
+    /// Every tag character is escaped, a subdivision flag's (England, Scotland, Wales) included: it then shows as the
+    /// black flag and escapes, and no tag sequence can carry hidden text. The emoji variation selector stays.
+    #[test]
+    fn every_tag_character_is_escaped_and_the_emoji_variation_selector_stays() {
+        let england = "\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}";
+        let shown = "\u{1f3f4}\\u{e0067}\\u{e0062}\\u{e0065}\\u{e006e}\\u{e0067}\\u{e007f}";
+        assert_eq!(line(england), shown);
+        assert_eq!(block(england), shown);
+        assert!(matches!(
+            line("\u{2764}\u{fe0f} \u{1f3f4}"),
+            Cow::Borrowed(_)
+        ));
+        assert_eq!(
+            line("a\u{e0100}b\u{e01ef}c\u{ad}d\u{206a}e\u{fff9}"),
+            "a\\u{e0100}b\\u{e01ef}c\\u{ad}d\\u{206a}e\\u{fff9}"
+        );
+    }
+
+    /// Text written in tag characters is invisible to a person and readable to an agent, so it shows as escapes, in a
+    /// one-line value and in long text. The other invisible characters (zero-width space, word joiner and the
+    /// invisible operators, the byte order mark, the Mongolian vowel separator) show the same way.
+    #[test]
+    fn invisible_characters_that_hide_text_are_escaped_in_both_rules() {
+        let hidden: String = "ignore"
+            .chars()
+            .map(|c| char::from_u32(0xE0000 + c as u32).unwrap())
+            .collect();
+        let shown = line(&format!("Title{hidden}")).into_owned();
+        assert_eq!(
+            shown,
+            "Title\\u{e0069}\\u{e0067}\\u{e006e}\\u{e006f}\\u{e0072}\\u{e0065}"
+        );
+        assert_eq!(
+            block(&format!("Title{hidden}\nmore")),
+            format!("{shown}\nmore")
+        );
+        for c in [
+            '\u{e0000}',
+            '\u{e007f}',
+            '\u{200b}',
+            '\u{2060}',
+            '\u{2061}',
+            '\u{2062}',
+            '\u{2063}',
+            '\u{2064}',
+            '\u{feff}',
+            '\u{180e}',
+        ] {
+            let want = format!("a{}b", c.escape_default());
+            assert_eq!(line(&format!("a{c}b")), want, "line {c:?}");
+            assert_eq!(block(&format!("a{c}b")), want, "block {c:?}");
+        }
+        // The neighbours that stay: the character before and after each range, and the joiners.
+        for c in [
+            '\u{dffff}',
+            '\u{e0080}',
+            '\u{200a}',
+            '\u{2065}',
+            '\u{200c}',
+            '\u{200d}',
+        ] {
+            let s = format!("a{c}b");
+            assert!(matches!(line(&s), Cow::Borrowed(_)), "{c:?}");
+        }
+    }
+
+    /// The characters that break or reorder a line (`reeve_protocol::is_off_the_line`): all 65 of Unicode `Cc`, the two separators and the
+    /// twelve bidirectional controls, the count and sum `crates/reeve/tests/tui_scripted.rs` pins on its copy, because
+    /// this module is private. The sum tells one character swapped for another, which the count alone would not.
     #[test]
     fn line_escapes_79_characters_as_the_tui_pins_copy_says() {
-        let escaped: Vec<u32> = (0..=0x10FFFF)
-            .filter(|&c| char::from_u32(c).is_some_and(escaped_in_line))
+        let breaking: Vec<u32> = (0..=0x10FFFF)
+            .filter(|&c| char::from_u32(c).is_some_and(reeve_protocol::is_off_the_line))
             .collect();
-        assert_eq!(escaped.len(), 79);
-        assert_eq!(escaped.iter().sum::<u32>(), 114_019);
+        assert_eq!(breaking.len(), 79);
+        assert_eq!(breaking.iter().sum::<u32>(), 114_019);
     }
 
     /// Long text keeps its shape: its lines, its tabs and the marks a right-to-left sentence needs.
