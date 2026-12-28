@@ -327,7 +327,7 @@
 
 <PageHeader title="Brief templates" />
 <p class="muted">
-	A template is the text a new initiative's or epic's brief starts from. The default template of a level is filled in
+	A brief template is the text a new initiative's or epic's brief starts from. The default brief template of a level is filled in
 	when someone starts a new initiative or epic in Reeve's form; they can pick another one or none. The <code>reeve</code>
 	command line starts from the default too when no brief is given. An initiative or epic created from a chat app, a
 	plan or an import starts empty. If the brief is blank when you open its editor, you can choose a brief template. The

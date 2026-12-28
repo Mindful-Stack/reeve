@@ -65,6 +65,7 @@ fn run<'a>(
         let body = AddItemLink {
             link_type: input.link_type,
             to: super::link_end(&input.to, prefix)?,
+            direction: ItemLinkDirection::Out,
         };
         let written = actions::add_item_link(state, who, &input.key, body)
             .await

@@ -24,10 +24,22 @@ pub enum ItemLinkType {
 /// The side an item link is read from. `out`: the item shown is the one that follows, duplicates or relates.
 /// `in`: it is the other one. `relates_to` has no direction and is always `out`.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, ToSchema,
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    ToSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum ItemLinkDirection {
+    #[default]
     Out,
     In,
 }
@@ -131,8 +143,7 @@ impl ItemLinkType {
 }
 
 /// One row of the name table on the wire (`GET /config`'s `item_link_names`), so a client words no name of its own:
-/// an Add form offers each side's wording and writes the forward form (`AddItemLink`), with the two items swapped for
-/// an `in` wording.
+/// an Add form offers each side's wording and sends the side chosen as `AddItemLink`'s `direction`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct ItemLinkNameDto {
     #[serde(rename = "type")]
@@ -183,9 +194,7 @@ pub fn is_blocking_word(s: &str) -> bool {
 pub struct LinkedItemDto {
     pub key: Key,
     pub level: ItemType,
-    /// A story's kind (story, bug, chore), so it shows its own glyph; null for an initiative or an epic. Servers always
-    /// send it; JSON without it (an older server) reads as null.
-    #[serde(default)]
+    /// A story's kind (story, bug, chore), so it shows its own glyph; null for an initiative or an epic.
     #[schema(required = true)]
     pub kind: Option<Kind>,
     pub title: String,
@@ -202,9 +211,9 @@ pub struct ItemLinkDto {
     pub item: LinkedItemDto,
 }
 
-/// `POST /items/{key}/links`: the item in the path follows, duplicates or relates to `to`. Always the forward
-/// form: a reverse wording ("A is followed by B") is written with the two items swapped (`POST /items/B/links`,
-/// `to` A). Any other field is refused rather than ignored.
+/// `POST /items/{key}/links`: the item in the path follows, duplicates or relates to `to` (`direction` out, the
+/// default), or, with `direction: in`, is followed or duplicated by `to`. The server stores the forward form either
+/// way. Any other field is refused rather than ignored.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AddItemLink {
@@ -212,6 +221,9 @@ pub struct AddItemLink {
     pub link_type: ItemLinkType,
     /// A key or an external reference of an item of any level.
     pub to: KeyRef,
+    /// The side the path item reads the link from. `in` for `relates_to` names the same link as `out`.
+    #[serde(default)]
+    pub direction: ItemLinkDirection,
 }
 
 /// A web link (kb/ADR-0031 R5): a titled URL on one item. `id` names it for removal; an item's web links come
@@ -371,7 +383,7 @@ mod tests {
         assert!(serde_json::from_value::<AddItemLink>(ok).is_ok());
         for bad in [
             json!({"type": "blocks", "to": "ABC-7"}),
-            json!({"type": "follows", "to": "ABC-7", "direction": "in"}),
+            json!({"type": "follows", "to": "ABC-7", "label": "follows"}),
             json!({"type": "follows"}),
         ] {
             assert!(
@@ -393,35 +405,6 @@ mod tests {
                 {"type": "relates_to", "out": "relates to", "in": "relates to", "directed": false},
             ])
         );
-    }
-
-    /// The other item's kind travels beside its level, so a linked bug or chore shows its own glyph (GRA-884). It is
-    /// additive: an older server sends no `kind` and a newer client still reads the link, and an older client, whose
-    /// type has no such field, still reads a newer server's link.
-    #[test]
-    fn a_linked_item_carries_a_storys_kind_and_reads_without_it() {
-        let bug = LinkedItemDto {
-            key: "ABC-7".parse().unwrap(),
-            level: ItemType::Story,
-            kind: Some(Kind::Bug),
-            title: "Crash".into(),
-        };
-        let wire = json!({"key": "ABC-7", "level": "story", "kind": "bug", "title": "Crash"});
-        assert_eq!(serde_json::to_value(&bug).unwrap(), wire);
-        let older = json!({"key": "ABC-7", "level": "story", "title": "Crash"});
-        assert_eq!(
-            serde_json::from_value::<LinkedItemDto>(older).unwrap(),
-            LinkedItemDto { kind: None, ..bug }
-        );
-        // What an older client's type is: no `kind`, and serde's default of ignoring a field it does not know.
-        #[derive(Deserialize)]
-        #[allow(dead_code)]
-        struct OlderLinkedItem {
-            key: Key,
-            level: ItemType,
-            title: String,
-        }
-        assert!(serde_json::from_value::<OlderLinkedItem>(wire).is_ok());
     }
 
     /// The sentence the CLI and the MCP tool both say after a `follows` between two stories, and the one place

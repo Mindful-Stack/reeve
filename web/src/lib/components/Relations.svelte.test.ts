@@ -3,8 +3,8 @@
 // host; adding and removing both kinds in the forward form; the informational line; errors beside the control.
 import { createRawSnippet, flushSync, mount, unmount, type ComponentProps } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ItemLink, ItemType } from '#lib/api/types.ts';
-import { session } from '#lib/session.svelte.ts';
+import type { ItemType } from '#lib/api/types.ts';
+import { session } from '#lib/me.svelte.ts';
 import { config, itemLink, searchHit, webLink } from '#lib/test/fixtures.ts';
 import { failure, settle, type Call } from '#lib/test/net.ts';
 import Relations from './Relations.svelte';
@@ -304,7 +304,7 @@ describe('Relations: item links', () => {
 			flushSync();
 			expect(groups()).toEqual([['follows', ['/board?story=ABC-11']]]);
 		});
-		expect(writes()).toEqual([{ method: 'POST', path: '/api/v1/items/ABC-10/links', body: { type: 'follows', to: 'ABC-11' } }]);
+		expect(writes()).toEqual([{ method: 'POST', path: '/api/v1/items/ABC-10/links', body: { type: 'follows', to: 'ABC-11', direction: 'out' } }]);
 		expect(note()).toBe('Informational: this does not hold ABC-10 back. To hold it back, add ABC-11 with "+ Add blocker" above.');
 		// A sentence about the control above it, not a command to copy: no code element.
 		expect(section('Relations').querySelector('.informational code')).toBeNull();
@@ -314,7 +314,7 @@ describe('Relations: item links', () => {
 		expect(section('Relations').textContent).not.toContain('No item links yet.');
 	});
 
-	it('adds a reverse wording in its forward form on the other item, then lists this item\'s links as read again (GRA-883)', async () => {
+	it('adds a reverse wording on this item with `direction: in`, and lists the answer (GRA-883)', async () => {
 		net.hits = [searchHit({ key: 'ABC-11', title: 'Billing account', exact: true })];
 		const { changed } = render();
 		const f = await openForm('Relations', '+ Add item link', 'Add item link');
@@ -324,200 +324,18 @@ describe('Relations: item links', () => {
 		flushSync();
 		expect(f.querySelector('.hint')!.textContent).toBe('The item you pick comes after this story.');
 		await pick('ABC-11', 'ABC-11');
-		// The write answers the other item's links; this item's are read again.
-		net.answer = () => [itemLink({ type: 'follows', direction: 'out', label: 'follows', item: to('ABC-10') })];
-		net.read = () => ({ links: [itemLink({ type: 'follows', direction: 'in', label: 'is followed by', item: to('ABC-11', 'story', 'Billing account') })], web_links: [] });
+		net.answer = () => [itemLink({ type: 'follows', direction: 'in', label: 'is followed by', item: to('ABC-11', 'story', 'Billing account') })];
 		submit(f);
 		await vi.waitFor(() => {
 			flushSync();
 			expect(groups()).toEqual([['is followed by', ['/board?story=ABC-11']]]);
 		});
-		expect(writes()).toEqual([{ method: 'POST', path: '/api/v1/items/ABC-11/links', body: { type: 'follows', to: 'ABC-10' } }]);
-		expect(net.calls.filter((c) => c.method === 'GET' && c.path.endsWith('/links')).map((c) => c.path)).toEqual(['/api/v1/items/ABC-10/links']);
+		expect(writes()).toEqual([{ method: 'POST', path: '/api/v1/items/ABC-10/links', body: { type: 'follows', to: 'ABC-11', direction: 'in' } }]);
 		// The story that follows is the other one, and this drawer's "+ Add blocker" would block this one: the line says
 		// where to hold it back instead.
 		expect(note()).toBe('Informational: this does not hold ABC-11 back. To hold it back, open ABC-11 and add ABC-10 as its blocker.');
 		expect(form('Add item link')).toBeNull();
 		expect(changed).toHaveBeenCalledTimes(1);
-	});
-
-	it('keeps the list it shows when the read after a reverse add fails: the link is added, and the host refetches', async () => {
-		net.hits = [searchHit({ key: 'ABC-11' })];
-		const kept = itemLink({ type: 'duplicates', direction: 'out', label: 'duplicates', item: to('ABC-7') });
-		const { changed } = render({ links: [kept] });
-		const f = await openForm('Relations', '+ Add item link', 'Add item link');
-		const select = f.querySelector('select')!;
-		select.value = 'follows-in';
-		select.dispatchEvent(new Event('change', { bubbles: true }));
-		flushSync();
-		await pick('ABC-11', 'ABC-11');
-		net.answer = () => [itemLink({ type: 'follows', direction: 'out', label: 'follows', item: to('ABC-10') })];
-		net.read = () => {
-			throw new Error('the read failed');
-		};
-		submit(f);
-		await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
-		flushSync();
-		expect(groups()).toEqual([['duplicates', ['/board?story=ABC-7']]]);
-		expect(form('Add item link')).toBeNull();
-	});
-
-	it('lists the read after a reverse add as it is when the host passed a list during the POST: that read is the newer one', async () => {
-		net.hits = [searchHit({ key: 'ABC-11' })];
-		const theirs = itemLink({ type: 'relates_to', direction: 'out', label: 'relates to', item: to('ABC-3', 'epic') });
-		const gone = itemLink({ type: 'duplicates', direction: 'out', label: 'duplicates', item: to('ABC-7') });
-		const { props } = render({ links: [gone] });
-		const f = await openForm('Relations', '+ Add item link', 'Add item link');
-		const select = f.querySelector('select')!;
-		select.value = 'duplicates-in';
-		select.dispatchEvent(new Event('change', { bubbles: true }));
-		flushSync();
-		await pick('ABC-11', 'ABC-11');
-		// The host passes a list while the POST is out; the read after the POST starts after it, so it is the newer one.
-		const g = gate();
-		net.answer = async () => {
-			await g.opened;
-			return [itemLink({ type: 'duplicates', direction: 'out', label: 'duplicates', item: to('ABC-10') })];
-		};
-		const mine = itemLink({ type: 'duplicates', direction: 'in', label: 'is duplicated by', item: to('ABC-11') });
-		net.read = () => ({ links: [theirs, mine], web_links: [] });
-		submit(f);
-		await vi.waitFor(() => expect(writes()).toHaveLength(1));
-		props.links = [gone, theirs];
-		flushSync();
-		g.release();
-		await vi.waitFor(() => {
-			flushSync();
-			expect(groups()).toEqual([
-				['relates to', ['/epics/ABC-3']],
-				['is duplicated by', ['/board?story=ABC-11']]
-			]);
-		});
-		expect(net.calls.filter((c) => c.method === 'GET' && c.path.endsWith('/links'))).toHaveLength(1);
-	});
-
-	/** Opens the form on story ABC-10, picks ABC-11 as "is duplicated by" and submits. The POST answers at once; each
-	 *  read of ABC-10's links waits for `reads[n].release()` and then answers `answers[n]` (a thrown Error fails it).
-	 *  Returns once the first read is out. */
-	async function reverseAddWithReads(answers: (ItemLink[] | Error)[]) {
-		net.hits = [searchHit({ key: 'ABC-11' })];
-		const rendered = render();
-		const f = await openForm('Relations', '+ Add item link', 'Add item link');
-		const select = f.querySelector('select')!;
-		select.value = 'duplicates-in';
-		select.dispatchEvent(new Event('change', { bubbles: true }));
-		flushSync();
-		await pick('ABC-11', 'ABC-11');
-		const reads = answers.map(() => gate());
-		let n = 0;
-		net.answer = () => [itemLink({ type: 'duplicates', direction: 'out', label: 'duplicates', item: to('ABC-10') })];
-		net.read = async () => {
-			const at = n++;
-			if (at >= answers.length) throw new Error(`unexpected read ${at + 1}`);
-			await reads[at].opened;
-			const a = answers[at];
-			if (a instanceof Error) throw a;
-			return { links: a, web_links: [] };
-		};
-		submit(f);
-		const linkReads = () => net.calls.filter((c) => c.method === 'GET' && c.path === '/api/v1/items/ABC-10/links').length;
-		await vi.waitFor(() => expect(linkReads()).toBe(1));
-		return { ...rendered, reads, linkReads };
-	}
-	const theirs = () => itemLink({ type: 'relates_to', direction: 'out', label: 'relates to', item: to('ABC-3', 'epic') });
-	const mine = () => itemLink({ type: 'duplicates', direction: 'in', label: 'is duplicated by', item: to('ABC-11') });
-
-	it('reads again when the host passes a list during the read after a reverse add: a host read from before the add does not hide it', async () => {
-		// The host's reload started before the POST landed, so it lacks the new link, and arrives while the read is out.
-		const { props, changed, reads, linkReads } = await reverseAddWithReads([[mine()], [theirs(), mine()]]);
-		props.links = [theirs()];
-		flushSync();
-		reads[0].release();
-		await vi.waitFor(() => expect(linkReads()).toBe(2));
-		reads[1].release();
-		await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
-		flushSync();
-		expect(groups()).toEqual([
-			['relates to', ['/epics/ABC-3']],
-			['is duplicated by', ['/board?story=ABC-11']]
-		]);
-	});
-
-	it('reads again when the host passes a list during the read after a reverse add: a link deleted meanwhile is not put back', async () => {
-		// The read sees the new link; someone deletes it, and the host's reload, which sees the deletion, arrives before
-		// this read's answer does. The second read sees the deletion too.
-		const { props, changed, reads, linkReads } = await reverseAddWithReads([[mine()], [theirs()]]);
-		props.links = [theirs()];
-		flushSync();
-		reads[0].release();
-		await vi.waitFor(() => expect(linkReads()).toBe(2));
-		reads[1].release();
-		await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
-		await settle();
-		flushSync();
-		expect(groups()).toEqual([['relates to', ['/epics/ABC-3']]]);
-	});
-
-	it('keeps the host list when the read again fails, or when the host passes a list during every read, and stops reading', async () => {
-		const failed = await reverseAddWithReads([[mine()], new Error('the read failed')]);
-		failed.props.links = [theirs()];
-		flushSync();
-		failed.reads[0].release();
-		await vi.waitFor(() => expect(failed.linkReads()).toBe(2));
-		failed.reads[1].release();
-		await vi.waitFor(() => expect(failed.changed).toHaveBeenCalledTimes(1));
-		flushSync();
-		expect(groups()).toEqual([['relates to', ['/epics/ABC-3']]]);
-		unmount(app!);
-		app = null;
-		document.body.innerHTML = '';
-		net.calls.length = 0;
-
-		// Three reads, each overlapped by a host list: the last host list stays and no fourth read is sent.
-		const busy = await reverseAddWithReads([[mine()], [mine()], [mine()]]);
-		for (let at = 0; at < 3; at++) {
-			busy.props.links = at % 2 ? [] : [theirs()];
-			flushSync();
-			busy.reads[at].release();
-			if (at < 2) await vi.waitFor(() => expect(busy.linkReads()).toBe(at + 2));
-		}
-		await vi.waitFor(() => expect(busy.changed).toHaveBeenCalledTimes(1));
-		await settle();
-		flushSync();
-		expect(busy.linkReads()).toBe(3);
-		expect(groups()).toEqual([['relates to', ['/epics/ABC-3']]]);
-	});
-
-	it('offers and adds the three names it was built with when the server sends no name table (a server from before GRA-883)', async () => {
-		const older = config();
-		delete (older as Partial<typeof older>).item_link_names;
-		session.config = older;
-		net.hits = [searchHit({ key: 'ABC-11' })];
-		render();
-		const f = await openForm('Relations', '+ Add item link', 'Add item link');
-		const select = f.querySelector('select')!;
-		expect([...select.options].map((o) => o.value)).toEqual(['follows-out', 'follows-in', 'duplicates-out', 'duplicates-in', 'relates_to-out']);
-		await pick('ABC-11', 'ABC-11');
-		net.answer = () => [itemLink({ type: 'follows', direction: 'out', label: 'follows', item: to('ABC-11') })];
-		submit(f);
-		await vi.waitFor(() => {
-			flushSync();
-			expect(groups()).toEqual([['follows', ['/board?story=ABC-11']]]);
-		});
-		expect(writes()).toEqual([{ method: 'POST', path: '/api/v1/items/ABC-10/links', body: { type: 'follows', to: 'ABC-11' } }]);
-	});
-
-	it('offers a name a newer server added and shows no hint for it once selected', async () => {
-		session.config = config({ item_link_names: [...config().item_link_names, { type: 'blocks' as never, out: 'blocks', in: 'is blocked by', directed: true }] });
-		render();
-		const f = await openForm('Relations', '+ Add item link', 'Add item link');
-		const select = f.querySelector('select')!;
-		select.value = 'blocks-in';
-		select.dispatchEvent(new Event('change', { bubbles: true }));
-		flushSync();
-		expect(select.value).toBe('blocks-in');
-		expect(f.querySelector('.hint')).toBeNull();
-		expect(select.hasAttribute('aria-describedby')).toBe(false);
 	});
 
 	it('says what an item link is in the server\'s wordings while there are none, and nothing of its own before the table loads', () => {
@@ -554,7 +372,7 @@ describe('Relations: item links', () => {
 			flushSync();
 			expect(groups()).toEqual([['duplicates', ['/board?story=ABC-11']]]);
 		});
-		expect(writes()).toEqual([{ method: 'POST', path: '/api/v1/items/ABC-10/links', body: { type: 'duplicates', to: 'ABC-11' } }]);
+		expect(writes()).toEqual([{ method: 'POST', path: '/api/v1/items/ABC-10/links', body: { type: 'duplicates', to: 'ABC-11', direction: 'out' } }]);
 		expect(note()).toBe('');
 		// The host's refetch, with a link someone else added meanwhile.
 		props.links = [itemLink({ type: 'duplicates', direction: 'out', label: 'duplicates', item: to('ABC-11') }), itemLink({ type: 'relates_to', direction: 'out', label: 'relates to', item: to('ABC-3', 'epic') })];
@@ -674,10 +492,13 @@ describe('Relations: item links', () => {
 		const f = await openForm('Relations', '+ Add item link', 'Add item link');
 		await pick('ABC-11', 'ABC-11');
 		const g = gate();
+		const mine = itemLink({ type: 'follows', direction: 'out', label: 'follows', item: to('ABC-11') });
 		net.answer = async () => {
 			await g.opened;
-			return [itemLink({ type: 'follows', direction: 'out', label: 'follows', item: to('ABC-11') })];
+			return [mine];
 		};
+		// The host list lacks the row, so this item's links are read once more.
+		net.read = () => ({ links: [mine], web_links: [] });
 		submit(f);
 		await vi.waitFor(() => expect(writes()).toHaveLength(1));
 		// An unrelated live refresh: a new array with the same (empty) content.
@@ -692,7 +513,7 @@ describe('Relations: item links', () => {
 		expect(form('Add item link')).toBeNull();
 	});
 
-	it('adds only its own row to a newer host list: another person\'s new row stays, and what they removed meanwhile is not brought back', async () => {
+	it('reads again when a newer host list lacks its row: another person\'s new row stays, and what they removed meanwhile is not brought back', async () => {
 		net.hits = [searchHit({ key: 'ABC-11' })];
 		const removed = itemLink({ type: 'duplicates', direction: 'out', label: 'duplicates', item: to('ABC-7') });
 		const theirs = itemLink({ type: 'follows', direction: 'out', label: 'follows', item: to('ABC-3', 'epic') });
@@ -706,13 +527,13 @@ describe('Relations: item links', () => {
 		const g = gate();
 		net.answer = async () => {
 			await g.opened;
-			// As the server wrote it: with the row another person removed meanwhile, and the relation worded from either
-			// side (a relates_to names the other item whatever its direction).
-			return [removed, itemLink({ type: 'relates_to', direction: 'in', label: 'relates to', item: to('ABC-11') })];
+			// As the server wrote it: with the row another person removed meanwhile.
+			return [removed, itemLink({ type: 'relates_to', direction: 'out', label: 'relates to', item: to('ABC-11') })];
 		};
+		net.read = () => ({ links: [theirs, itemLink({ type: 'relates_to', direction: 'out', label: 'relates to', item: to('ABC-11') })], web_links: [] });
 		submit(f);
 		await vi.waitFor(() => expect(writes()).toHaveLength(1));
-		expect(writes()[0].body).toEqual({ type: 'relates_to', to: 'ABC-11' });
+		expect(writes()[0].body).toEqual({ type: 'relates_to', to: 'ABC-11', direction: 'out' });
 		props.links = [theirs];
 		flushSync();
 		g.release();
@@ -723,6 +544,61 @@ describe('Relations: item links', () => {
 			['follows', ['/epics/ABC-3']],
 			['relates to', ['/board?story=ABC-11']]
 		]);
+	});
+
+	it('does not put back a link deleted while its add was out: a host list without the row is settled by one fresh read', async () => {
+		net.hits = [searchHit({ key: 'ABC-11' })];
+		const theirs = itemLink({ type: 'relates_to', direction: 'out', label: 'relates to', item: to('ABC-3', 'epic') });
+		const mine = itemLink({ type: 'duplicates', direction: 'in', label: 'is duplicated by', item: to('ABC-11') });
+		const { props, changed } = render({ links: [theirs] });
+		const f = await openForm('Relations', '+ Add item link', 'Add item link');
+		const select = f.querySelector('select')!;
+		select.value = 'duplicates-in';
+		select.dispatchEvent(new Event('change', { bubbles: true }));
+		flushSync();
+		await pick('ABC-11', 'ABC-11');
+		const g = gate();
+		net.answer = async () => {
+			await g.opened;
+			return [theirs, mine];
+		};
+		// The link was added, then someone removed it: the host's reload and the fresh read both lack it.
+		net.read = () => ({ links: [theirs], web_links: [] });
+		submit(f);
+		await vi.waitFor(() => expect(writes()).toHaveLength(1));
+		props.links = [theirs];
+		flushSync();
+		g.release();
+		await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+		await settle();
+		flushSync();
+		expect(groups()).toEqual([['relates to', ['/epics/ABC-3']]]);
+		expect(net.calls.filter((c) => c.method === 'GET' && c.path === '/api/v1/items/ABC-10/links')).toHaveLength(1);
+	});
+
+	it('keeps the host list when the fresh read after an add fails: the host refetch settles it', async () => {
+		net.hits = [searchHit({ key: 'ABC-11' })];
+		const theirs = itemLink({ type: 'relates_to', direction: 'out', label: 'relates to', item: to('ABC-3', 'epic') });
+		const { props, changed } = render();
+		const f = await openForm('Relations', '+ Add item link', 'Add item link');
+		await pick('ABC-11', 'ABC-11');
+		const g = gate();
+		net.answer = async () => {
+			await g.opened;
+			return [itemLink({ type: 'follows', direction: 'out', label: 'follows', item: to('ABC-11') })];
+		};
+		net.read = () => {
+			throw new Error('the read failed');
+		};
+		submit(f);
+		await vi.waitFor(() => expect(writes()).toHaveLength(1));
+		props.links = [theirs];
+		flushSync();
+		g.release();
+		await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+		await settle();
+		flushSync();
+		expect(groups()).toEqual([['relates to', ['/epics/ABC-3']]]);
 	});
 
 	it('disables Add again when something else is typed after a pick, and sends nothing for the item picked before', async () => {
@@ -780,8 +656,8 @@ describe('Relations: item links', () => {
 		});
 		// Both refused writes named this item first and the pick second.
 		expect(writes()).toEqual([
-			{ method: 'POST', path: '/api/v1/items/ABC-10/links', body: { type: 'follows', to: 'ABC-11' } },
-			{ method: 'POST', path: '/api/v1/items/ABC-10/links', body: { type: 'follows', to: 'ABC-11' } }
+			{ method: 'POST', path: '/api/v1/items/ABC-10/links', body: { type: 'follows', to: 'ABC-11', direction: 'out' } },
+			{ method: 'POST', path: '/api/v1/items/ABC-10/links', body: { type: 'follows', to: 'ABC-11', direction: 'out' } }
 		]);
 		expect(groups()).toEqual([]);
 		expect(note()).toBe('');

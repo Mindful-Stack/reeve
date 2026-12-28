@@ -10,8 +10,8 @@ use reeve_protocol::{BriefTemplateLevel, ItemType, Key};
 /// Where the brief comes from.
 #[derive(Debug, PartialEq, Eq)]
 enum BriefSource<'a> {
-    /// What the caller sent, as sent: its brief, or nothing. What every create got before templates existed.
-    AsSent(&'a str),
+    /// The caller's own brief: as sent when it is not blank, else empty.
+    Provided(&'a str),
     /// The level's template with this name.
     Named(&'a str),
     /// The level's default template, or nothing when none is marked.
@@ -45,7 +45,7 @@ fn brief_source<'a>(
         // Nothing asked for: the brief as it was sent, or empty when it is blank. A blank brief is an empty brief by
         // choice, never a request for the default: a caller whose brief came out blank gets an empty brief, which
         // the `empty_brief` finding reports.
-        (written, None, false) => Ok(BriefSource::AsSent(written.unwrap_or(""))),
+        (written, None, false) => Ok(BriefSource::Provided(written.unwrap_or(""))),
     }
 }
 
@@ -61,7 +61,7 @@ pub(super) enum Start {
 
 /// The brief a new item of `level` is created with, from what its create sent. Nothing about the template is kept:
 /// the answer is plain text, and the item is created exactly as if the caller had typed it. With neither `template`
-/// nor `default_template` it reads nothing and answers `brief.unwrap_or("")`.
+/// nor `default_template` it reads nothing and answers the brief sent, or empty when it is blank or absent.
 ///
 /// `idem` is the key as stored (`Acting::write_key`). It is read only when `template` names a template the level
 /// has none of: when the key already made an item of this level, that item is the answer (`Start::Made`), so a
@@ -82,7 +82,7 @@ pub(super) async fn starting_brief(
     default_template: bool,
 ) -> Result<Start, AppError> {
     match brief_source(brief, template, default_template)? {
-        BriefSource::AsSent(b) => Ok(Start::Brief(b.to_string())),
+        BriefSource::Provided(b) => Ok(Start::Brief(b.to_string())),
         BriefSource::Named(name) => {
             if let Some(body) = state
                 .handlers
@@ -123,13 +123,12 @@ mod tests {
     fn a_template_is_applied_only_when_the_caller_asks() {
         use BriefSource::*;
         let ok = |b, t, d| brief_source(b, t, d).unwrap();
-        // Nothing asked for: what was sent, as sent, or absent. A blank brief is an empty brief by choice (GRA-915): it
-        // gets no default, and whitespace alone is stored as empty.
-        assert_eq!(ok(Some("Mine"), None, false), AsSent("Mine"));
-        assert_eq!(ok(Some("  Mine\n"), None, false), AsSent("  Mine\n"));
-        assert_eq!(ok(Some(" \n"), None, false), AsSent(""));
-        assert_eq!(ok(Some(""), None, false), AsSent(""));
-        assert_eq!(ok(None, None, false), AsSent(""));
+        // Nothing asked for: what was sent, or empty when it is blank or absent (GRA-915).
+        assert_eq!(ok(Some("Mine"), None, false), Provided("Mine"));
+        assert_eq!(ok(Some("  Mine\n"), None, false), Provided("  Mine\n"));
+        assert_eq!(ok(Some(" \n"), None, false), Provided(""));
+        assert_eq!(ok(Some(""), None, false), Provided(""));
+        assert_eq!(ok(None, None, false), Provided(""));
         // Asked for, with no brief said in each way.
         for none in [None, Some(""), Some(" \n\t")] {
             assert_eq!(ok(none, None, true), LevelDefault, "{none:?}");

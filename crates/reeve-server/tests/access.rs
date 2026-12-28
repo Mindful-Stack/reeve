@@ -66,11 +66,11 @@ async fn a_database_entry_lets_its_email_in_and_its_removal_shuts_them_out_on_th
 async fn a_database_admin_grant_is_admin_on_the_next_request_and_in_the_export() {
     let h = harness().await;
     let ada = token_for(&h, "ada@example.com", TokenKind::Interactive).await;
+    let (status, refused) = call(&h.app, Some(&ada), "GET", "/api/v1/users", None).await;
     assert_eq!(
-        call(&h.app, Some(&ada), "GET", "/api/v1/users", None)
-            .await
-            .0,
-        403
+        (status, refused["message"].as_str()),
+        (403, Some("only an admin can list users")),
+        "a member is told why"
     );
     sql(
         &h,

@@ -3,7 +3,7 @@
      "Relations": the blockers first (stories only: the drawer passes its own blocker list and controls as `blockers`,
      and this adds only the label), then, set apart under "Item links" where there are blockers to tell them from, the
      item links grouped by name and side, worded by the server's `label`. The Add form offers each name from either side
-     in the server's words (the name table in the session's config) and writes the forward form.
+     in the server's words (the name table in the session's config).
      "Web links": each a title that opens the URL in a new tab, with its host beside it.
      Nothing here says whether a blocker currently holds the story back: that takes deliveries and owners this
      section does not have, and the readiness reason says it (kb/ADR-0027 R5). -->
@@ -17,7 +17,7 @@
 	import { focusIsFree } from '#lib/focus.ts';
 	import { errorMessage } from '#lib/format.ts';
 	import { PICKER_INPUT } from '#lib/picker.ts';
-	import { addition, followsNote, groupLinks, linkChoices, linkedHref, linkedLevel, linkHint, linkSentence, removal, webHost, type FollowsNote } from '#lib/relations.ts';
+	import { followsNote, groupLinks, linkChoices, linkedHref, linkedLevel, linkHint, linkSentence, removal, webHost, type FollowsNote } from '#lib/relations.ts';
 
 	let {
 		itemKey,
@@ -51,9 +51,8 @@
 	/** What is listed: the host's lists. A write's answer is assigned over them and shows until the host passes its
 	 *  next read, which replaces it. An answer that arrives after the host passed a read is not assigned: that read is
 	 *  the newer one (a live reload, with what someone else added meanwhile), and it stays while the refetch that
-	 *  `onchanged` asks for runs, and if that refetch fails. A forward add then merges the one row it added into that
-	 *  read, so a confirmed addition is never hidden (by a read from before it, or by an equal read); a reverse add
-	 *  replaces that read with a fresh one instead. */
+	 *  `onchanged` asks for runs, and if that refetch fails. When that read lacks the row an add wrote, one fresh read
+	 *  of this item's links replaces it: the row may be new since that read, or removed since the write. */
 	let shownLinks = $derived(hostLinks);
 	let shownWeb = $derived(hostWeb);
 	const groups = $derived(groupLinks(shownLinks));
@@ -133,12 +132,8 @@
 		if (free) document.getElementById(`${id}-link-add`)?.focus();
 	}
 
-	/** How many times a reverse add reads this item's links before leaving the list to the host's refetch. */
-	const REREADS = 3;
-	/** `POST /items/{key}/links` in the forward form (`addition`): for a choice read from this item's side, on this item,
-	 *  and the answer is its links; for a reverse choice ("is followed by"), on the other item, whose links the answer
-	 *  is, so this item's are read again. When that read fails the link is added all the same: the list stays as it is
-	 *  and the host's refetch (`onchanged`) shows it. */
+	/** `POST /items/{key}/links` on this item, with the side chosen as `direction` (the server stores the forward
+	 *  form). The answer is this item's links. */
 	async function addLink(e: SubmitEvent) {
 		e.preventDefault();
 		const other = picked;
@@ -149,10 +144,11 @@
 		listError = null;
 		note = null;
 		const under = hostLinks;
-		const { key, body } = addition(itemKey, sent, other.key);
-		let answer: ItemLink[] | null;
+		let answer: ItemLink[];
 		try {
-			answer = await unwrap(api.POST('/api/v1/items/{key}/links', { params: { path: { key } }, body }));
+			answer = await unwrap(
+				api.POST('/api/v1/items/{key}/links', { params: { path: { key: itemKey } }, body: { type: sent.type, to: other.key, direction: sent.direction } })
+			);
 		} catch (err) {
 			// The fields are enabled again before focus returns to one: a disabled field cannot take it.
 			busy = false;
@@ -161,32 +157,21 @@
 			if (focusIsFree(linkForm())) linkForm()?.querySelector<HTMLElement>(PICKER_INPUT)?.focus();
 			return;
 		}
-		/** Whether `answer` is a read that started after the host's current list arrived, so is the newer one. */
-		let fresh = false;
-		if (key !== itemKey) {
-			answer = null;
-			// A host list passed during a read may have been read before the add landed, or after a deletion since: read
-			// again. When every read overlaps one, or one fails, the host list stays and the refetch below settles it.
-			for (let attempt = 0; attempt < REREADS && !fresh; attempt++) {
-				const beforeRead = hostLinks;
-				let read: ItemLink[];
-				try {
-					read = (await unwrap(api.GET('/api/v1/items/{key}/links', { params: { path: { key: itemKey } } }))).links;
-				} catch {
-					break;
-				}
-				if (hostLinks === beforeRead) [answer, fresh] = [read, true];
+		const mine = (l: ItemLink) => l.type === sent.type && l.item.key === other.key && l.direction === sent.direction;
+		if (hostLinks === under) shownLinks = answer;
+		else if (!hostLinks.some(mine)) {
+			// The host passed a newer list meanwhile without this row: read from before the add, or after someone removed
+			// it. One fresh read decides; if it fails or the host passes another list during it, the host list stays and
+			// the refetch (`onchanged`) settles it. No other row of the answer comes back: someone may have removed it.
+			const before = hostLinks;
+			try {
+				const read = (await unwrap(api.GET('/api/v1/items/{key}/links', { params: { path: { key: itemKey } } }))).links;
+				if (hostLinks === before) shownLinks = read;
+			} catch {
+				// The host list stays.
 			}
 		}
 		busy = false;
-		if (answer && (fresh || hostLinks === under)) shownLinks = answer;
-		else if (answer) {
-			// A forward add's answer, and the host passed a newer list during the POST (by identity, so possibly an equal
-			// one): it stays, with the one row this write added. No other row comes back: someone may have removed it since.
-			const mine = (l: ItemLink) => l.type === sent.type && l.item.key === other.key && (sent.type === 'relates_to' || l.direction === sent.direction);
-			const added = answer.find(mine);
-			if (added && !hostLinks.some(mine)) shownLinks = [...hostLinks, added];
-		}
 		note = followsNote(sent.type, sent.direction, itemKey, level, other);
 		await closeLink();
 		onchanged?.();

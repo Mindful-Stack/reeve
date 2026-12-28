@@ -1,11 +1,11 @@
-// The rules of the Relations component: the Add form's choices from the server's name table and what each writes,
+// The rules of the Relations component: the Add form's choices from the server's name table,
 // grouping by type and side, the keys a removal names, where a linked item opens, a web link's host, when the
 // informational line shows, and the Add form's hint for each choice.
 import { afterEach, describe, expect, it } from 'vitest';
 import type { LinkedItem } from '#lib/api/types.ts';
-import { session } from '#lib/session.svelte.ts';
+import { session } from '#lib/me.svelte.ts';
 import { config, itemLink, linkNames } from '#lib/test/fixtures.ts';
-import { addition, followsNote, groupLinks, linkChoices, linkedHref, linkedLevel, linkHint, linkSentence, linkWording, removal, webHost } from './relations.ts';
+import { followsNote, groupLinks, linkChoices, linkedHref, linkedLevel, linkHint, linkSentence, linkWording, removal, webHost } from './relations.ts';
 
 const to = (key: string, level: 'initiative' | 'epic' | 'story' = 'story') => ({ key, level, kind: level === 'story' ? ('story' as const) : null, title: `title of ${key}` });
 
@@ -32,22 +32,6 @@ describe('linkChoices', () => {
 		session.config = config();
 		expect(linkChoices().map((c) => c.text)).toContain('is followed by');
 	});
-	it('falls back to the three names it was built with when the server sends no table (a server from before GRA-883)', () => {
-		const older = config();
-		delete (older as Partial<typeof older>).item_link_names;
-		session.config = older;
-		expect(linkChoices().map((c) => [c.text, c.type, c.direction])).toEqual([
-			['follows', 'follows', 'out'],
-			['is followed by', 'follows', 'in'],
-			['duplicates', 'duplicates', 'out'],
-			['is duplicated by', 'duplicates', 'in'],
-			['relates to', 'relates_to', 'out']
-		]);
-		expect(linkWording('duplicates')).toBe('duplicates');
-		// A server table, when present, is the one used.
-		session.config = config({ item_link_names: [{ type: 'follows', out: 'comes after', in: 'comes before', directed: true }] });
-		expect(linkChoices().map((c) => c.text)).toEqual(['comes after', 'comes before']);
-	});
 });
 
 describe('linkWording', () => {
@@ -73,17 +57,6 @@ describe('linkSentence', () => {
 	});
 });
 
-describe('addition', () => {
-	const [follows, followedBy, , , relates] = linkChoices(linkNames());
-	it('posts a forward choice on this item', () => {
-		expect(addition('ABC-10', follows, 'ABC-11')).toEqual({ key: 'ABC-10', body: { type: 'follows', to: 'ABC-11' } });
-		expect(addition('ABC-10', relates, 'ABC-11')).toEqual({ key: 'ABC-10', body: { type: 'relates_to', to: 'ABC-11' } });
-	});
-	it('posts a reverse choice in its forward form on the other item: "is followed by ABC-11" is "ABC-11 follows this"', () => {
-		expect(addition('ABC-10', followedBy, 'ABC-11')).toEqual({ key: 'ABC-11', body: { type: 'follows', to: 'ABC-10' } });
-	});
-});
-
 describe('linkHint', () => {
 	const [follows, followedBy, duplicates, duplicatedBy, relates] = linkChoices(linkNames());
 	it('says what follows states, from this item, in the words of its level, and what its reverse states', () => {
@@ -98,7 +71,7 @@ describe('linkHint', () => {
 	it('has no hint for relates_to: it reads the same from both sides', () => {
 		expect(linkHint(relates, 'epic')).toBe('');
 	});
-	it('has no hint for a name a newer server added that this client has no hint for, rather than throwing', () => {
+	it('has no hint for a name in the server\'s table that the web has none for, rather than throwing', () => {
 		const [blocks, blockedBy] = linkChoices([{ type: 'blocks' as never, out: 'blocks', in: 'is blocked by', directed: true }]);
 		expect(linkHint(blocks, 'story')).toBe('');
 		expect(linkHint(blockedBy, 'story')).toBe('');
