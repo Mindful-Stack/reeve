@@ -1,14 +1,12 @@
 //! Every renderer has a hostile test. A function in `render.rs`, `relations.rs`, `promise.rs` or `urgency.rs` that is
-//! `pub` or `pub(crate)` and returns text (`String`, `Option<String>` or `Vec<String>`) must be called or handed over
-//! inside the arguments of a call to `assert_one_line` or `assert_no_stored_text` (which make every string of the input
-//! hostile), or be on `EXEMPT` with the reason it needs none. A renderer added later without such a test fails here,
-//! so the hostile helper does not see only the renderers someone remembered to give it.
+//! `pub` or `pub(crate)` and returns text (`String`, `Option<String>` or `Vec<String>`) must be called, handed over as
+//! the last argument, or mapped over (`.map(row)`) inside a call to `assert_one_line` or `assert_no_stored_text` (which
+//! make every string of the input hostile), or be on `EXEMPT` with the reason it needs none.
 //!
-//! Its reach is those four files. Renderers elsewhere (the command modules, the TUI) are not checked here: their text
-//! still reaches the terminal only through `terminal::out` / `err`, whose guard escapes every control character
-//! (clippy refuses any other writer, `clippy.toml`), but a forged line break in a one-line value is caught only by the
-//! hostile tests someone wrote for them. The match is by name, not Rust's resolution: a call to another function of
-//! the same name, or a call with other input, counts, which a review would see.
+//! Its reach is those four files. A command's human output reaches the terminal only through `terminal::out` / `err`,
+//! which escape the characters that drive a terminal (clippy refuses any other writer, `clippy.toml`; the TUI draws
+//! through its own backend). A forged line break in a one-line value elsewhere is caught only by the hostile tests
+//! someone wrote. The match is by name, not Rust's resolution: a call to another function of the same name counts.
 #[path = "rust_source/mod.rs"]
 mod rust_source;
 use rust_source::{Tok, rust_files, tokens};
@@ -54,11 +52,6 @@ const EXEMPT: &[(&str, &str)] = &[
     ),
 ];
 
-/// The tokens of `src` as identifiers and punctuation, lines dropped.
-fn toks(src: &str) -> Vec<Tok> {
-    tokens(src).into_iter().map(|(_, t)| t).collect()
-}
-
 fn ident(t: Option<&Tok>, w: &str) -> bool {
     matches!(t, Some(Tok::Ident(x)) if x == w)
 }
@@ -96,7 +89,7 @@ fn past_group(t: &[Tok], i: usize) -> usize {
 /// Each `pub` or `pub(crate)` function in `src` with its return type, spelled from its tokens (`String`,
 /// `Option<String>`, `&str`: a lifetime leaves no token).
 fn public_fns(src: &str) -> Vec<(String, String)> {
-    let t = toks(src);
+    let t = tokens(src);
     let mut found = vec![];
     for i in 0..t.len() {
         if !ident(t.get(i), "pub") {
@@ -136,11 +129,21 @@ fn public_fns(src: &str) -> Vec<(String, String)> {
     found
 }
 
-/// Every name a call to one of `HOSTILE` calls or hands over in its arguments: one followed by `(` (`|s| story_row(s)`)
-/// or by `)`, a trailing comma allowed (`assert_one_line(&s, &p, story_row)`, `.map(row)`). A name the test only
-/// mentions earns nothing.
+/// The last name of `t` when it is a bare path (`story_row`, `crate::render::story_row`), else none.
+fn bare_path(t: &[Tok]) -> Option<&String> {
+    let names = t
+        .iter()
+        .all(|x| matches!(x, Tok::Ident(_)) || *x == Tok::Punct(':'));
+    match t.last() {
+        Some(Tok::Ident(w)) if names => Some(w),
+        _ => None,
+    }
+}
+
+/// Every renderer a call to one of `HOSTILE` calls (`|s| story_row(s)`), hands over as its last argument
+/// (`assert_one_line(&s, &p, story_row)`) or maps over (`.map(row)`). A name the test only mentions earns nothing.
 fn named_in_hostile_tests(src: &str) -> BTreeSet<String> {
-    let t = toks(src);
+    let t = tokens(src);
     let mut named = BTreeSet::new();
     for i in 0..t.len() {
         let called = matches!(&t[i], Tok::Ident(w) if HOSTILE.contains(&w.as_str()))
@@ -149,16 +152,25 @@ fn named_in_hostile_tests(src: &str) -> BTreeSet<String> {
         if !called {
             continue;
         }
-        let args = &t[i + 1..past_group(&t, i + 1)];
+        let args = &t[i + 2..past_group(&t, i + 1) - 1];
+        let (mut depth, mut last) = (0, 0);
         for (j, x) in args.iter().enumerate() {
-            if let Tok::Ident(w) = x
-                && (punct(args.get(j + 1), '(')
-                    || punct(args.get(j + 1), ')')
-                    || punct(args.get(j + 1), ',') && punct(args.get(j + 2), ')'))
-            {
-                named.insert(w.clone());
+            match x {
+                Tok::Punct('(' | '[' | '{') => depth += 1,
+                Tok::Punct(')' | ']' | '}') => depth -= 1,
+                Tok::Punct(',') if depth == 0 && j + 1 < args.len() => last = j + 1,
+                Tok::Ident(w) if punct(args.get(j + 1), '(') => {
+                    named.insert(w.clone());
+                    if w == "map" && j > 0 && punct(args.get(j - 1), '.') {
+                        let inner = &args[j + 2..past_group(args, j + 1) - 1];
+                        named.extend(bare_path(inner).cloned());
+                    }
+                }
+                _ => {}
             }
         }
+        let tail = &args[last..];
+        named.extend(bare_path(tail.strip_suffix(&[Tok::Punct(',')]).unwrap_or(tail)).cloned());
     }
     named
 }
@@ -233,7 +245,7 @@ fn every_exemption_names_a_renderer() {
 }
 
 /// The check itself: it reads a signature however it is spread, and counts a renderer tested only when a call to the
-/// hostile helper calls it or hands it over.
+/// hostile helper calls it, hands it over as its last argument, or maps over it.
 #[test]
 fn the_check_reads_signatures_and_hostile_tests() {
     let src = "
@@ -243,9 +255,12 @@ fn the_check_reads_signatures_and_hostile_tests() {
             now: DateTime<Utc>,
         ) -> Vec<String> { y }
         pub fn maybe(l: &[WebLinkDto]) -> Option<String> where T: X { z }
-        pub fn word(s: DeliveryState) -> &'static str { w }
+        pub fn word(s: DeliveryState) -> String { w }
         fn private(s: &StoryDto) -> String { v }
         pub fn tested(s: &StoryDto) -> String { u }
+        pub fn rows(s: &StoryDto) -> String { r }
+        pub fn handed(s: &StoryDto) -> String { h }
+        pub fn mapped(s: &StoryDto) -> String { m }
     ";
     assert_eq!(
         public_fns(src),
@@ -253,8 +268,11 @@ fn the_check_reads_signatures_and_hostile_tests() {
             ("plain".to_string(), "String".to_string()),
             ("lines".into(), "Vec<String>".into()),
             ("maybe".into(), "Option<String>".into()),
-            ("word".into(), "&str".into()),
+            ("word".into(), "String".into()),
             ("tested".into(), "String".into()),
+            ("rows".into(), "String".into()),
+            ("handed".into(), "String".into()),
+            ("mapped".into(), "String".into()),
         ]
     );
     let tests = "
@@ -265,8 +283,18 @@ fn the_check_reads_signatures_and_hostile_tests() {
         fn helper() { fn inner() { assert_no_stored_text(&v, |v| lines(v)) } }
         #[test]
         fn c() { let _named = maybe; assert_one_line(&s, Paths::none(), |s| { let _ = word; tested(s) }); }
+        #[test]
+        fn d() { assert_one_line(&s, Paths::none(), |rows| { let _ = (maybe,); war_room_rows(rows) }); }
+        #[test]
+        fn e() { assert_one_line(&s, Paths::none(), crate::render::handed); }
+        #[test]
+        fn f() { assert_one_line(&s, Paths::none(), |s| s.iter().map(super::mapped).collect()); }
     "
     .to_string();
-    // `maybe` and `word` are only named: outside the hostile call, and inside it but neither called nor handed over.
-    assert_eq!(untested(&public_fns(src), &[tests]), ["maybe", "plain"]);
+    // Only named, never called, handed over or mapped: outside the hostile call (`maybe`, `plain`), as a value inside
+    // it (`word`, `(maybe,)`), or as an argument of another call (`rows`).
+    assert_eq!(
+        untested(&public_fns(src), &[tests]),
+        ["maybe", "plain", "rows", "word"]
+    );
 }

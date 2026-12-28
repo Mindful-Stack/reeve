@@ -2534,7 +2534,7 @@ pub(crate) mod tests {
     }
 
     /// What a comment fixture (`full_comment`) leaves empty, and its long text.
-    pub(crate) fn comment_paths() -> Paths {
+    fn comment_paths() -> Paths {
         Paths::none()
             .long(&["/body"])
             .absent("/on_decision", "a comment on a story is on nothing else")
@@ -2542,7 +2542,7 @@ pub(crate) mod tests {
             .absent("/on_epic", "a comment on a story is on nothing else")
     }
 
-    pub(crate) fn full_comment() -> CommentDto {
+    fn full_comment() -> CommentDto {
         CommentDto {
             id: 1,
             on_story: Some("ABC-1".parse().unwrap()),

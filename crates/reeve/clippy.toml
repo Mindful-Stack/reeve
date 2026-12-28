@@ -12,4 +12,5 @@ disallowed-methods = [
   { path = "std::io::stdout", reason = "print through crate::terminal" },
   { path = "std::io::stderr", reason = "print through crate::terminal" },
   { path = "clap::error::Error::print", reason = "only clap's own help and usage output, in lib.rs" },
+  { path = "clap::error::Error::exit", reason = "it prints past the guard: return the error instead" },
 ]

@@ -70,10 +70,6 @@ fn base(item: Option<KeyRef>, decision: Option<i64>) -> String {
     }
 }
 
-fn render_all(cs: &[CommentDto]) -> String {
-    crate::render::thread(cs)
-}
-
 /// What `comment add` asked the server to do beyond a plain comment. One field per conversation flag, so a later flag
 /// adds a field here and a line in `ignored_by_server`.
 #[derive(Default)]
@@ -180,29 +176,12 @@ pub async fn run(c: &Client, cmd: Comment, json: bool) -> anyhow::Result<i32> {
             {
                 return Ok(code);
             }
-            finish(out, json, |cs| render_all(cs))
+            finish(out, json, |cs| crate::render::thread(cs))
         }
         Comment::Ls { item, decision } => finish(
             c.get::<Vec<CommentDto>>(&base(item, decision)).await?,
             json,
-            |cs| render_all(cs),
+            |cs| crate::render::thread(cs),
         ),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::hostile::{assert_one_line, assert_shown};
-    use crate::render::tests::{comment_paths, full_comment};
-
-    /// `comment ls`: every comment's author, mentions and asked people stay on their lines.
-    #[test]
-    fn a_listed_threads_text_stays_on_its_lines() {
-        let cs = vec![full_comment()];
-        assert_shown(
-            &assert_one_line(&cs, &comment_paths().under("/*"), |cs| render_all(cs)),
-            &["/0/author", "/0/mentions/0", "/0/ask/asked/0"],
-        );
-    }
 }
