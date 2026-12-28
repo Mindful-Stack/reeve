@@ -337,7 +337,7 @@ fn story_edit_sends_description() {
 fn story_edit_adds_and_removes_labels() {
     let story = serde_json::json!({
         "key": "TST-1", "title": "T", "kind": "story", "epic": null, "description": "", "criteria": [],
-        "owner": null, "labels": ["migrated", "legacy-import"], "rank": 0, "blocked_by": [], "delivery": "todo",
+        "owner": null, "labels": ["migrated", "legacy-import"], "rank": 0, "blocked_by": [], "blocked_by_titled": [], "delivery": "todo",
         "resolution": null, "external_ref": null, "version": 4, "prs": []
     });
     let (url, server) = serve(vec![
@@ -384,7 +384,7 @@ fn story_with_criteria(version: i64, done: [bool; 3]) -> serde_json::Value {
             {"text": "second", "done": done[1]},
             {"text": "third", "done": done[2]},
         ],
-        "owner": null, "labels": [], "rank": 0, "blocked_by": [], "delivery": "todo",
+        "owner": null, "labels": [], "rank": 0, "blocked_by": [], "blocked_by_titled": [], "delivery": "todo",
         "resolution": null, "external_ref": null, "version": version, "prs": []
     })
 }
@@ -749,6 +749,45 @@ fn decision_check_posts_the_records_reversibility() {
     assert_eq!(posted["check"]["reversibility"], "one_way", "{posted}");
 }
 
+/// kb/ADR-0004 R4: a record whose file name holds a character that only display escapes (a soft hyphen, U+00AD) is
+/// still read from git and its result posted. Catches a checker that validates git arguments with the display rule
+/// (`terminal::line`), which reported such a record `unreadable` and left its last result standing.
+#[test]
+fn decision_check_reads_a_record_whose_path_holds_a_soft_hyphen() {
+    let hh = household();
+    let kb = hh.path().join("kb");
+    let path = "adrs/soft\u{ad}hyphen.md";
+    git(&kb, &["mv", "adrs/0001.md", path]);
+    git(&kb, &["commit", "-q", "-m", "rename"]);
+    git(&kb, &["push", "-q", "origin", "main"]);
+    let (url, server) = serve(vec![
+        (
+            "GET /api/v1/decisions?open_with_record=true",
+            200,
+            ok(serde_json::json!([decision(
+                path,
+                serde_json::json!({"kind":"unchecked"})
+            )])),
+        ),
+        ("POST /api/v1/decisions/7/check", 403, forbidden()),
+    ]);
+    let out = reeve_at(
+        &url,
+        &[
+            "--json",
+            "decision",
+            "check",
+            "--household",
+            hh.path().to_str().unwrap(),
+        ],
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["value"]["unreadable"], 0, "{v}");
+    let bodies = server.join().unwrap();
+    let posted: serde_json::Value = serde_json::from_str(&bodies[1]).unwrap();
+    assert_eq!(posted["check"]["kind"], "accepted", "{posted}");
+}
+
 /// The text-mode summary counts the held result apart.
 #[test]
 fn decision_check_text_summary_counts_held() {
@@ -834,7 +873,7 @@ fn decision_link_exits_0_when_its_immediate_check_is_held() {
                 "GET /api/v1/config",
                 200,
                 ok(
-                    serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true}),
+                    serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true,"item_link_names":[]}),
                 ),
             ),
             ("POST /api/v1/decisions/7/check", 403, forbidden()),
@@ -886,7 +925,7 @@ fn decision_link_exits_1_when_a_refused_check_is_not_accepted() {
             "GET /api/v1/config",
             200,
             ok(
-                serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true}),
+                serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true,"item_link_names":[]}),
             ),
         ),
         ("POST /api/v1/decisions/7/check", 403, forbidden()),
@@ -981,7 +1020,7 @@ fn decision_link_keeps_its_result_when_the_read_back_fails() {
                 "GET /api/v1/config",
                 200,
                 ok(
-                    serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true}),
+                    serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true,"item_link_names":[]}),
                 ),
             ),
             ("POST /api/v1/decisions/7/check", 403, forbidden()),
@@ -1575,7 +1614,7 @@ fn show_prints_the_item_when_the_findings_request_fails() {
 fn keys_carry_a_glyph_with_an_ascii_fallback() {
     let story = serde_json::json!({
         "key": "TST-1", "title": "T", "kind": "chore", "epic": null, "description": "", "criteria": [],
-        "owner": null, "labels": [], "rank": 0, "blocked_by": [], "delivery": "todo", "resolution": null,
+        "owner": null, "labels": [], "rank": 0, "blocked_by": [], "blocked_by_titled": [], "delivery": "todo", "resolution": null,
         "external_ref": null, "version": 1, "prs": []
     });
     let run = |args: &[&str], env: Option<(&str, &str)>| {
@@ -2104,7 +2143,7 @@ fn link_to_an_unconfigured_repository_is_kept_and_not_checked() {
         serde_json::json!({"kind":"unchecked"}),
     );
     d["record"]["repo"] = "infra".into();
-    let config = serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true});
+    let config = serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true,"item_link_names":[]});
     let (url, server) = serve(vec![
         ("POST /api/v1/decisions/7/link", 200, ok(d.clone())),
         ("GET /api/v1/config", 200, ok(config)),
@@ -2165,7 +2204,7 @@ fn assert_repo_name_refused_on_one_line(repo: &str, out: &std::process::Output) 
         "{repo:?}: {stderr:?}"
     );
     assert!(
-        lines[0].contains("is not a single directory name"),
+        lines[0].contains("` is refused: a record's repository must be one plain directory name"),
         "{repo:?}: {stderr:?}"
     );
     assert!(
@@ -2212,7 +2251,7 @@ fn decision_link_refuses_a_hostile_stored_repository_name_on_one_line() {
         let hh = household();
         let mut d = decision("adrs/0001.md", serde_json::json!({"kind":"unchecked"}));
         d["record"]["repo"] = repo.into();
-        let config = serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":[repo],"sign_in_configured":true});
+        let config = serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":[repo],"sign_in_configured":true,"item_link_names":[]});
         let (url, server) = serve(vec![
             ("POST /api/v1/decisions/7/link", 200, ok(d.clone())),
             ("GET /api/v1/config", 200, ok(config)),
@@ -2264,7 +2303,7 @@ fn assert_path_refused_on_one_line(path: &str, out: &std::process::Output) {
         "{path:?}: {stderr:?}"
     );
     assert!(
-        lines[0].ends_with("` is empty or not one clean line; nothing recorded"),
+        lines[0].ends_with("` is refused: a record's path must be one line of plain text (no tabs, line breaks or direction characters); nothing recorded"),
         "{path:?}: {stderr:?}"
     );
     for c in ['\u{1b}', '\u{202e}', '\r'] {
@@ -2303,7 +2342,7 @@ fn decision_link_refuses_a_hostile_stored_record_path_on_one_line() {
     for path in HOSTILE_PATHS {
         let hh = household();
         let d = decision(path, serde_json::json!({"kind":"unchecked"}));
-        let config = serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true});
+        let config = serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true,"item_link_names":[]});
         let (url, server) = serve(vec![
             ("POST /api/v1/decisions/7/link", 200, ok(d.clone())),
             ("GET /api/v1/config", 200, ok(config)),
@@ -2483,7 +2522,7 @@ fn import_admin() -> serde_json::Value {
 fn the_import_mapping_refusal_names_the_servers_horizons_on_one_line() {
     let bucket = format!("Now{FORGED}");
     let config = serde_json::json!({"key_prefix":"TST","horizon_buckets":[bucket, "Next"],"repos":[],
-        "sign_in_configured":true});
+        "sign_in_configured":true,"item_link_names":[]});
     let mapping = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../jira-import.example.toml"
@@ -2525,7 +2564,7 @@ fn the_import_fetch_failure_names_jiras_answer_on_one_line() {
         let body = body.clone();
         let config = ok(
             serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now","Next","Upcoming",
-            "Later","Won't do"],"repos":[],"sign_in_configured":true}),
+            "Later","Won't do"],"repos":[],"sign_in_configured":true,"item_link_names":[]}),
         );
         let (url, server) = serve_texts(vec![
             ("GET /api/v1/me", 200, import_admin().to_string()),
@@ -2670,7 +2709,7 @@ fn link_read_back(json: bool, status: u16, answer: serde_json::Value) -> std::pr
             "GET /api/v1/config",
             200,
             ok(
-                serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true}),
+                serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true,"item_link_names":[]}),
             ),
         ),
         ("POST /api/v1/decisions/7/check", 403, forbidden()),
@@ -3821,7 +3860,7 @@ fn sprint_show_adds_at_close_only_when_a_number_changed() {
     let closed_entry = |counts: serde_json::Value| {
         ok(
             serde_json::json!([{"id":9,"at":"2026-11-17T09:00:00Z","actor":"dan@example.com","via":"interactive",
-            "entity_type":"sprint","entity_key":"4","action":"closed","payload":{"counts":counts}}]),
+            "entity_type":"sprint","entity_key":"4","action":"closed","payload":{"counts":counts},"text":"closed"}]),
         )
     };
     let show = |at_close: serde_json::Value, args: &[&str]| {
@@ -3865,6 +3904,76 @@ fn sprint_show_adds_at_close_only_when_a_number_changed() {
         text.contains("Counts the work completed in this sprint; work started but not finished shows as in flight."),
         "{text}"
     );
+}
+
+/// `<level> activity` reads the item, so an external reference resolves to the instance key an entry records, then
+/// lists the entries of that level's entity type in the server's words, newest first, at every level. Hostile text
+/// stays on its line. Catches an activity view that asks for the key as typed (no entries for an external reference),
+/// asks for another level's entity type, or prints stored text raw.
+#[test]
+fn activity_lists_the_entries_of_the_instance_key_at_every_level() {
+    for (level, route) in [
+        ("story", "stories"),
+        ("epic", "epics"),
+        ("initiative", "initiatives"),
+    ] {
+        let entries = ok(serde_json::json!([
+            {"id":10,"at":"2026-12-26T11:00:00Z","actor":"bot@example.com","via":"automation","entity_type":level,
+             "entity_key":"TST-5","action":"override","payload":{"to":"in_progress","reason":"ship\u{1b}[2J it"},"text":"override"},
+            {"id":9,"at":"2026-12-26T10:03:00Z","actor":"ann@example.com","via":"interactive","entity_type":level,
+             "entity_key":"TST-5","action":"blocked_by","payload":{},"text":"added blocker TST-8\u{1b}[2J\nforged"},
+            {"id":8,"at":"2026-12-25T09:00:00Z","actor":"dan@example.com","via":"interactive","entity_type":level,
+             "entity_key":"TST-5","action":"edited","payload":{},"text":"edited and moved from epic TST-2 to TST-3"},
+            {"id":7,"at":"2026-12-24T09:00:00Z","actor":"dan@example.com","via":"interactive","entity_type":level,
+             "entity_key":"TST-5","action":"moved","payload":{},"text":"moved to in progress, now owned by dan@example.com"}
+        ]));
+        let (url, server) = serve(vec![
+            (
+                Box::leak(format!("GET /api/v1/{route}/SCRUM-11").into_boxed_str()),
+                200,
+                ok(serde_json::json!({"key":"TST-5"})),
+            ),
+            (
+                Box::leak(
+                    format!("GET /api/v1/activity?entity_type={level}&entity_key=TST-5&limit=50")
+                        .into_boxed_str(),
+                ),
+                200,
+                entries,
+            ),
+        ]);
+        let out = reeve_at(&url, &[level, "activity", "SCRUM-11"]);
+        server.join().unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{level}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = String::from_utf8(out.stdout).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 4, "{level}: {text}");
+        assert_eq!(
+            lines[0],
+            "2026-12-26 11:00  bot@example.com  override: \"ship\\u{1b}[2J it\" [automation]",
+            "{level}"
+        );
+        assert_eq!(
+            lines[1], "2026-12-26 10:03  ann@example.com  added blocker TST-8\\u{1b}[2J\\nforged",
+            "{level}"
+        );
+        assert_eq!(
+            lines[2],
+            "2026-12-25 09:00  dan@example.com  edited and moved from epic TST-2 to TST-3",
+            "{level}"
+        );
+        assert_eq!(
+            lines[3],
+            "2026-12-24 09:00  dan@example.com  moved to in progress, now owned by dan@example.com",
+            "{level}"
+        );
+        assert!(!text.contains('\u{1b}'), "{level}: {text:?}");
+    }
 }
 
 /// `goal unlink` sends one DELETE per key and stops at the first failure, exiting with its code.
@@ -3977,7 +4086,7 @@ fn a_closed_entry_without_counts_is_an_error() {
             200,
             ok(
                 serde_json::json!([{"id":9,"at":"2026-11-17T09:00:00Z","actor":"dan@example.com","via":"interactive",
-                "entity_type":"sprint","entity_key":"4","action":"closed","payload":{}}]),
+                "entity_type":"sprint","entity_key":"4","action":"closed","payload":{},"text":"closed"}]),
             ),
         ),
     ]);
@@ -4045,6 +4154,7 @@ fn urgent_story(sources: Vec<reeve_protocol::ItemRefDto>) -> reeve_protocol::Sto
         labels: vec![],
         rank: 1,
         blocked_by: vec![],
+        blocked_by_titled: vec![],
         delivery: reeve_protocol::DeliveryState::Todo,
         resolution: None,
         external_ref: None,
@@ -6015,7 +6125,7 @@ fn an_unstamped_build_never_gets_the_notice() {
 fn the_notice_is_printed_once_however_many_requests_a_command_makes() {
     let story = serde_json::json!({
         "key": "TST-1", "title": "T", "kind": "story", "epic": null, "description": "", "criteria": [],
-        "owner": null, "labels": [], "rank": 0, "blocked_by": [], "delivery": "todo",
+        "owner": null, "labels": [], "rank": 0, "blocked_by": [], "blocked_by_titled": [], "delivery": "todo",
         "resolution": null, "external_ref": null, "version": 4, "prs": []
     });
     let first = story.clone();
@@ -6238,8 +6348,10 @@ fn item_link_json(
     level: &str,
     title: &str,
 ) -> serde_json::Value {
+    // As the server sends it: a story's kind beside its level (every story here is of kind story), null otherwise.
+    let kind = (level == "story").then_some("story");
     serde_json::json!({"type": t, "direction": direction, "label": label,
-                       "item": {"key": key, "level": level, "title": title}})
+                       "item": {"key": key, "level": level, "kind": kind, "title": title}})
 }
 
 /// A fake that expects nothing and refuses nothing: it answers every request that arrives with `answer` (status
@@ -6743,7 +6855,7 @@ fn link_ls_escapes_control_characters_in_text_and_keeps_them_in_json() {
     server.join().unwrap();
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        "web links:\n  Report\\u{1b}[2J\\u{1b}[Hfake output  http://example.com/\n"
+        "web links:\n  - \"Report\\u{1b}[2J\\u{1b}[Hfake output\"  http://example.com/\n"
     );
     let (url, server) = serve(vec![(
         "GET /api/v1/items/TST-12/links",
@@ -6790,7 +6902,7 @@ fn link_add_and_rm_with_a_url_work_on_web_links() {
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        "web links:\n  Scenario page  http://example.com/\n"
+        "web links:\n  - \"Scenario page\"  http://example.com/\n"
     );
 
     // rm --url: a GET, then a DELETE by the id the listing gave. The typed URL is another spelling of the stored one.
@@ -6841,7 +6953,7 @@ fn link_add_and_rm_with_a_url_work_on_web_links() {
     // The item's web links follow, as after a removal, so the person sees the stored spelling.
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        "no web link with that URL: nothing removed\nweb links:\n  Scenario page  http://example.com/\n"
+        "no web link with that URL: nothing removed\nweb links:\n  - \"Scenario page\"  http://example.com/\n"
     );
     // On an item with none, the same line says so.
     let (url, server) = serve(vec![(
@@ -7014,7 +7126,7 @@ const OPENINGS: &str = "GET /api/v1/activity?entity_type=sprint&action=opened&si
 
 fn opened_entry(id: i64, left_out: &[i64]) -> serde_json::Value {
     serde_json::json!({"id":id,"at":"2026-11-04T09:00:00Z","actor":"dan@example.com","via":"interactive",
-        "entity_type":"sprint","entity_key":"4","action":"opened","payload":{"left_out":left_out}})
+        "entity_type":"sprint","entity_key":"4","action":"opened","payload":{"left_out":left_out},"text":"opened"})
 }
 
 /// `sprint planning`'s text with this answer to the left-out read: its exit status and output.
@@ -7227,6 +7339,11 @@ fn template_commands_refuse_bad_arguments_before_any_request() {
         "cannot be used with",
     );
     refused(&["template", "edit", "7", "--name", "S"], "--version");
+    // An edit that changes nothing is a usage error, as `decision edit`'s is (GRA-915).
+    refused(
+        &["template", "edit", "7", "--version", "3"],
+        "required arguments were not provided",
+    );
     refused(&["template", "show", "scenario"], "invalid");
 }
 
@@ -7239,6 +7356,8 @@ fn a_create_asks_for_the_default_template_unless_told_otherwise() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("brief.md");
     std::fs::write(&file, "").unwrap();
+    let blank = dir.path().join("blank.md");
+    std::fs::write(&blank, "  \n\n\t\n").unwrap();
     for base in [
         &[
             "initiative",
@@ -7279,11 +7398,16 @@ fn a_create_asks_for_the_default_template_unless_told_otherwise() {
             "{none}"
         );
 
-        // A brief flag is a brief given, whatever it holds: an empty --brief and an empty file ask for no default.
+        // A brief flag is a brief given, whatever it holds: an empty or whitespace-only --brief or file asks for no
+        // default, and is sent as it is (the server stores a blank one empty). A blank brief on create is an empty brief
+        // by choice (GRA-915): a skill whose brief write failed gets an empty brief the `empty_brief` finding reports,
+        // never the admin's default.
         for (given, brief) in [
             (vec!["--brief", "Mine"], "Mine"),
             (vec!["--brief", ""], ""),
+            (vec!["--brief", " \n\t"], " \n\t"),
             (vec!["--brief-file", file.to_str().unwrap()], ""),
+            (vec!["--brief-file", blank.to_str().unwrap()], "  \n\n\t\n"),
             (vec!["--brief", "Mine", "--no-template"], "Mine"),
         ] {
             let mine = body(&given);
@@ -7353,7 +7477,7 @@ fn hostile_story() -> serde_json::Value {
     serde_json::json!({
         "key": "TST-1", "title": HOSTILE, "kind": "chore", "epic": null, "description": HOSTILE,
         "criteria": [{"text": HOSTILE, "done": false}], "owner": HOSTILE, "labels": [HOSTILE], "rank": 0,
-        "blocked_by": [], "delivery": "todo", "resolution": null, "external_ref": HOSTILE, "version": 1, "prs": []
+        "blocked_by": [], "blocked_by_titled": [], "delivery": "todo", "resolution": null, "external_ref": HOSTILE, "version": 1, "prs": []
     })
 }
 

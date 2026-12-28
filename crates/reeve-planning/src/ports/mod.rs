@@ -34,11 +34,13 @@ pub struct SearchRow {
     pub external_ref: Option<String>,
 }
 
-/// The level and title of one item: what an item link shows of the item at its other end
+/// The level, a story's kind and the title of one item: what an item link shows of the item at its other end
 /// (`PlanningReads::item_heads_in`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ItemHead {
     pub level: ItemType,
+    /// A story's kind; None for an initiative or an epic.
+    pub kind: Option<reeve_protocol::Kind>,
     pub title: String,
 }
 

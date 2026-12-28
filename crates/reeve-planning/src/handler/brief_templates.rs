@@ -236,8 +236,10 @@ impl Handlers {
         Ok(dto)
     }
 
-    /// Removes a template. NotFound when there is none with the id. If it was its level's default, the level has
-    /// none afterwards. Logged `brief_template_removed`. No brief made from the template changes.
+    /// Removes a template. One that is not there (removed already, or never made) answers ok and writes nothing, as
+    /// removing an item link that is gone does: a retried or repeated removal gets what it asked for. If it was its
+    /// level's default, the level has none afterwards. Logged `brief_template_removed`. No brief made from the
+    /// template changes.
     pub async fn remove_brief_template(&self, c: &Ctx, id: i64) -> Result<(), HandlerError> {
         let mut tx = self.pool.begin().await?;
         self.ports
@@ -249,7 +251,9 @@ impl Handlers {
             .brief_templates
             .brief_templates_in(&mut tx, None)
             .await?;
-        let cur = by_id(&rows, id)?;
+        let Some(cur) = rows.iter().find(|r| r.id == id) else {
+            return Ok(());
+        };
         self.ports
             .brief_templates
             .delete_brief_template(&mut tx, id)

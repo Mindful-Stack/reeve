@@ -31,9 +31,13 @@ concurrency:
   group: "${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}"
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
-  # The Lorekeeper ref the smoke runs against: `main` once the Lorekeeper pull request has merged, its branch until then
-  # Do not merge while this is not `main`.
+  # The Lorekeeper ref the smoke runs against. A flag or command the reference does not document yet passes on a pull
+  # request, so this stays `main`; name a Lorekeeper branch only when a change alters a command the reference documents,
+  # and do not merge while this is not `main`.
   LOREKEEPER_REF: main
+  # Pushes to main and manual runs fail on an undocumented flag too, so the reference's drift shows (scripts/skill-smoke.sh):
+  # main is red by design between a Reeve merge and its Lorekeeper merge. Document the flag; do not re-pin.
+  REEVE_SMOKE_STRICT: ${{ github.event_name == 'pull_request' && '0' || '1' }}
 jobs:
   skill-smoke:
     timeout-minutes: 30

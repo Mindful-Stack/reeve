@@ -2,7 +2,8 @@
      page, the epic page and in the story drawer. Two sections:
      "Relations": the blockers first (stories only: the drawer passes its own blocker list and controls as `blockers`,
      and this adds only the label), then, set apart under "Item links" where there are blockers to tell them from, the
-     item links grouped by name and side, worded by the server's `label`.
+     item links grouped by name and side, worded by the server's `label`. The Add form offers each name from either side
+     in the server's words (the name table in the session's config).
      "Web links": each a title that opens the URL in a new tab, with its host beside it.
      Nothing here says whether a blocker currently holds the story back: that takes deliveries and owners this
      section does not have, and the readiness reason says it (kb/ADR-0027 R5). -->
@@ -10,13 +11,13 @@
 	import { tick, type Snippet } from 'svelte';
 	import { page } from '$app/state';
 	import { api, ApiError, unwrap } from '#lib/api/client.ts';
-	import type { ItemLink, ItemType, ItemLinkType, SearchHit, WebLink } from '#lib/api/types.ts';
+	import type { ItemLink, ItemType, SearchHit, WebLink } from '#lib/api/types.ts';
 	import Glyph from '#lib/components/Glyph.svelte';
 	import ItemSearch from '#lib/components/ItemSearch.svelte';
 	import { focusIsFree } from '#lib/focus.ts';
 	import { errorMessage } from '#lib/format.ts';
 	import { PICKER_INPUT } from '#lib/picker.ts';
-	import { followsNote, groupLinks, LINK_TYPES, linkedHref, linkTypeHint, linkTypeText, removal, webHost, type FollowsNote } from '#lib/relations.ts';
+	import { followsNote, groupLinks, linkChoices, linkedHref, linkedLevel, linkHint, linkSentence, removal, webHost, type FollowsNote } from '#lib/relations.ts';
 
 	let {
 		itemKey,
@@ -50,20 +51,26 @@
 	/** What is listed: the host's lists. A write's answer is assigned over them and shows until the host passes its
 	 *  next read, which replaces it. An answer that arrives after the host passed a read is not assigned: that read is
 	 *  the newer one (a live reload, with what someone else added meanwhile), and it stays while the refetch that
-	 *  `onchanged` asks for runs, and if that refetch fails. An add then puts the one row it added on that read, so a
-	 *  confirmed addition is never hidden (by a read from before it, or by an equal read). */
+	 *  `onchanged` asks for runs, and if that refetch fails. When that read lacks the row an add wrote, one fresh read
+	 *  of this item's links replaces it: the row may be new since that read, or removed since the write. */
 	let shownLinks = $derived(hostLinks);
 	let shownWeb = $derived(hostWeb);
 	const groups = $derived(groupLinks(shownLinks));
+	/** What an item link states, in the server's wordings, for the empty section. */
+	const sentence = $derived(linkSentence(level));
 
 	/** One write at a time, in both sections: a late answer can then never undo a newer write's. */
 	let busy = $state(false);
 	let linkSection = $state<HTMLElement>();
 
 	let addingLink = $state(false);
-	let linkType = $state<ItemLinkType>(LINK_TYPES[0]);
-	/** What the form says above its controls for the name chosen; '' for a name that needs no hint. */
-	const hint = $derived(linkTypeHint(linkType, level));
+	/** The select's choices: each name from either side, in the server's words. */
+	const choices = $derived(linkChoices());
+	/** The chosen choice's id; '' for the first. */
+	let choiceId = $state('');
+	const choice = $derived(choices.find((c) => c.id === choiceId) ?? choices[0]);
+	/** What the form says above its controls for the choice made; '' for one that needs no hint. */
+	const hint = $derived(choice ? linkHint(choice, level) : '');
 	let picked = $state<SearchHit | null>(null);
 	/** A refused add, shown in the form; a failed removal, shown under the list. */
 	let linkError = $state<string | null>(null);
@@ -119,27 +126,29 @@
 		const free = focusIsFree(linkForm());
 		addingLink = false;
 		picked = null;
-		linkType = LINK_TYPES[0];
+		choiceId = '';
 		linkError = null;
 		await tick();
 		if (free) document.getElementById(`${id}-link-add`)?.focus();
 	}
 
-	/** `POST /items/{key}/links`: this item follows, duplicates or relates to the picked one. Always the forward form.
-	 *  The answer is this item's links. */
+	/** `POST /items/{key}/links` on this item, with the side chosen as `direction` (the server stores the forward
+	 *  form). The answer is this item's links. */
 	async function addLink(e: SubmitEvent) {
 		e.preventDefault();
 		const other = picked;
-		if (!other || busy) return;
+		const sent = choice;
+		if (!other || !sent || busy) return;
 		busy = true;
 		linkError = null;
 		listError = null;
 		note = null;
 		const under = hostLinks;
-		const sent = linkType;
 		let answer: ItemLink[];
 		try {
-			answer = await unwrap(api.POST('/api/v1/items/{key}/links', { params: { path: { key: itemKey } }, body: { type: sent, to: other.key } }));
+			answer = await unwrap(
+				api.POST('/api/v1/items/{key}/links', { params: { path: { key: itemKey } }, body: { type: sent.type, to: other.key, direction: sent.direction } })
+			);
 		} catch (err) {
 			// The fields are enabled again before focus returns to one: a disabled field cannot take it.
 			busy = false;
@@ -148,16 +157,22 @@
 			if (focusIsFree(linkForm())) linkForm()?.querySelector<HTMLElement>(PICKER_INPUT)?.focus();
 			return;
 		}
-		busy = false;
+		const mine = (l: ItemLink) => l.type === sent.type && l.item.key === other.key && l.direction === sent.direction;
 		if (hostLinks === under) shownLinks = answer;
-		else {
-			// The host passed a newer list meanwhile (by identity, so possibly an equal one): it stays, with the one row
-			// this write added. No other row of the answer comes back: someone may have removed it since.
-			const mine = (l: ItemLink) => l.type === sent && l.item.key === other.key && (sent === 'relates_to' || l.direction === 'out');
-			const added = answer.find(mine);
-			if (added && !hostLinks.some(mine)) shownLinks = [...hostLinks, added];
+		else if (!hostLinks.some(mine)) {
+			// The host passed a newer list meanwhile without this row: read from before the add, or after someone removed
+			// it. One fresh read decides; if it fails or the host passes another list during it, the host list stays and
+			// the refetch (`onchanged`) settles it. No other row of the answer comes back: someone may have removed it.
+			const before = hostLinks;
+			try {
+				const read = (await unwrap(api.GET('/api/v1/items/{key}/links', { params: { path: { key: itemKey } } }))).links;
+				if (hostLinks === before) shownLinks = read;
+			} catch {
+				// The host list stays.
+			}
 		}
-		note = followsNote(sent, itemKey, level, other);
+		busy = false;
+		note = followsNote(sent.type, sent.direction, itemKey, level, other);
 		await closeLink();
 		onchanged?.();
 	}
@@ -294,7 +309,7 @@
 				{#each g.links as l (l.item.key)}
 					<li>
 						<a href={linkedHref(page.url, l.item)} data-sveltekit-reset={l.item.level === 'story' ? 'false' : undefined}
-							><span class="key"><Glyph level={l.item.level} />{l.item.key}</span> {l.item.title}</a
+							><span class="key"><Glyph level={linkedLevel(l.item)} />{l.item.key}</span> {l.item.title}</a
 						>
 						<button type="button" class="remove" aria-label="Remove item link: {l.label} {l.item.key}" disabled={busy} onclick={(e) => removeLink(l, e.currentTarget)}
 							>Remove</button
@@ -304,14 +319,17 @@
 			</ul>
 		</div>
 	{/each}
-	{#if shownLinks.length === 0}<p class="muted empty">No item links yet. An item link says that this {level} follows, duplicates or relates to another item.</p>{/if}
+	{#if shownLinks.length === 0}<p class="muted empty">No item links yet.{sentence ? ` ${sentence}` : ''}</p>{/if}
 	<!-- Always shown, and plain text (no live region): it is not news, it is what the section is. -->
 	<p class="muted standing">{level === 'story' ? 'Item links are informational and never hold a story back. Of the relations listed here, only a blocker can.' : 'Item links are informational. They never hold work back.'}</p>
 	{#if listError}<p class="error" role="alert">{listError}</p>{/if}
 	<!-- Always present, so a screen reader hears the line arrive; a live region inserted with its text is skipped. Only
 	     ever set in the story drawer (`followsNote`), where "+ Add blocker" is in the "blocked by" group above. -->
 	<p class="informational" class:idle={!note} role="status">
-		{#if note}Informational: this does not hold {note.key} back. To hold it back, add {note.by} with "+ Add blocker" above.{/if}
+		<!-- "+ Add blocker" above blocks this story only: for "is followed by" the story to hold back is the other one. -->
+		{#if note}Informational: this does not hold {note.key} back. {note.here
+				? `To hold it back, add ${note.by} with "+ Add blocker" above.`
+				: `To hold it back, open ${note.key} and add ${note.by} as its blocker.`}{/if}
 	</p>
 	{#if addingLink}
 		<!-- A named form is a landmark, which the linter calls non-interactive; the listener only catches Escape from the
@@ -322,14 +340,14 @@
 			{#if hint}<p class="muted hint" id="{id}-link-hint">{hint}</p>{/if}
 			<!-- Reads as the sentence the link states: "This story follows <other item>". -->
 			<span class="subject">This {level}</span>
-			<select aria-label="Item link name" aria-describedby={hint ? `${id}-link-hint` : undefined} bind:value={linkType} disabled={busy}>
-				{#each LINK_TYPES as t (t)}<option value={t}>{linkTypeText(t)}</option>{/each}
+			<select aria-label="Item link name" aria-describedby={hint ? `${id}-link-hint` : undefined} bind:value={() => choice?.id ?? '', (v) => (choiceId = v)} disabled={busy}>
+				{#each choices as c (c.id)}<option value={c.id}>{c.text}</option>{/each}
 			</select>
 			<ItemSearch label="Other item" placeholder="Search for an item" bind:picked exclude={itemKey} disabled={busy} />
 			<!-- One flex child, so the two buttons wrap together and never part onto two rows. -->
 			<span class="actions">
 				<button type="button" disabled={busy} onclick={closeLink}>Cancel</button>
-				<button type="submit" disabled={busy || !picked}>Add</button>
+				<button type="submit" disabled={busy || !picked || !choice}>Add</button>
 			</span>
 			{#if linkError}<p class="error" role="alert">{linkError}</p>{/if}
 		</form>

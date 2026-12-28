@@ -55,6 +55,8 @@ pub enum Story {
         #[arg(long)]
         external_ref: Option<String>,
     },
+    /// Show the item's activity, newest first: when (UTC), who and what changed.
+    Activity(super::ActivityArgs),
     /// Show one story.
     Show {
         /// Story key, e.g. ABC-412.
@@ -403,6 +405,7 @@ pub async fn run(c: &Client, s: Story, json: bool) -> anyhow::Result<i32> {
             )
             .await?
         }
+        Story::Activity(args) => super::activity(c, json, ("stories", "story"), args).await?,
         Story::Show { key } => {
             let out = c.get::<StoryDto>(&format!("/stories/{key}")).await?;
             finish(out, json, crate::render::story_show)

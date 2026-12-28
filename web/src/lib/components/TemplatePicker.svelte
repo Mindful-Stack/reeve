@@ -1,4 +1,5 @@
-<!-- web/src/lib/components/TemplatePicker.svelte: the "Template" select of a create form. It loads its level's
+<!-- web/src/lib/components/TemplatePicker.svelte: the "Template" select of a create form, and of the brief editor of an
+	initiative or epic whose brief was blank when it opened (GRA-917, with `prefill` false). It loads its level's
 	brief templates, preselects the one the server marked as default and puts its body in the bound brief text.
 	Choosing another entry replaces the text only while it is untouched (#lib/templates.ts); otherwise it asks, and
 	typed text is never discarded without that answer. What the picker last applied is `last`: a form whose draft

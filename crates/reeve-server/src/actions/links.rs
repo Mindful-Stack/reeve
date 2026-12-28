@@ -4,7 +4,8 @@
 use super::Acting;
 use crate::{error::AppError, state::AppState};
 use reeve_protocol::{
-    AddItemLink, AddWebLink, ItemLinkDto, ItemLinkType, ItemType, Key, LinkListingDto, WebLinkDto,
+    AddItemLink, AddWebLink, ItemLinkDirection, ItemLinkDto, ItemLinkType, ItemType, Key,
+    LinkListingDto, WebLinkDto,
 };
 
 /// What writing an item link answers: the list its route sends, and beside it what a tool's receipt needs.
@@ -46,7 +47,8 @@ pub(crate) async fn list_item_links(
     Ok(state.handlers.link_listing(&key).await?)
 }
 
-/// `reeve link add <KEY> <name> <OTHER>`: the item in the path follows, duplicates or relates to `b.to`. Behind
+/// `reeve link add <KEY> <name> <OTHER>`: the item in the path follows, duplicates or relates to `b.to`, or with
+/// `direction: in` the reverse, which is stored in the forward form with the two items swapped. Behind
 /// `POST /api/v1/items/{key}/links`. Answers the item's item links after the write (`Handlers::item_links_of`: item links only, not the listing); adding a link that exists changes
 /// nothing. Answers the list and what a receipt needs.
 pub(crate) async fn add_item_link(
@@ -57,9 +59,13 @@ pub(crate) async fn add_item_link(
 ) -> Result<ItemLinkWritten, AppError> {
     let from = state.handlers.resolve_any(key).await?;
     let to = state.handlers.resolve_any(b.to.as_str()).await?;
+    let (follower, followed) = match b.direction {
+        ItemLinkDirection::Out => (&from.1, &to.1),
+        ItemLinkDirection::In => (&to.1, &from.1),
+    };
     let changed = state
         .handlers
-        .add_item_link(&who.ctx, &from.1, b.link_type, &to.1)
+        .add_item_link(&who.ctx, follower, b.link_type, followed)
         .await?;
     let links = state.handlers.item_links_of(&from.1).await?;
     Ok(ItemLinkWritten {

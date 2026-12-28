@@ -187,7 +187,7 @@ mod started_at {
             .create_epic(c, "ready-epic", "E", None, "", None)
             .await
             .unwrap();
-        h.mark_discovery(c, ItemType::Epic, epic.key(), epic.version(), true)
+        h.mark_epic_discovery(c, epic.key(), epic.version(), true)
             .await
             .unwrap();
         epic.key().clone()
@@ -3355,7 +3355,7 @@ mod planning_gates {
             .create_epic(&me, "e1", "Calendar", Some(i.key().clone()), "", None)
             .await
             .unwrap();
-        h.mark_discovery(&me, ItemType::Epic, e1.key(), e1.version(), true)
+        h.mark_epic_discovery(&me, e1.key(), e1.version(), true)
             .await
             .unwrap();
         let e2 = h

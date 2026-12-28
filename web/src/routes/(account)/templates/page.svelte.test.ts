@@ -78,7 +78,8 @@ vi.mock('#lib/api/client.ts', () => {
 		const fail = db.fail;
 		db.fail = null;
 		if (fail === 'network') throw new TypeError('Failed to fetch');
-		if (fail === 'forbidden') throw new ApiError('forbidden', 'forbidden');
+		// The server's refusal of a member's write, in its words (GRA-914).
+		if (fail === 'forbidden') throw new ApiError('only an admin can change brief templates', 'forbidden');
 		// A refusal in the server's own words, whatever they are: the page shows them as they come.
 		if (fail) throw new ApiError(fail.refuse, 'validation');
 		if (method === 'POST' && path === '/api/v1/brief-templates') {
@@ -598,13 +599,13 @@ describe('templates page', () => {
 		expect(document.body.querySelectorAll('[data-template]')).toHaveLength(2);
 	});
 
-	it('says who may change templates when the server refuses a write', async () => {
+	it("says who may change templates when the server refuses a write, in the server's words", async () => {
 		await open('admin');
 		db.fail = 'forbidden';
 		button(row(2)!, 'Use as default')!.click();
 		await written(1);
 		// A default's notice is the page's: no form is open for it.
-		expect(pageNotices()).toEqual(['Only an admin can change templates.']);
+		expect(pageNotices()).toEqual(['only an admin can change brief templates']);
 		expect(marks()).toEqual([1]);
 	});
 

@@ -172,7 +172,7 @@ pub(crate) async fn create_story(
     who: &Acting<'_>,
     b: CreateStory,
 ) -> Result<(StoryDto, bool), AppError> {
-    let idem = who.write_key(&b.idempotency_key)?;
+    let idem = who.write_key(reeve_planning::hand_written_key(&b.idempotency_key)?)?;
     let epic = resolve_opt(&state.handlers, b.epic.as_ref(), ItemType::Epic).await?;
     let owner = allowed_owner(who.policy, b.owner)?;
     let (story, created) = state
@@ -192,7 +192,10 @@ pub(crate) async fn create_story(
         )
         .await?;
     Ok((
-        state.handlers.story_dto(story.key(), who.ctx.now).await?,
+        state
+            .handlers
+            .story_dto_as_written(&story, who.ctx.now)
+            .await?,
         created,
     ))
 }
@@ -282,7 +285,10 @@ pub(crate) async fn move_story(
             b.override_reason,
         )
         .await?;
-    Ok(state.handlers.story_dto(story.key(), who.ctx.now).await?)
+    Ok(state
+        .handlers
+        .story_dto_as_written(&story, who.ctx.now)
+        .await?)
 }
 
 #[cfg(test)]

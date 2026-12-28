@@ -1,5 +1,5 @@
-// Brief templates in the create forms: when choosing a template may replace what the brief field holds. Pure; the
-// picker (#lib/components/TemplatePicker.svelte) holds the state. The forms show a template's text to the author in
+// Brief templates in the create forms and a blank brief's editor: when choosing a template may replace what the brief
+// field holds. Pure; the picker (#lib/components/TemplatePicker.svelte) holds the state. The forms show a template's text to the author in
 // the brief field and send only the brief: they never ask the server to apply a template (`template`,
 // `default_template`), so nothing here copies the server's rule (actions::starting_brief).
 import type { BriefTemplate } from '#lib/api/types.ts';

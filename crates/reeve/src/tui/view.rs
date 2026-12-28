@@ -381,7 +381,7 @@ mod tests {
     fn activity(sim: &mut Sim, key: &str, action: &str) {
         let dto = serde_json::json!({
             "id": 1, "at": "2026-10-28T10:00:00Z", "actor": "anna@example.com", "via": "interactive",
-            "entity_type": "story", "entity_key": key, "action": action, "payload": {},
+            "entity_type": "story", "entity_key": key, "action": action, "payload": {}, "text": action,
         });
         sim.stream(StreamEvent::Opened);
         sim.stream(StreamEvent::Frame(crate::tui::sse::Frame {
@@ -1062,6 +1062,10 @@ mod tests {
     fn drawer_blockers_and_overlay_titles_name_the_kind() {
         let mut gra1 = owned(story("ABC-1", Todo, 1), "dan@example.com");
         gra1.story.blocked_by = vec![key("ABC-12")];
+        gra1.story.blocked_by_titled = vec![reeve_protocol::BlockerDto {
+            key: key("ABC-12"),
+            title: "Title of ABC-12".into(),
+        }];
         let mut gra12 = story("ABC-12", InProgress, 1);
         gra12.story.kind = Kind::Bug;
         let mut sim = Sim::loaded(TokenKind::Interactive, vec![gra1, gra12]);
@@ -1079,6 +1083,25 @@ mod tests {
         sim.char('e');
         let (rows, _) = sim.render(120, 30);
         assert!(has(&rows, "epic for ● ABC-1 story"), "{rows:#?}");
+    }
+
+    /// A blocker that is not on the board (another page, or done and filtered out) has no row to read a title from, so
+    /// the drawer prints the title the story carries (`blocked_by_titled`, GRA-885). Catches the carried title dropped.
+    #[test]
+    fn the_drawer_names_an_off_board_blocker_by_the_title_the_story_carries() {
+        let mut gra1 = owned(story("ABC-1", Todo, 1), "dan@example.com");
+        gra1.story.blocked_by = vec![key("ABC-99")];
+        gra1.story.blocked_by_titled = vec![reeve_protocol::BlockerDto {
+            key: key("ABC-99"),
+            title: "Billing account".into(),
+        }];
+        let mut sim = Sim::loaded(TokenKind::Interactive, vec![gra1]);
+        sim.press(KeyCode::Enter, KeyModifiers::NONE);
+        let (rows, _) = sim.render(120, 30);
+        assert!(
+            rows.iter().any(|r| r.contains("ABC-99 Billing account")),
+            "{rows:#?}"
+        );
     }
 
     #[test]

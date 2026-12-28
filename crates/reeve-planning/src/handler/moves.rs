@@ -5,6 +5,7 @@ use reeve_protocol::{DeliveryState, Key, Reason, Resolution, TokenKind, Via};
 
 impl Handlers {
     /// The gate. Readiness, the two rules, the state change and the activity entry all happen inside one transaction.
+    /// Answers the story as this move left it (the locked row when nothing changes).
     pub async fn move_story(
         &self,
         c: &Ctx,
@@ -55,7 +56,7 @@ impl Handlers {
             token,
             &actor,
         );
-        let (from, override_reason) = match outcome {
+        let (from, override_reason, took_owner) = match outcome {
             Ok(Moved::Unchanged) => {
                 tx.rollback().await?;
                 return Ok(story);
@@ -63,7 +64,8 @@ impl Handlers {
             Ok(Moved::Moved {
                 from,
                 override_reason,
-            }) => (from, override_reason),
+                took_owner,
+            }) => (from, override_reason, took_owner),
             Err(e) => {
                 tx.rollback().await?;
                 return Err(HandlerError::Refused(match e {
@@ -81,7 +83,9 @@ impl Handlers {
                 }));
             }
         };
-        self.ports
+        // The answer is the story as this update wrote it, never a read after the commit.
+        let written = self
+            .ports
             .stories
             .set_delivery(&mut tx, &story, version, c.now)
             .await?;
@@ -100,19 +104,18 @@ impl Handlers {
                 )
                 .await?;
         }
+        let mut moved = serde_json::json!({"from": from, "to": story.delivery(), "resolution": story.resolution()});
+        // A move that made its mover the owner (kb/ADR-0027 R6) names the new owner.
+        if took_owner {
+            moved["owner"] = serde_json::json!(story.owner());
+        }
         self.activity
             .record(
                 &mut tx,
-                self.rec(
-                    c,
-                    "story",
-                    &key.to_string(),
-                    "moved",
-                    serde_json::json!({"from": from, "to": story.delivery(), "resolution": story.resolution()}),
-                ),
+                self.rec(c, "story", &key.to_string(), "moved", moved),
             )
             .await?;
         tx.commit().await?;
-        Ok(self.ports.stories.get_story(key).await?)
+        Ok(written)
     }
 }

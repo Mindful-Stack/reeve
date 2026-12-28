@@ -59,8 +59,9 @@ impl Conversation {
         }
         if let Some(s) = &self.local_agent_session {
             let s = s.trim();
-            let off_the_line = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
-            if s.is_empty() || s.chars().count() > SESSION_MAX_CHARS || s.chars().any(off_the_line)
+            if s.is_empty()
+                || s.chars().count() > SESSION_MAX_CHARS
+                || !reeve_protocol::is_one_line(s)
             {
                 return Err(format!(
                     "a local agent session is 1 to {SESSION_MAX_CHARS} characters on one line"
@@ -171,7 +172,8 @@ mod tests {
         );
     }
 
-    /// Catches: a session label that is empty, too long, or carries control characters (it reaches terminals).
+    /// Catches: a session label that is empty, too long, or carries control or direction characters (it reaches
+    /// terminals).
     #[test]
     fn a_local_agent_session_is_one_short_line() {
         for bad in [
@@ -180,6 +182,7 @@ mod tests {
             "a\nb".into(),
             "å".repeat(SESSION_MAX_CHARS + 1),
             "a\u{2028}b".into(),
+            "a\u{202e}b".into(),
         ] {
             let c = Conversation {
                 local_agent_session: Some(bad.clone()),

@@ -33,6 +33,7 @@
 	import Attachments from '#lib/components/Attachments.svelte';
 	import Relations from '#lib/components/Relations.svelte';
 	import ImageUploadsRow from '#lib/components/ImageUploadsRow.svelte';
+	import TemplatePicker from '#lib/components/TemplatePicker.svelte';
 	import { ImageUploads, attachable } from '#lib/attach.svelte.ts';
 	import { focusIsFree } from '#lib/focus.ts';
 
@@ -56,6 +57,9 @@
 	let busy = $state(false);
 
 	let editing = $state(false);
+	/** The brief was blank (after trimming) when the editor opened: the editor offers the level's brief templates, by the
+	 *  create form's rule (#lib/templates.ts), and sends only the brief (GRA-917). */
+	let offerTemplates = $state(false);
 	let briefDraft = $state('');
 	/** The version (and brief) the open editor started from. A live refetch moves `version` under the draft; saving with
 	 *  the base turns a change to the brief made meanwhile into a conflict instead of silently overwriting it, while a
@@ -299,6 +303,7 @@
 		briefUploads.reset();
 		briefDraft = initiative?.brief ?? '';
 		briefBase = { version: initiative?.version ?? 0, text: initiative?.brief ?? '' };
+		offerTemplates = !(initiative?.brief ?? '').trim();
 		editing = true;
 	}
 
@@ -560,6 +565,7 @@
 			<h2 id="brief">Brief</h2>
 			{#if editing}
 				<form class="brief-edit" onsubmit={saveBrief}>
+					{#if offerTemplates}<TemplatePicker level="initiative" bind:text={briefDraft} prefill={false} disabled={busy} />{/if}
 					<textarea
 						bind:this={briefField}
 						bind:value={briefDraft}

@@ -31,6 +31,7 @@ pub fn story(k: &str, state: DeliveryState, version: i64) -> StoryWithReadiness 
             labels: vec![],
             rank: 0,
             blocked_by: vec![],
+            blocked_by_titled: vec![],
             delivery: state,
             resolution: None,
             external_ref: None,
@@ -195,6 +196,7 @@ pub fn config() -> Completion {
         import_enabled: false,
         done_window_days: 14,
         cli_offered: false,
+        item_link_names: reeve_protocol::ItemLinkType::table(),
     }))
 }
 

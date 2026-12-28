@@ -382,6 +382,46 @@ pub fn finish<T: Serialize>(out: Outcome<T>, json: bool, render: impl Fn(&T) -> 
     terminal::status(written, out.exit_code())
 }
 
+/// The arguments of `story|epic|initiative activity`.
+#[derive(clap::Args)]
+pub struct ActivityArgs {
+    /// The item's key or external reference.
+    pub key: reeve_protocol::KeyRef,
+    /// The most entries to show, newest first (1 to 500).
+    #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(i64).range(1..=500))]
+    pub limit: i64,
+}
+
+/// `reeve <level> activity <KEY>`: the item's activity entries, newest first. The item is read first
+/// (`collection` is the route's plural, `entity_type` the level's name in the log), because an entry records the
+/// instance key and the argument may be an external reference; an unknown key answers as `show` does.
+pub async fn activity(
+    c: &Client,
+    json: bool,
+    (collection, entity_type): (&str, &str),
+    ActivityArgs { key, limit }: ActivityArgs,
+) -> anyhow::Result<i32> {
+    let item = match c
+        .get::<serde_json::Value>(&format!("/{collection}/{key}"))
+        .await?
+    {
+        Outcome::Ok(v) => v,
+        other => return Ok(finish(other, json, |_| String::new())),
+    };
+    let Some(instance_key) = item.get("key").and_then(|k| k.as_str()) else {
+        anyhow::bail!("the server's answer for {key} carries no key");
+    };
+    let q = [
+        ("entity_type", entity_type.to_string()),
+        ("entity_key", instance_key.to_string()),
+        ("limit", limit.to_string()),
+    ];
+    let out = c
+        .get_query::<Vec<reeve_protocol::ActivityEntryDto>>("/activity", &q)
+        .await?;
+    Ok(finish(out, json, |es| crate::activity::log(es)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::asks_for_default;

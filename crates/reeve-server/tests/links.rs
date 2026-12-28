@@ -47,8 +47,10 @@ async fn items(h: &Harness) -> Items {
 }
 
 fn link(t: &str, direction: &str, label: &str, key: &str, level: &str, title: &str) -> Value {
+    // Every story here is of kind story; an initiative or an epic has none.
+    let kind = (level == "story").then_some("story");
     json!({"type": t, "direction": direction, "label": label,
-           "item": {"key": key, "level": level, "title": title}})
+           "item": {"key": key, "level": level, "kind": kind, "title": title}})
 }
 
 async fn links_of(h: &Harness, key: &str) -> Value {
@@ -116,7 +118,7 @@ async fn item_links_are_added_listed_and_removed_in_their_forward_form() {
         );
     }
 
-    // The reverse wording cannot be written: naming `a` first names another link, which does not exist.
+    // A removal names the link in its forward form: naming `a` first names another link, which does not exist.
     let reverse = format!("/api/v1/items/{}/links/follows/{}", it.a, it.b);
     let (st, v) = call(&h.app, admin, "DELETE", &reverse, None).await;
     assert_eq!(st, 200, "{v}");
@@ -135,6 +137,31 @@ async fn item_links_are_added_listed_and_removed_in_their_forward_form() {
     for k in [&it.a, &it.b] {
         assert_eq!(entries(&h, k, "item_link_removed").await.len(), 1, "{k}");
     }
+
+    // The reverse wording is written from `a` with `direction: in`: the server stores the forward form (b follows a)
+    // and answers `a`'s links.
+    let on_a = format!("/api/v1/items/{}/links", it.a);
+    let reverse = json!({"type": "follows", "to": it.b, "direction": "in"});
+    let (st, v) = call(&h.app, admin, "POST", &on_a, Some(reverse)).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(
+        v["value"],
+        json!([link(
+            "follows",
+            "in",
+            "is followed by",
+            &it.b,
+            "story",
+            "Invoice template"
+        )])
+    );
+    assert_eq!(
+        entries(&h, &it.a, "item_link_added").await[1]["payload"],
+        json!({"type": "follows", "from": it.b, "to": it.a}),
+        "stored and logged in the forward form"
+    );
+    let (st, _) = call(&h.app, admin, "DELETE", &forward, None).await;
+    assert_eq!(st, 200);
 
     // relates_to takes either order on add and on remove, between an epic and an initiative.
     let relates = |from: &str, to: &str| {
@@ -308,7 +335,7 @@ async fn item_link_errors_are_not_found_or_validation() {
         (st, v["message"].as_str()),
         (400, Some("an item cannot have an item link to itself"))
     );
-    let extra = json!({"type": "follows", "to": it.b, "direction": "in"});
+    let extra = json!({"type": "follows", "to": it.b, "label": "follows"});
     assert_eq!(
         code(call(&h.app, t, "POST", &on(&it.a), Some(extra)).await),
         validation
@@ -619,6 +646,7 @@ async fn web_link_errors_are_not_found_or_validation() {
         entries(&h, &it.a, "web_link_added").await.is_empty(),
         "no activity entry"
     );
+    // A URL fault is told in the domain's words for that fault (GRA-886; the domain's test holds each one).
     let (_, v) = call(
         &h.app,
         t,
@@ -629,6 +657,6 @@ async fn web_link_errors_are_not_found_or_validation() {
     .await;
     assert_eq!(
         v["message"],
-        "a web link's URL must start with http:// or https://, be at most 1000 characters and hold no user name or password"
+        "a web link's URL must not hold a user name or password (the part before the @)"
     );
 }

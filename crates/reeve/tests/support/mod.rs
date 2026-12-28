@@ -209,6 +209,7 @@ pub fn story(
             labels: vec![],
             rank: 0,
             blocked_by: vec![],
+            blocked_by_titled: vec![],
             delivery: state,
             resolution: None,
             external_ref: None,
@@ -277,6 +278,7 @@ pub fn activity_on(id: i64, entity_type: &str, action: &str, key: &str, payload:
         entity_key: key.into(),
         action: action.into(),
         payload,
+        text: action.replace('_', " "),
     };
     let data = serde_json::to_string(&dto).unwrap();
     format!("event: activity\nid: {id}\ndata: {data}\n\n")
@@ -435,6 +437,7 @@ pub async fn serve(s: Arc<Script>) -> String {
         import_enabled: false,
         done_window_days: 14,
         cli_offered: false,
+        item_link_names: reeve_protocol::ItemLinkType::table(),
     };
     let app = Router::new()
         .route("/api/v1/me", get(move || async move { Json(ok(me)) }))

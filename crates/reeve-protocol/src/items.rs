@@ -91,6 +91,13 @@ pub struct CriterionDto {
     pub done: bool,
 }
 
+/// A story that blocks another, with its title, so a row can say what it is waiting on without a second read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct BlockerDto {
+    pub key: Key,
+    pub title: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct StoryDto {
     pub key: Key,
@@ -103,6 +110,8 @@ pub struct StoryDto {
     pub labels: Vec<String>,
     pub rank: i32,
     pub blocked_by: Vec<Key>,
+    /// The same stories, in the same order, each with its title (GRA-885).
+    pub blocked_by_titled: Vec<BlockerDto>,
     pub delivery: DeliveryState,
     pub resolution: Option<Resolution>,
     pub external_ref: Option<String>,
