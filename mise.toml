@@ -77,6 +77,13 @@ run = "docker compose down"
 description = "Format the workspace with rustfmt"
 run = "cargo fmt"
 
+# Build output (lore/knowledge/frameworks/rust/build-output-size.md): the profile keeps one lint-plus-test build near
+# 8 GB, but a hash change (version bump, dependency or toolchain change, branch switch) leaves the previous artifacts
+# behind.
+[tasks.clean-build]
+description = "Delete this checkout's Rust build output (cargo clean; honours CARGO_TARGET_DIR)"
+run = "cargo clean"
+
 [tasks.run]
 description = "Start PostgreSQL and run the server on the host"
 depends = ["db-up"]

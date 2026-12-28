@@ -123,6 +123,23 @@ describe('tables', () => {
 	});
 });
 
+describe('merged cells', () => {
+	// A first cell in the markup is not always in the first column once a cell spans rows; the sticky column is then off.
+	it('marks the wrapper of a table with a rowspan or colspan, and no other', () => {
+		const merged = (md: string) => parse(md).querySelector('[data-table-scroll]')!.hasAttribute('data-table-merged');
+		expect(merged('<table><tr><td rowspan="2">a</td><td>b</td></tr><tr><td>c</td></tr></table>')).toBe(true);
+		expect(merged('<table><tr><td colspan="2">a</td></tr><tr><td>b</td><td>c</td></tr></table>')).toBe(true);
+		expect(merged('<table><tr><td rowspan="0">a</td><td>b</td></tr><tr><td>c</td></tr></table>')).toBe(true);
+		expect(merged('<table><tr><td rowspan="1" colspan="1">a</td></tr></table>')).toBe(false);
+		expect(merged('| a | b |\n|---|---|\n| 1 | 2 |')).toBe(false);
+	});
+
+	it('does not let an author mark a plain table as merged', () => {
+		expect(parse('<table data-table-merged><tr><td>1</td></tr></table>').querySelector('[data-table-scroll]')!.hasAttribute('data-table-merged')).toBe(false);
+		expect(parse('<div data-table-merged>x</div>\n\n| a |\n|---|\n| 1 |').querySelectorAll('[data-table-merged]')).toHaveLength(0);
+	});
+});
+
 describe('images', () => {
 	const id = '0f8b2c3e-1a2b-4c3d-8e9f-0a1b2c3d4e5f';
 	it('loads lazily and links an attachment image to its full size', () => {
@@ -145,5 +162,27 @@ describe('images', () => {
 		box.innerHTML = renderMarkdown('![x](https://example.com/x.png)');
 		expect(box.querySelector('a')).toBeNull();
 		expect(box.querySelector('img')!.getAttribute('loading')).toBe('lazy');
+	});
+});
+
+describe('line breaks', () => {
+	// GRA-925: a line break typed in a description, brief or comment is a line break on screen (marked `breaks`).
+	it('shows a single typed line break as a <br>, and still splits paragraphs on a blank line', () => {
+		const el = parse('first\nsecond\n\nthird');
+		expect(el.querySelectorAll('p')).toHaveLength(2);
+		expect(el.querySelector('p')?.innerHTML).toBe('first<br>second');
+	});
+
+	it('adds no line break to table rows or headings, keeps the break inside a list item, and still sanitises hostile HTML', () => {
+		const t = parse('| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |');
+		expect(t.querySelectorAll('br')).toHaveLength(0);
+		expect(t.querySelectorAll('tbody tr')).toHaveLength(2);
+		const l = parse('- one\n- two\n  more\n\n# Head');
+		expect(l.querySelectorAll('li')).toHaveLength(2);
+		expect(l.querySelectorAll('li')[1].querySelectorAll('br')).toHaveLength(1);
+		expect(l.querySelector('h1')?.textContent).toBe('Head');
+		const h = parse('a\n<img src=x onerror=alert(1)>\n<style>x{}</style>b');
+		expect(h.querySelector('[onerror]')).toBeNull();
+		expect(h.querySelector('style')).toBeNull();
 	});
 });
