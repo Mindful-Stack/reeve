@@ -97,7 +97,7 @@ admins = ["admin@example.com"]
 # not listed here, so an empty list rejects every link. Each must be cloned at <household>/<name> on
 # the host that runs `reeve decision check`; the reference stack's scheduled check clones it from `url`
 # (`reeve-server repos` lists them). A name is one directory name: not empty, not starting with '.' or '-', without
-# '/' or '\'. Any other name stops every subcommand, `serve` included (see deploy/README.md, "Upgrading: repository
+# '/', '\', whitespace, control or direction characters. Any other name stops every subcommand, `serve` included (see deploy/README.md, "Upgrading: repository
 # names"); the name is the planner's own label for the repository and need not match its name on GitHub.
 [[repos]]
 name = "knowledge-base"

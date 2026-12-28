@@ -533,15 +533,9 @@ struct CheckEntry {
 /// no control character and nothing `terminal::line` escapes, so every message that names it, or a path built from it,
 /// stays on its line. The refusal itself prints the name through `line`.
 fn valid_repo_name(repo: &str) -> Result<(), String> {
-    if repo.is_empty()
-        || repo.contains('/')
-        || repo.contains('\\')
-        || repo.starts_with(['-', '.'])
-        || repo.chars().any(char::is_whitespace)
-        || crate::terminal::line(repo) != repo
-    {
+    if let Some(rule) = reeve_protocol::record_repo_problem(repo) {
         return Err(format!(
-            "repository name `{}` is not a single directory name",
+            "repository name `{}` is refused: {rule}",
             crate::terminal::line(repo)
         ));
     }
@@ -553,9 +547,9 @@ fn valid_repo_name(repo: &str) -> Result<(), String> {
 /// so every message that names it, git's own included, stays on its line. The refusal itself prints the path through
 /// `line`. Git takes it literally (`git::command` sets literal pathspecs).
 fn valid_record_path(path: &str) -> Result<(), String> {
-    if path.is_empty() || crate::terminal::line(path) != path {
+    if let Some(rule) = reeve_protocol::record_path_problem(path) {
         return Err(format!(
-            "record path `{}` is empty or not one clean line",
+            "record path `{}` is refused: {rule}",
             crate::terminal::line(path)
         ));
     }

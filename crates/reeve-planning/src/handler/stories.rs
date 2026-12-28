@@ -342,11 +342,7 @@ impl Handlers {
         for x in criteria.iter_mut() {
             x.text = x.text.trim().to_string();
         }
-        if criteria.iter().any(|x| x.text.is_empty()) {
-            return Err(HandlerError::Validation(
-                "a criterion must not be blank".into(),
-            ));
-        }
+        check_criteria(criteria.iter().map(|x| x.text.as_str()))?;
         let mut tx = self.pool.begin().await?;
         let (r, set) = self
             .set_ref(&mut tx, key, cur.external_ref(), external_ref)

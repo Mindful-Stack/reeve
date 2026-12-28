@@ -84,12 +84,14 @@ async fn create(
     c: Caller,
     ApiJson(b): ApiJson<RequireDecision>,
 ) -> Result<Dec, AppError> {
+    // A plan creates required decisions too. MCP creates none, so `mcp:` is not reserved here.
+    let idem = reeve_planning::hand_written_key(&b.idempotency_key)?;
     let on = resolve_on(&s.handlers, &b.on).await?;
     let d = s
         .handlers
         .require_decision(
             &c.ctx(),
-            &b.idempotency_key,
+            idem,
             &on,
             &b.title,
             &b.decider,

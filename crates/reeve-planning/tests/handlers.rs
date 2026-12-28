@@ -1193,17 +1193,9 @@ async fn link_refuses_unconfigured_repos_and_escaping_paths() {
         .unwrap();
     // A repository need not be configured, but its name is one plain directory name, as a checker uses it.
     for (repo, path, needle) in [
-        (
-            "../../secrets",
-            "docs/adr/1.md",
-            "not a single repository name",
-        ),
-        (
-            "/home/ci/x",
-            "docs/adr/1.md",
-            "not a single repository name",
-        ),
-        ("-x", "docs/adr/1.md", "not a single repository name"),
+        ("../../secrets", "docs/adr/1.md", "one plain directory name"),
+        ("/home/ci/x", "docs/adr/1.md", "one plain directory name"),
+        ("-x", "docs/adr/1.md", "one plain directory name"),
         ("knowledge-base", "/etc/passwd", "relative"),
         ("knowledge-base", "docs/../../x.md", "`..`"),
         ("knowledge-base", "..", "`..`"),
@@ -2518,6 +2510,127 @@ async fn resolve_any_checks_native_keys_of_every_type_before_external_refs() {
             h.resolve_any(raw).await.unwrap_err(),
             HandlerError::NotFound
         ));
+    }
+}
+
+/// Catches: a create, an edit or a plan that writes a title or a criterion holding a tab, a line break or a
+/// bidirectional control (a plan is refused before anything is written), and an edit sparing such text because it is
+/// already stored (migration 1019 cleaned stored text, so every write judges all of it).
+#[tokio::test]
+async fn unsafe_titles_and_criteria_are_refused_on_every_write() {
+    let (_c, pool) = common::pg().await;
+    let (h, _sink) = mk(pool.clone());
+    let dan = ctx("dan@example.com", false);
+    let create = |title: String, crit: String| {
+        let (h, dan) = (&h, &dan);
+        async move {
+            h.create_story(
+                dan,
+                "k",
+                &title,
+                Kind::Story,
+                None,
+                "",
+                vec![crit],
+                vec![],
+                None,
+                None,
+            )
+            .await
+        }
+    };
+    // The character classes are the domain's tests; here, that a create reaches the rule for both fields.
+    for (t, c) in [("a\tb", "ok"), ("ok", "a\u{202e}b")] {
+        match create(t.into(), c.into()).await {
+            Err(HandlerError::Validation(m)) => assert!(m.contains("one line"), "{m}"),
+            other => panic!("{t:?}/{c:?}: {other:?}"),
+        }
+    }
+    let s = create("fine".into(), "fine criterion".into())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE stories SET title = E'tab\\there', criteria = jsonb_build_array(jsonb_build_object('text', E'tab\\tcrit', 'done', false)) WHERE key = $1")
+        .bind(s.key().to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let edit = |title: Option<String>, criteria: Option<Vec<Criterion>>| {
+        h.edit_story(
+            &dan,
+            s.key(),
+            1,
+            title,
+            Some("d".into()),
+            None,
+            None,
+            criteria,
+            None,
+            None,
+            None,
+            None,
+        )
+    };
+    // The stored title and criterion are judged like any other, even when the edit names neither.
+    for (title, criteria, refusal) in [
+        (None, None, "a title must be one line"),
+        (
+            Some("clean".to_string()),
+            None,
+            "criterion 1 must be one line",
+        ),
+    ] {
+        match edit(title, criteria).await {
+            Err(HandlerError::Validation(m)) => assert!(m.contains(refusal), "{m}"),
+            other => panic!("{refusal}: {other:?}"),
+        }
+    }
+    let e = edit(
+        Some("clean".into()),
+        Some(vec![Criterion {
+            text: "clean criterion".into(),
+            done: false,
+        }]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(e.title(), "clean");
+    // A plan is checked as a create is, before anything is written: a clean initiative that comes first in the plan
+    // is not created either. Each unsafe field stands alone in its plan, so each preflight check is caught on its own.
+    for (epic_title, criterion, refusal) in [
+        (
+            "E\tvil",
+            "clean",
+            "epic \"e\": a title must be one line of plain text (no tabs, line breaks or direction characters)",
+        ),
+        (
+            "Clean epic",
+            "x\u{202e}y",
+            "story \"a\": criterion 1 must be one line of plain text",
+        ),
+    ] {
+        let plan: reeve_protocol::ApplyPlan = serde_json::from_value(serde_json::json!({
+            "id": "p",
+            "initiatives": [{"name": "clean", "title": "Clean initiative", "horizon": "Now"}],
+            "epics": [{"name": "e", "title": epic_title}],
+            "stories": [{"name": "a", "title": "A", "epic": "e", "criteria": [criterion]}]
+        }))
+        .unwrap();
+        match h.apply_plan(&dan, plan).await {
+            Err(HandlerError::Validation(m)) => {
+                assert!(m.contains(refusal), "{refusal:?} not in {m:?}")
+            }
+            other => panic!("{epic_title:?}/{criterion:?}: {other:?}"),
+        }
+        let rows: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM initiatives) + (SELECT count(*) FROM epics) + (SELECT count(*) FROM stories WHERE title <> 'clean')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            rows, 0,
+            "the plan wrote nothing (the test's own story is not counted)"
+        );
     }
 }
 
