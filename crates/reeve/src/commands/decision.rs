@@ -771,6 +771,29 @@ mod tests {
     use super::*;
     use crate::git::RecordReadError;
 
+    /// A refused post's message as standard error shows it (`server_error`'s second half; the first is the `--json`
+    /// entry's exact text): every line after the first indented, nothing that drives the terminal (an escape, a
+    /// direction override, a lone carriage return continued like any line break).
+    #[test]
+    fn a_servers_error_as_shown_drives_nothing() {
+        assert_eq!(
+            server_error(ErrorCode::Validation, "a\u{1b}[2J\rb\u{202e}\nc").1,
+            "Validation a\\u{1b}[2J\n  b\\u{202e}\n  c"
+        );
+    }
+
+    /// A transport or decoding error as standard error shows it (`decode_error`'s second half): it quotes the server's
+    /// value, so it is printed through `line`, on one line.
+    #[test]
+    fn a_decode_error_as_shown_stays_on_one_line() {
+        let shown = crate::hostile::assert_one_line(
+            &"an unknown variant".to_string(),
+            &crate::hostile::Paths::none(),
+            |m| decode_error(&anyhow::anyhow!("decoding: {}", m)).1,
+        );
+        assert_eq!(shown, [""]);
+    }
+
     /// Distinguishes a post that dies in transport (aborting the batch with `?`) from one recorded as `failed`.
     #[test]
     fn a_transport_error_on_post_is_a_failed_entry_not_an_abort() {

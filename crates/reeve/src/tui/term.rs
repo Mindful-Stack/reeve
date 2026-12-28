@@ -1,6 +1,7 @@
 //! The real terminal: raw mode and the alternate screen behind a guard, a panic hook that restores before the message
 //! prints, the signal watcher (SIGTERM, SIGHUP, SIGINT, SIGQUIT), the production input stream (keys and resizes), and
 //! the browser and clipboard.
+#![allow(clippy::disallowed_methods)] // the TUI's own terminal, never a command's text
 use crate::tui::Input;
 use crate::tui::runtime::Io;
 use crossterm::{
