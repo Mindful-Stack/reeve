@@ -22,25 +22,19 @@ pub fn to_markdown(doc: &Value, issue_url: &str) -> String {
 /// U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) have no width, so they are deleted, not spaced.
 pub fn one_line(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    // A run of spaces and breaks that holds a break, not yet written: it is written as one space.
-    let (mut pending_spaces, mut broke) = (String::new(), false);
-    for c in text.chars() {
-        let direction = matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-        if direction {
-            continue;
-        }
-        if c == ' ' {
-            pending_spaces.push(' ');
-        } else if reeve_protocol::is_off_the_line(c) {
+    // Inside a run of spaces that holds a break: the run is written as one space before the next character.
+    let mut broke = false;
+    for c in text
+        .chars()
+        .filter(|&c| !reeve_protocol::is_direction_control(c))
+    {
+        if reeve_protocol::is_off_the_line(c) {
+            out.truncate(out.trim_end_matches(' ').len());
             broke = true;
-        } else {
-            if broke {
+        } else if !(broke && c == ' ') {
+            if std::mem::take(&mut broke) {
                 out.push(' ');
-            } else {
-                out.push_str(&pending_spaces);
             }
-            pending_spaces.clear();
-            broke = false;
             out.push(c);
         }
     }

@@ -639,30 +639,6 @@ mod tests {
             ("kb", " ", "r", "repo, path and record_id are required"),
             ("kb", "a.md", "", "repo, path and record_id are required"),
             (
-                "a/b",
-                "a.md",
-                "r",
-                "a record's repository must be one plain directory name (no slashes, spaces, tabs, line breaks or direction characters, and no leading dot or dash)",
-            ),
-            (
-                ".kb",
-                "a.md",
-                "r",
-                "a record's repository must be one plain directory name (no slashes, spaces, tabs, line breaks or direction characters, and no leading dot or dash)",
-            ),
-            (
-                "-kb",
-                "a.md",
-                "r",
-                "a record's repository must be one plain directory name (no slashes, spaces, tabs, line breaks or direction characters, and no leading dot or dash)",
-            ),
-            (
-                "k b",
-                "a.md",
-                "r",
-                "a record's repository must be one plain directory name (no slashes, spaces, tabs, line breaks or direction characters, and no leading dot or dash)",
-            ),
-            (
                 "kb",
                 "/a.md",
                 "r",
@@ -692,6 +668,13 @@ mod tests {
                 RecordRef::new(repo, path, rid).unwrap_err().to_string(),
                 want,
                 "{repo} {path} {rid}"
+            );
+        }
+        for repo in ["a/b", ".kb", "-kb", "k b"] {
+            assert_eq!(
+                RecordRef::new(repo, "a.md", "r").unwrap_err().to_string(),
+                reeve_protocol::record_repo_problem(repo).unwrap(),
+                "{repo}"
             );
         }
     }

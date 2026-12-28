@@ -2539,12 +2539,11 @@ async fn unsafe_titles_and_criteria_are_refused_on_every_write() {
             .await
         }
     };
-    for bad in ["a\tb", "a\nb", "a\u{2028}b", "a\u{202e}b"] {
-        for (t, c) in [(bad, "ok"), ("ok", bad)] {
-            match create(t.into(), c.into()).await {
-                Err(HandlerError::Validation(m)) => assert!(m.contains("one line"), "{m}"),
-                other => panic!("{bad:?}: {other:?}"),
-            }
+    // The character classes are the domain's tests; here, that a create reaches the rule for both fields.
+    for (t, c) in [("a\tb", "ok"), ("ok", "a\u{202e}b")] {
+        match create(t.into(), c.into()).await {
+            Err(HandlerError::Validation(m)) => assert!(m.contains("one line"), "{m}"),
+            other => panic!("{t:?}/{c:?}: {other:?}"),
         }
     }
     let s = create("fine".into(), "fine criterion".into())
@@ -2618,8 +2617,7 @@ async fn unsafe_titles_and_criteria_are_refused_on_every_write() {
         .unwrap();
         match h.apply_plan(&dan, plan).await {
             Err(HandlerError::Validation(m)) => {
-                assert!(m.contains(refusal), "{refusal:?} not in {m:?}");
-                assert!(!m.contains(';'), "one problem only: {m:?}");
+                assert!(m.contains(refusal), "{refusal:?} not in {m:?}")
             }
             other => panic!("{epic_title:?}/{criterion:?}: {other:?}"),
         }

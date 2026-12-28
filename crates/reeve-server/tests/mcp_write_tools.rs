@@ -101,7 +101,8 @@ async fn the_api_refuses_an_idempotency_key_in_the_mcp_callers_space() {
 
 /// The plan prefix, at the API (GRA-984): a single create of a story, an epic, an initiative or a required decision with a key shaped like
 /// a plan's (`plan:<length>:<id>:<name>`) is refused and writes nothing, so a hand-written key cannot put one plan name
-/// at two levels. The control is a key that only contains `plan:`.
+/// at two levels. The control is a key that only contains `plan:`; a required decision's also starts with `mcp:`, which
+/// only item creates and comments reserve (MCP creates no decision), so the reservation does not spread to it.
 #[tokio::test]
 async fn the_api_refuses_an_idempotency_key_with_the_plan_prefix() {
     let f = flow().await;
@@ -112,7 +113,7 @@ async fn the_api_refuses_an_idempotency_key_with_the_plan_prefix() {
         (
             "/api/v1/decisions",
             json!({"idempotency_key": reserved, "on": epic, "title": "Planted", "decider": DAN}),
-            json!({"idempotency_key": "my-plan:4", "on": epic, "title": "Control", "decider": DAN}),
+            json!({"idempotency_key": "mcp:my-plan:4", "on": epic, "title": "Control", "decider": DAN}),
         ),
         (
             "/api/v1/stories",

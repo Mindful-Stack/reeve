@@ -526,7 +526,7 @@ A run logs a decision's result in the activity log (`checked`) only when it chan
 
 ### Upgrading: repository names
 
-From this release a `[[repos]]` name must be a single directory name: not empty, not starting with `.` or `-`, and without `/` or `\`. The rule is checked when the configuration loads, so an instance whose `reeve.toml` has, say, `name = ".github"` stops starting (`serve` and every other subcommand exit 1 with `[[repos]] name ".github" must be a single directory name: …`). Before upgrading, check the names (`grep -A1 '^\[\[repos\]\]' reeve.toml`). To rename one:
+From this release a `[[repos]]` name must be a single directory name: not empty, not starting with `.` or `-`, and without `/`, `\`, whitespace, control or direction characters. The rule is checked when the configuration loads, so an instance whose `reeve.toml` has, say, `name = ".github"` stops starting (`serve` and every other subcommand exit 1 with `[[repos]] name ".github" is refused: a record's repository must be one plain directory name …`). Before upgrading, check the names (`grep -A1 '^\[\[repos\]\]' reeve.toml`). To rename one:
 
 1. Note the decisions that link the old name: the `record.repo` of each in `reeve --json decision ls`.
 2. Change `name` in `reeve.toml` (for example `.github` to `github-org`; the name is the planner's own label, the `url` still names the repository) and start the new version.
@@ -534,7 +534,7 @@ From this release a `[[repos]]` name must be a single directory name: not empty,
 
 ### Upgrading: one-line titles and the `plan:` key prefix
 
-Migration 1019 cleans stored item titles, criteria, web link titles and template names once (tabs and line breaks become a space, direction characters are deleted), and every write refuses them from then on; a single create also refuses an idempotency key starting with `plan:`, which belongs to `reeve apply`.
+Migration 1019 cleans stored item titles, criteria, web link titles and template names once (tabs and line breaks become a space, direction characters are deleted), and every write refuses them from then on. Two template names at one level that clean to the same name are both kept, the later one numbered (`Spec (2)`). A single create of an initiative, an epic, a story or a required decision refuses an idempotency key starting with `plan:`, which belongs to `reeve apply`; comments are not affected. Before upgrading, check that no such key was written by hand: `SELECT idempotency_key FROM stories WHERE idempotency_key LIKE 'plan:%'` (and the same for `epics`, `initiatives` and `required_decisions`) should list only keys your plans made.
 
 ### Set it up
 

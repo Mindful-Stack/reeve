@@ -117,20 +117,25 @@ pub(crate) fn check_title(t: &str) -> Result<(), ItemError> {
     let n = t.trim().chars().count();
     if !(1..=200).contains(&n) {
         Err(ItemError::Title)
-    } else if !reeve_protocol::is_one_clean_line(t.trim()) {
+    } else if !reeve_protocol::is_one_line(t.trim()) {
         Err(ItemError::UnsafeTitle)
     } else {
         Ok(())
     }
 }
 
-/// Criterion number `position` (from 1), on one line. Blank ones are refused by their own rule.
-pub fn check_criterion(position: usize, text: &str) -> Result<(), ItemError> {
-    if reeve_protocol::is_one_clean_line(text.trim()) {
-        Ok(())
-    } else {
-        Err(ItemError::UnsafeCriterion(position))
+/// A story's criteria, each judged trimmed: not blank, and on one line (a refusal numbers it from 1).
+pub fn check_criteria<'a>(criteria: impl IntoIterator<Item = &'a str>) -> Result<(), ItemError> {
+    for (i, c) in criteria.into_iter().enumerate() {
+        let c = c.trim();
+        if c.is_empty() {
+            return Err(ItemError::BlankCriterion);
+        }
+        if !reeve_protocol::is_one_line(c) {
+            return Err(ItemError::UnsafeCriterion(i + 1));
+        }
     }
+    Ok(())
 }
 
 /// A horizon the initiative already has is always valid (its bucket may have been unlisted since); a different one
@@ -325,13 +330,7 @@ impl Story {
         labels: Vec<String>,
     ) -> Result<Self, ItemError> {
         check_title(title)?;
-        if criteria.iter().any(|c| c.trim().is_empty()) {
-            return Err(ItemError::BlankCriterion);
-        }
-        criteria
-            .iter()
-            .enumerate()
-            .try_for_each(|(i, c)| check_criterion(i + 1, c))?;
+        check_criteria(criteria.iter().map(String::as_str))?;
         Ok(Self {
             key,
             title: title.trim().into(),

@@ -32,20 +32,17 @@ pub struct BriefTemplate {
 }
 
 impl BriefTemplate {
-    /// The name trimmed, 1 to `MAX_NAME` characters on one line: none of them a control character (Unicode category
-    /// Cc: NUL, ESC, a line break, a tab and the rest), a line or paragraph separator or a bidirectional control, the
-    /// rule of a web link's title (`reeve_protocol::is_off_the_line`). Such a character is refused, not stripped. The
-    /// body is kept exactly as written; it
-    /// must not be blank, and it must hold no NUL, which PostgreSQL does not take in text. It has no length rule
-    /// of its own, as a brief has none.
+    /// The name trimmed, 1 to `MAX_NAME` characters on one line (`reeve_protocol::is_one_line`, the rule of a web
+    /// link's title): such a character is refused, not stripped. The body is kept exactly as written; it must not be
+    /// blank, and it must hold no NUL, which PostgreSQL does not take in text. It has no length rule of its own, as a
+    /// brief has none.
     pub fn new(
         level: BriefTemplateLevel,
         name: &str,
         body: &str,
     ) -> Result<Self, BriefTemplateError> {
         let name = name.trim();
-        let off_the_line = reeve_protocol::is_off_the_line;
-        if !(1..=MAX_NAME).contains(&name.chars().count()) || name.chars().any(off_the_line) {
+        if !(1..=MAX_NAME).contains(&name.chars().count()) || !reeve_protocol::is_one_line(name) {
             return Err(BriefTemplateError::Name);
         }
         if body.trim().is_empty() {

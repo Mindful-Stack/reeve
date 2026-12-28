@@ -7,21 +7,17 @@
 /// U+200F, U+202A to U+202E, U+2066 to U+2069). Such text can drive a terminal, start a line of its own, or reorder
 /// what a reader sees. The CLI escapes exactly these characters on output (`terminal::line`).
 pub fn is_off_the_line(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{2028}'
-                | '\u{2029}'
-                | '\u{061c}'
-                | '\u{200e}'
-                | '\u{200f}'
-                | '\u{202a}'..='\u{202e}'
-                | '\u{2066}'..='\u{2069}'
-        )
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') || is_direction_control(c)
 }
 
-/// Whether `text` holds nothing `is_off_the_line` names.
-pub fn is_one_clean_line(text: &str) -> bool {
+/// Whether `c` is a bidirectional control: U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069. They have no
+/// width, so the Jira importer deletes them where it turns other such characters into a space.
+pub fn is_direction_control(c: char) -> bool {
+    matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Whether `text` is one line: it holds nothing `is_off_the_line` names.
+pub fn is_one_line(text: &str) -> bool {
     !text.chars().any(is_off_the_line)
 }
 
@@ -34,7 +30,7 @@ pub fn record_repo_problem(repo: &str) -> Option<&'static str> {
         || repo.contains(['/', '\\'])
         || repo.starts_with(['-', '.'])
         || repo.chars().any(char::is_whitespace)
-        || !is_one_clean_line(repo)
+        || !is_one_line(repo)
     {
         return Some(
             "a record's repository must be one plain directory name (no slashes, spaces, tabs, line breaks or direction characters, and no leading dot or dash)",
@@ -46,7 +42,7 @@ pub fn record_repo_problem(repo: &str) -> Option<&'static str> {
 /// The refusal for a record path, or `None`. The path is handed to git, which may name it in an error: it is not
 /// empty and is one clean line, so every message that names it stays on its line.
 pub fn record_path_problem(path: &str) -> Option<&'static str> {
-    if path.is_empty() || !is_one_clean_line(path) {
+    if path.is_empty() || !is_one_line(path) {
         return Some(
             "a record's path must be one line of plain text (no tabs, line breaks or direction characters)",
         );

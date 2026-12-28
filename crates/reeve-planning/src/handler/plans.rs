@@ -13,7 +13,7 @@
 //! idempotency key and looks for the key at the other two levels inside its transaction; the apply that comes
 //! second is refused there (`name_taken_meanwhile`). That covers applies of one plan id: a single create of an
 //! initiative, an epic, a story or a required decision refuses a key with the `plan:` prefix, so a plan's key cannot
-//! be sent by hand (GRA-984, `Acting::item_key` in the server). A plan is not
+//! be sent by hand (`hand_written_key`). A plan is not
 //! stored: nothing reads a plan's state and it has no lifecycle, so the rule is guarded where an external
 //! reference is, by a lock and a look in the creating transaction.
 //!
@@ -50,7 +50,21 @@ enum Target {
 /// The idempotency key of a plan item: the id's length first, so any characters (the skills put `:` in ids, as in
 /// their idempotency keys) give one key per plan and name; `id a:b, name c` and `id a, name b:c` differ.
 fn plan_key(id: &str, name: &str) -> String {
-    format!("plan:{}:{id}:{name}", id.len())
+    format!("{PLAN_KEY_PREFIX}{}:{id}:{name}", id.len())
+}
+
+const PLAN_KEY_PREFIX: &str = "plan:";
+
+/// The idempotency key of a single create of a level a plan creates (an initiative, an epic, a story, a required
+/// decision), refused when it starts with a plan's prefix: only a plan stores a key of that shape, so a hand-written
+/// one cannot put one plan name at two levels. A comment is not a level a plan creates and is not refused.
+pub fn hand_written_key(raw: &str) -> Result<&str, HandlerError> {
+    if raw.starts_with(PLAN_KEY_PREFIX) {
+        return Err(HandlerError::Validation(
+            "an idempotency key must not start with plan: (reserved for reeve apply)".into(),
+        ));
+    }
+    Ok(raw)
 }
 
 /// What every reference of a plan names, kept by the place a reference stands in. A plan name is one item
