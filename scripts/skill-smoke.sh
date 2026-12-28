@@ -190,8 +190,8 @@ lorekeeper_tests() {
 }
 
 # lorekeeper_verdict STATUS TAP: node's exit status and its TAP stream. The undocumented-flags test must be a top-level
-# test exactly once; unless REEVE_SMOKE_STRICT=1 it alone may fail, which is then the only failure tap_verdict accepts
-# and the only reason node may exit non-zero.
+# test exactly once; unless REEVE_SMOKE_STRICT=1 it alone may fail, which is then the only top-level `not ok` (suites
+# included), the only failure tap_verdict accepts, and node must exit 1.
 lorekeeper_verdict() {
 	local status=$1 tap=$2 results failed=0
 	results="$(awk -v name="$undocumented_flags_test" '{ l = $0; if (sub(/^ok [0-9]+ - /, "", l) && l == name) print "ok"
@@ -212,8 +212,14 @@ lorekeeper_verdict() {
 		;;
 	esac
 	tap_verdict "$tap" "$min_tests" "$failed" || return 1
-	if ((status != 0 && failed == 0)); then
-		echo "the Lorekeeper tests exited $status with every test passing" >&2
+	# node counts a failing suite (a throwing hook) as a top-level `not ok` but not in `# fail`
+	if (($(grep -c '^not ok ' "$tap" || true) != failed)); then
+		echo "the Lorekeeper run has a failing top-level test or suite besides the tolerated one: $tap" >&2
+		return 1
+	fi
+	# node exits 0 when every test passes and 1 when one fails; anything else (137, 143) is a run that did not finish
+	if ((status != failed)); then
+		echo "the Lorekeeper tests exited $status with $failed failing test(s), wanted exit $failed" >&2
 		return 1
 	fi
 }
