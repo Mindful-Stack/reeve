@@ -8,6 +8,7 @@ import type { ActivityEntry, Epic, Initiative, Reason, RequiredDecision, Story, 
 import { activity, decision, epic, withReadiness } from '#lib/test/fixtures.ts';
 import type { FakePage } from '#lib/test/net.ts';
 import Page from './+page.svelte';
+import { blankBriefTemplates } from '#lib/test/blankBriefTemplates.ts';
 
 const live = vi.hoisted(() => ({ fns: [] as (() => unknown)[], polls: [] as (() => unknown)[] }));
 /** A live event: every registered refetch (the page's and its children's) runs. */
@@ -42,8 +43,8 @@ const net = vi.hoisted(() => {
 		urgentWrites: [] as { method: string; path: string; body: unknown }[],
 		epicPosts: [] as { title: string; initiative: string | null; idempotency_key: string }[],
 		patchAnswer: null as null | { status: number; body: unknown },
-		/** The brief templates there are; `GET /brief-templates` answers those of the level it asks for, as the server does. */
-		templates: [] as { level: string }[],
+		/** What `GET /brief-templates` answers. */
+		templates: [] as unknown[],
 		/** The `level` each `GET /brief-templates` asked for (null: none), in order. */
 		templateLevels: [] as (string | null)[],
 		gate: null as null | Promise<void>,
@@ -96,9 +97,8 @@ vi.mock('#lib/api/client.ts', async (orig) => {
 		}
 		if (method === 'GET' && path === '/api/v1/epics') return s.epics;
 		if (method === 'GET' && path === '/api/v1/brief-templates') {
-			const level = url.searchParams.get('level');
-			s.templateLevels.push(level);
-			return s.templates.filter((t) => t.level === level);
+			s.templateLevels.push(url.searchParams.get('level'));
+			return s.templates;
 		}
 		if (method === 'GET' && path === '/api/v1/stories') return s.stories;
 		if (method === 'GET' && path === '/api/v1/activity') return s.activity;
@@ -1373,97 +1373,6 @@ describe('initiative page: relations', () => {
 	});
 });
 
-// GRA-917: a blank brief is offered the level's templates in its editor, by the create form's rule.
-describe('initiative page: a template for a blank brief', () => {
-	const DEBT = '## Debt\n\nWhat it costs us today.\n';
-	const templates = () => [
-		{ id: 1, level: 'initiative', name: 'Scenario', body: '# Scenario\n', is_default: true, version: 1 },
-		{ id: 2, level: 'initiative', name: 'Tech debt', body: DEBT, is_default: false, version: 1 },
-		// Another level's: never offered here.
-		{ id: 3, level: 'epic', name: 'Elsewhere', body: '# Elsewhere\n', is_default: true, version: 1 }
-	];
-	const textarea = () => document.body.querySelector<HTMLTextAreaElement>('form.brief-edit > textarea')!;
-	const select = () => document.body.querySelector<HTMLSelectElement>('form.brief-edit select');
-	async function editBrief() {
-		await open();
-		(document.body.querySelector('button[aria-label="Actions for ABC-1"]') as HTMLButtonElement).click();
-		await vi.waitFor(() => {
-			flushSync();
-			expect(document.body.querySelector('[role="menuitem"]')).not.toBeNull();
-		});
-		([...document.body.querySelectorAll('[role="menuitem"]')] as HTMLButtonElement[]).find((b) => b.textContent?.trim() === 'Edit brief')!.click();
-		flushSync();
-	}
-	const choose = (id: string) => {
-		const el = select()!;
-		el.value = id;
-		el.dispatchEvent(new Event('change', { bubbles: true }));
-		flushSync();
-	};
-
-	it('offers the templates, fills the editor with the one chosen and saves only when the author saves', async () => {
-		net.templates = templates();
-		await editBrief();
-		await vi.waitFor(() => {
-			flushSync();
-			expect(select()).not.toBeNull();
-		});
-		// Offered, not applied: the default is not put in by itself on an edit.
-		expect([...select()!.options].map((o) => o.textContent)).toEqual(['No template', 'Scenario (default)', 'Tech debt']);
-		expect(net.templateLevels).toEqual(['initiative']);
-		expect(textarea().value).toBe('');
-		choose('2');
-		expect(textarea().value).toBe(DEBT);
-		expect(net.patches).toHaveLength(0);
-		document.body.querySelector<HTMLFormElement>('form.brief-edit')!.requestSubmit();
-		await vi.waitFor(() => expect(net.patches).toHaveLength(1));
-		expect(net.patches[0]).toMatchObject({ version: 3, brief: DEBT });
-		expect(net.patches[0]).not.toHaveProperty('template');
-	});
-
-	it('asks before a template replaces text the author typed', async () => {
-		net.templates = templates();
-		await editBrief();
-		await vi.waitFor(() => {
-			flushSync();
-			expect(select()).not.toBeNull();
-		});
-		textarea().value = 'Mine';
-		textarea().dispatchEvent(new Event('input', { bubbles: true }));
-		flushSync();
-		choose('2');
-		expect(textarea().value).toBe('Mine');
-		expect(document.body.querySelector('form.brief-edit [role="alert"]')!.textContent).toContain('Replace what you have written with the template "Tech debt"?');
-	});
-
-	it('offers none to a brief that is not blank', async () => {
-		net.templates = templates();
-		net.ini = { ...net.ini, brief: 'Written' };
-		await editBrief();
-		expect(textarea().value).toBe('Written');
-		expect(select()).toBeNull();
-		expect(net.templateLevels).toEqual([]);
-	});
-
-	it('after a conflict keeps the template draft, as every editor does, then saves on the new version', async () => {
-		net.templates = templates();
-		await editBrief();
-		await vi.waitFor(() => {
-			flushSync();
-			expect(select()).not.toBeNull();
-		});
-		choose('2');
-		net.ini = { ...net.ini, brief: 'Theirs', version: 4 };
-		net.patchAnswer = { status: 409, body: { outcome: 'error', code: 'conflict', message: 'x', current: 4 } };
-		document.body.querySelector<HTMLFormElement>('form.brief-edit')!.requestSubmit();
-		await vi.waitFor(() => {
-			flushSync();
-			expect(notice()).toContain('Someone else changed');
-		});
-		expect(textarea().value).toBe(DEBT);
-		net.patchAnswer = null;
-		document.body.querySelector<HTMLFormElement>('form.brief-edit')!.requestSubmit();
-		await vi.waitFor(() => expect(net.patches).toHaveLength(2));
-		expect(net.patches[1]).toMatchObject({ version: 4, brief: DEBT });
-	});
+blankBriefTemplates('initiative', 'ABC-1', net, open, (fields) => {
+	net.ini = { ...net.ini, ...fields };
 });
