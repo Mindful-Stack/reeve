@@ -45,6 +45,7 @@ export function story(over: Partial<Story> = {}): Story {
 		labels: [],
 		rank: 0,
 		blocked_by: [],
+		blocked_by_titled: [],
 		prs: [],
 		goals: [],
 		urgent_mark: null,
@@ -132,6 +133,7 @@ export function activity(over: Partial<ActivityEntry> = {}): ActivityEntry {
 		action: 'moved',
 		via: 'interactive',
 		payload: {},
+		text: (over.action ?? 'moved').replaceAll('_', ' '),
 		...over
 	};
 }

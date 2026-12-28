@@ -698,7 +698,7 @@ describe('epic page: stories and status', () => {
 			expect(document.body.querySelectorAll('.stories > li.fresh')).toHaveLength(1);
 		});
 		const row = document.body.querySelector('.stories > li.fresh')!;
-		expect(row.textContent).toContain('erik moved this');
+		expect(row.textContent).toContain('erik moved · just now');
 		// The ring is app.css's live-change box-shadow: the row must match a selector of that rule, not only carry the class.
 		const ring = [...appCss.matchAll(/([^{}]+)\{([^}]*)\}/g)]
 			.filter(([, sel, body]) => sel.includes('.fresh') && body.includes('box-shadow'))

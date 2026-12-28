@@ -209,6 +209,7 @@ pub fn story(
             labels: vec![],
             rank: 0,
             blocked_by: vec![],
+            blocked_by_titled: vec![],
             delivery: state,
             resolution: None,
             external_ref: None,
@@ -277,6 +278,7 @@ pub fn activity_on(id: i64, entity_type: &str, action: &str, key: &str, payload:
         entity_key: key.into(),
         action: action.into(),
         payload,
+        text: action.replace('_', " "),
     };
     let data = serde_json::to_string(&dto).unwrap();
     format!("event: activity\nid: {id}\ndata: {data}\n\n")

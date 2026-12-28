@@ -74,6 +74,8 @@ impl Handlers {
 
     /// Every decision mutation reads the row FOR UPDATE inside its own transaction and saves under its version,
     /// so a check that started before a relink, or a relink racing a close, is refused rather than overwriting.
+    /// Each answers the decision as its own update wrote it (`save_decision`'s answer), never a read after the
+    /// commit, so a caller that reuses the answered version for its next write conflicts on any write in between.
     pub async fn link_record(
         &self,
         c: &Ctx,
@@ -92,7 +94,7 @@ impl Handlers {
             .get_decision_for_update(&mut tx, id)
             .await?;
         d.link(r, pr)?;
-        self.ports.decisions.save_decision(&mut tx, &d).await?;
+        let written = self.ports.decisions.save_decision(&mut tx, &d).await?;
         let r = d.record().expect("just linked");
         self.activity
             .record(
@@ -107,7 +109,8 @@ impl Handlers {
             )
             .await?;
         tx.commit().await?;
-        Ok(self.ports.decisions.get_decision(id).await?)
+        // The row this write's update answered: nothing is read after the commit.
+        Ok(written)
     }
 
     /// `for_record` and `observed_version` are what the CLI saw when it ran the check; a result for a reference or
@@ -150,17 +153,17 @@ impl Handlers {
                 current: d.version(),
             });
         }
-        match d.record_check(for_record, check, c.now)? {
+        let written = match d.record_check(for_record, check, c.now)? {
             // The scheduled check posts every open, linked decision every few minutes; logging and bumping an
             // unchanged result would bury people's entries in the activity log and refetch every client on each run.
             CheckOutcome::Unchanged => {
                 self.ports
                     .decisions
                     .touch_decision_checked(&mut tx, id, c.now)
-                    .await?;
+                    .await?
             }
             CheckOutcome::Changed => {
-                self.ports.decisions.save_decision(&mut tx, &d).await?;
+                let written = self.ports.decisions.save_decision(&mut tx, &d).await?;
                 self.activity
                     .record(
                         &mut tx,
@@ -173,10 +176,12 @@ impl Handlers {
                         ),
                     )
                     .await?;
+                written
             }
-        }
+        };
         tx.commit().await?;
-        Ok(self.ports.decisions.get_decision(id).await?)
+        // The row this write's update answered: nothing is read after the commit.
+        Ok(written)
     }
 
     /// Closes the decision as decided or withdrawn (kb/ADR-0013 R3). Every rule is the aggregate's
@@ -201,7 +206,7 @@ impl Handlers {
             .get_decision_for_update(&mut tx, id)
             .await?;
         d.close(kind, reason, &c.actor, via, c.now)?;
-        self.ports.decisions.save_decision(&mut tx, &d).await?;
+        let written = self.ports.decisions.save_decision(&mut tx, &d).await?;
         let reason = &d.closed().expect("just closed").reason;
         self.activity
             .record(
@@ -216,7 +221,8 @@ impl Handlers {
             )
             .await?;
         tx.commit().await?;
-        Ok(self.ports.decisions.get_decision(id).await?)
+        // The row this write's update answered: nothing is read after the commit.
+        Ok(written)
     }
 
     /// Edits the planner-side fields of an open decision (kb/ADR-0004 R2): title, decider, due and reversibility
@@ -277,7 +283,7 @@ impl Handlers {
             to.insert(ch.name().into(), new);
             fields.push(ch.name());
         }
-        self.ports.decisions.save_decision(&mut tx, &d).await?;
+        let written = self.ports.decisions.save_decision(&mut tx, &d).await?;
         self.activity
             .record(
                 &mut tx,
@@ -291,7 +297,8 @@ impl Handlers {
             )
             .await?;
         tx.commit().await?;
-        Ok(self.ports.decisions.get_decision(id).await?)
+        // The row this write's update answered: nothing is read after the commit.
+        Ok(written)
     }
 
     pub async fn get_decision(&self, id: i64) -> Result<RequiredDecision, HandlerError> {

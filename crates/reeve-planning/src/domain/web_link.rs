@@ -44,14 +44,13 @@ pub struct WebLink {
 }
 
 impl WebLink {
-    /// The title trimmed, 1 to `MAX_TITLE` characters on one line: none of them a control character (Unicode
-    /// category Cc: NUL, ESC, a line break, a tab and the rest) or a line or paragraph separator (U+2028, U+2029);
-    /// the URL as `canonical_url` gives it. Such a character is refused, not stripped: PostgreSQL takes no NUL in
-    /// text, and an escape sequence in a stored title would be replayed by the terminal of everyone who lists it.
+    /// The title trimmed, 1 to `MAX_TITLE` characters on one line (`reeve_protocol::is_one_line`); the URL as
+    /// `canonical_url` gives it. Such a character is refused, not stripped: PostgreSQL takes no NUL in text, and an
+    /// escape sequence in a stored title would be replayed by the terminal of everyone who lists it.
     pub fn new(title: &str, url: &str) -> Result<Self, WebLinkError> {
         let title = title.trim();
-        let off_the_line = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
-        if !(1..=MAX_TITLE).contains(&title.chars().count()) || title.chars().any(off_the_line) {
+        if !(1..=MAX_TITLE).contains(&title.chars().count()) || !reeve_protocol::is_one_line(title)
+        {
             return Err(WebLinkError::Title);
         }
         Ok(Self {

@@ -3,7 +3,7 @@ use super::{
     Tool, ToolError,
     bound::{
         MAX_OTHER_TEXT, MAX_OWN_TEXT, MAX_RECENT, bound_links, bound_web_links, cut, cut_goal,
-        emptied, most_recent, sent_bytes,
+        emptied, most_recent,
     },
 };
 use crate::{
@@ -43,15 +43,41 @@ fn run<'a>(
         let context = actions::story_context(state, who, &input.key)
             .await
             .map_err(|e| super::not_found(e, "story", &input.key, &state.config.key_prefix))?;
-        super::sent(bounded(context))
+        answer(&bounded(context))
     })
+}
+
+/// The answer as it is sent: the context as the API serializes it, with no `blocked_by_titled` property on the
+/// story or on a blocker. `bounded` drops the titles; an empty list left in would still weigh 23 bytes a story.
+fn answer(result: &StoryContextResult) -> Result<Value, ToolError> {
+    let mut sent = super::sent(result)?;
+    let untitled = |story: &mut Value| {
+        story
+            .as_object_mut()
+            .map(|story| story.remove("blocked_by_titled"))
+    };
+    untitled(&mut sent["story"]);
+    sent["blockers"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+        .for_each(|blocker| {
+            untitled(blocker);
+        });
+    Ok(sent)
+}
+
+/// What `answer` weighs, as `call_tool` measures it. Every fit in this tool measures with it.
+fn answer_bytes(result: &StoryContextResult) -> usize {
+    answer(result).map_or(0, |sent| sent.to_string().len())
 }
 
 /// The context with at most the `MAX_RECENT` most recent comments and a count of the rest, and with long text cut:
 /// the story's own description at `MAX_OWN_TEXT`, every other text at `MAX_OTHER_TEXT`. The planner returns
 /// comments oldest first (`ORDER BY at, id`), so the oldest are the ones dropped and the rest keep their order.
 /// A blocker's criteria, each goal's texts and the goal outcomes the story and each blocker refer to are cut like
-/// every other text that comes along.
+/// every other text that comes along. Blocker titles (`blocked_by_titled`) are not sent, on the story or on a blocker:
+/// the keys are, the direct blockers come whole, and a chat can read any other blocker by its key.
 /// The context is taken apart field by field, with no `..`: a field added to the API's type does not compile here
 /// until someone decides how to bound it.
 fn bounded(context: StoryContextDto) -> StoryContextResult {
@@ -72,6 +98,7 @@ fn bounded(context: StoryContextDto) -> StoryContextResult {
         cut(&mut criterion.text, MAX_OTHER_TEXT);
     }
     cut_goal_outcomes(&mut story);
+    story.blocked_by_titled.clear();
     if let Some(epic) = &mut epic {
         cut(&mut epic.brief, MAX_OTHER_TEXT);
     }
@@ -84,6 +111,7 @@ fn bounded(context: StoryContextDto) -> StoryContextResult {
             cut(&mut criterion.text, MAX_OTHER_TEXT);
         }
         cut_goal_outcomes(blocker);
+        blocker.blocked_by_titled.clear();
     }
     for comment in &mut comments {
         cut(&mut comment.body, MAX_OTHER_TEXT);
@@ -118,9 +146,9 @@ fn bounded(context: StoryContextDto) -> StoryContextResult {
         links_omitted: all_links,
         web_links_omitted: all_web_links,
     };
-    result.web_links_omitted = bound_web_links(&mut web_links, sent_bytes(&result));
+    result.web_links_omitted = bound_web_links(&mut web_links, answer_bytes(&result));
     result.context.story.web_links = web_links;
-    result.links_omitted = bound_links(&mut links, sent_bytes(&result));
+    result.links_omitted = bound_links(&mut links, answer_bytes(&result));
     result.context.story.links = links;
     result
 }
@@ -136,7 +164,9 @@ fn cut_goal_outcomes(story: &mut StoryDto) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::bound::{MAX_LINK_TITLE_BYTES, MAX_LINKS, MAX_WEB_LINKS, capped, cut_bytes};
+    use super::super::bound::{
+        MAX_LINK_TITLE_BYTES, MAX_LINKS, MAX_WEB_LINKS, capped, cut_bytes, sent_bytes,
+    };
     use super::*;
 
     /// In memory, so that it needs no sprint or goal link in a database: a context whose blocker
@@ -149,7 +179,7 @@ mod tests {
             json!({
                 "key": key, "title": "A story", "kind": "story", "epic": null, "description": "",
                 "criteria": [{"text": "short", "done": false}, {"text": long, "done": false}],
-                "owner": null, "labels": [], "rank": 0, "blocked_by": [], "delivery": "todo",
+                "owner": null, "labels": [], "rank": 0, "blocked_by": [], "blocked_by_titled": [], "delivery": "todo",
                 "resolution": null, "external_ref": null, "version": 1, "prs": [],
                 "goals": [
                     {"id": 1, "outcome": "Customers can book", "via": "story"},
@@ -190,6 +220,94 @@ mod tests {
         assert_eq!(sent.goals[0].goal.notes, cut_long);
     }
 
+    /// Product review on PR #111: a chat gets the blocker keys and the direct blockers whole, never the titles beside
+    /// the keys, which would compete with the item links for the answer's room. Goes red if a title is sent.
+    #[test]
+    fn blocker_titles_are_not_sent_and_every_key_is() {
+        let story = |key: &str, blocker: &str| {
+            json!({
+                "key": key, "title": "A story", "kind": "story", "epic": null, "description": "", "criteria": [],
+                "owner": null, "labels": [], "rank": 0, "blocked_by": [blocker],
+                "blocked_by_titled": [{"key": blocker, "title": "Long title"}], "delivery": "todo",
+                "resolution": null, "external_ref": null, "version": 1, "prs": [], "goals": []
+            })
+        };
+        let context: StoryContextDto = serde_json::from_value(json!({
+            "story": story("TST-1", "TST-2"), "epic": null, "initiative": null, "required_decisions": [],
+            "blockers": [story("TST-2", "TST-3")], "comments": [],
+            "readiness": {"ready": true, "reasons": []}, "goals": [], "attachments": []
+        }))
+        .unwrap();
+        let sent = bounded(context).context;
+        for (story, blocker) in [(&sent.story, "TST-2"), (&sent.blockers[0], "TST-3")] {
+            assert!(story.blocked_by_titled.is_empty());
+            assert_eq!(story.blocked_by, vec![blocker.parse().unwrap()]);
+        }
+    }
+
+    /// Codex on PR #111: a story that `get_story` could read before GRA-885 must still be readable. Before it, the
+    /// answer had no `blocked_by_titled` at all; an emptied list left in weighs 23 bytes on the story and on every
+    /// blocker, so a story with 20 blockers that weighed exactly the limit came to 70 483 bytes and was refused.
+    /// Goes red if an emptied title list is still sent.
+    #[test]
+    fn a_story_readable_before_blocker_titles_is_still_readable_with_them() {
+        let limit = crate::mcp::tools::MAX_SENT;
+        let upstream: Vec<String> = (100..120).map(|n| format!("TST-{n}")).collect();
+        let direct: Vec<String> = (2..22).map(|n| format!("TST-{n}")).collect();
+        let story = |key: &str, blocked_by: &[String], fill: usize| {
+            json!({
+                "key": key, "title": "A story", "kind": "story", "epic": null, "description": "",
+                "criteria": [], "owner": null, "labels": ["a".repeat(fill)], "rank": 0, "blocked_by": blocked_by,
+                "blocked_by_titled": blocked_by.iter().map(|k| json!({"key": k, "title": "A title"})).collect::<Vec<_>>(),
+                "delivery": "todo", "resolution": null, "external_ref": null, "version": 1, "prs": [], "goals": [],
+                "links": []
+            })
+        };
+        let context = |fill: usize| -> StoryContextDto {
+            serde_json::from_value(json!({
+                "story": story("TST-1", &direct, fill), "epic": null, "initiative": null,
+                "required_decisions": [],
+                "blockers": direct.iter().map(|k| story(k, &upstream, 0)).collect::<Vec<_>>(),
+                "comments": [], "readiness": {"ready": true, "reasons": []}, "goals": [], "attachments": []
+            }))
+            .unwrap()
+        };
+        // The answer in the shape it had before GRA-885: no title property anywhere, written out here.
+        let before = |context: &StoryContextDto| {
+            let mut sent = serde_json::to_value(with_no_link_sent(context)).unwrap();
+            sent["story"]
+                .as_object_mut()
+                .unwrap()
+                .remove("blocked_by_titled");
+            for blocker in sent["blockers"].as_array_mut().unwrap() {
+                blocker.as_object_mut().unwrap().remove("blocked_by_titled");
+            }
+            sent
+        };
+        let unfilled = before(&context(0)).to_string().len();
+        let context = context(limit - unfilled);
+        let want = before(&context);
+        assert_eq!(
+            want.to_string().len(),
+            limit,
+            "the control: before GRA-885 it weighed exactly the limit"
+        );
+
+        let Ok(sent) = answer(&bounded(context)) else {
+            panic!("the answer serializes")
+        };
+        let bytes = sent.to_string().len();
+        assert_eq!(
+            crate::mcp::tools::too_large(bytes),
+            None,
+            "the last guard sends it: {bytes} bytes"
+        );
+        assert_eq!(
+            sent, want,
+            "no title list is sent and every blocked_by key stays"
+        );
+    }
+
     /// The answer `bounded` must give when no row of either list fits: both lists empty (or absent, for a story
     /// read without its web links) and every row counted as left out. Written out here, not taken from `bound`.
     fn with_no_link_sent(context: &StoryContextDto) -> StoryContextResult {
@@ -226,7 +344,7 @@ mod tests {
                 "story": {
                     "key": "TST-1", "title": "A story", "kind": "story", "epic": null,
                     "description": "", "criteria": [], "owner": null, "labels": ["a".repeat(fill)],
-                    "rank": 0, "blocked_by": [], "delivery": "todo", "resolution": null, "external_ref": null,
+                    "rank": 0, "blocked_by": [], "blocked_by_titled": [], "delivery": "todo", "resolution": null, "external_ref": null,
                     "version": 1, "prs": [], "goals": [], "links": links
                 },
                 "epic": null, "initiative": null, "required_decisions": [], "blockers": [], "comments": [],
@@ -237,10 +355,10 @@ mod tests {
             }
             serde_json::from_value(context).unwrap()
         };
-        let unfilled = sent_bytes(&with_no_link_sent(&story(0)));
+        let unfilled = answer_bytes(&with_no_link_sent(&story(0)));
         let context = story(baseline - unfilled);
         assert_eq!(
-            sent_bytes(&with_no_link_sent(&context)),
+            answer_bytes(&with_no_link_sent(&context)),
             baseline,
             "the control: the story weighs what was asked for"
         );
@@ -270,7 +388,7 @@ mod tests {
                 sent, want,
                 "{under} under: and nothing else in the answer changed"
             );
-            let bytes = sent_bytes(&sent);
+            let bytes = answer_bytes(&sent);
             assert_eq!(
                 bytes,
                 limit - under,
@@ -303,7 +421,7 @@ mod tests {
         assert_eq!(links.len(), 1, "exactly one link's bytes were left");
         assert_eq!(links[0].item.key.to_string(), "TST-2", "the first one");
         assert_eq!(sent.links_omitted, 2);
-        let bytes = sent_bytes(&sent);
+        let bytes = answer_bytes(&sent);
         assert_eq!(bytes, limit, "the answer is exactly the limit");
         assert_eq!(crate::mcp::tools::too_large(bytes), None, "and is sent");
 
@@ -314,7 +432,7 @@ mod tests {
             "one byte short of a link"
         );
         assert_eq!(sent.links_omitted, 3);
-        assert_eq!(sent_bytes(&sent), limit - row + 1);
+        assert_eq!(answer_bytes(&sent), limit - row + 1);
 
         let over = story_weighing(limit + 1, vec![]);
         let want = with_no_link_sent(&over);
@@ -324,7 +442,7 @@ mod tests {
             "over the limit: the list is empty and every link counted"
         );
         assert!(
-            crate::mcp::tools::too_large(sent_bytes(&sent)).is_some(),
+            crate::mcp::tools::too_large(answer_bytes(&sent)).is_some(),
             "and the last guard refuses it: the bound promises nothing for a baseline over the limit"
         );
     }
@@ -345,7 +463,7 @@ mod tests {
             "story": {
                 "key": "TST-1", "title": "A story", "kind": "story", "epic": null,
                 "description": "𝄞".repeat(MAX_OWN_TEXT), "criteria": [], "owner": null, "labels": [],
-                "rank": 0, "blocked_by": [], "delivery": "todo", "resolution": null, "external_ref": null,
+                "rank": 0, "blocked_by": [], "blocked_by_titled": [], "delivery": "todo", "resolution": null, "external_ref": null,
                 "version": 1, "prs": [], "goals": [], "links": links
             },
             "epic": null, "initiative": null, "required_decisions": [], "blockers": [], "comments": [],
@@ -410,7 +528,7 @@ mod tests {
                 sent, want,
                 "{under} under: and nothing else in the answer changed"
             );
-            let bytes = sent_bytes(&sent);
+            let bytes = answer_bytes(&sent);
             assert_eq!(
                 bytes,
                 limit - under,
@@ -448,7 +566,7 @@ mod tests {
             "and the item links get what is left: nothing"
         );
         assert_eq!(sent.links_omitted, 3);
-        let bytes = sent_bytes(&sent);
+        let bytes = answer_bytes(&sent);
         assert_eq!(bytes, limit, "the answer is exactly the limit");
         assert_eq!(crate::mcp::tools::too_large(bytes), None, "and is sent");
     }
@@ -475,7 +593,7 @@ mod tests {
             "story": {
                 "key": "TST-1", "title": "A story", "kind": "story", "epic": null,
                 "description": description, "criteria": [], "owner": null, "labels": [],
-                "rank": 0, "blocked_by": [], "delivery": "todo", "resolution": null, "external_ref": null,
+                "rank": 0, "blocked_by": [], "blocked_by_titled": [], "delivery": "todo", "resolution": null, "external_ref": null,
                 "version": 1, "prs": [], "goals": [], "links": links, "web_links": web_links
             },
             "epic": null, "initiative": null, "required_decisions": [], "blockers": [], "comments": [],

@@ -529,19 +529,15 @@ struct CheckEntry {
 
 /// A repository name from the server is used as one directory under the household: it must be a single normal path
 /// component that git cannot read as an option, or the checker would run git somewhere the household does not own. It
-/// is also one clean word, at least as strict as the server's own rule (no leading `.`, no whitespace): no whitespace,
-/// no control character and nothing `terminal::line` escapes, so every message that names it, or a path built from it,
-/// stays on its line. The refusal itself prints the name through `line`.
+/// is also one clean word, at least as strict as the server's own rule (no leading `.`, no whitespace): no whitespace
+/// and nothing that breaks a line (`reeve_protocol::record_repo_problem`), so every message that names it, or a path built from
+/// it, stays on its line. An invisible character only display escapes (a soft hyphen) is allowed: refusing it here
+/// would leave the decision's last result standing (kb/ADR-0004 R4). The refusal and every message print the name
+/// through `line`.
 fn valid_repo_name(repo: &str) -> Result<(), String> {
-    if repo.is_empty()
-        || repo.contains('/')
-        || repo.contains('\\')
-        || repo.starts_with(['-', '.'])
-        || repo.chars().any(char::is_whitespace)
-        || crate::terminal::line(repo) != repo
-    {
+    if let Some(rule) = reeve_protocol::record_repo_problem(repo) {
         return Err(format!(
-            "repository name `{}` is not a single directory name",
+            "repository name `{}` is refused: {rule}",
             crate::terminal::line(repo)
         ));
     }
@@ -549,13 +545,15 @@ fn valid_repo_name(repo: &str) -> Result<(), String> {
 }
 
 /// A record path from the server is handed to git, and git may name it in an error: it must not be empty, and it must
-/// hold nothing `terminal::line` escapes (no control character, line or paragraph separator or bidirectional control),
-/// so every message that names it, git's own included, stays on its line. The refusal itself prints the path through
-/// `line`. Git takes it literally (`git::command` sets literal pathspecs).
+/// stay on one line (`reeve_protocol::record_path_problem`: no control character, line or paragraph separator or bidirectional
+/// control), so every message that names it, git's own included, stays on its line. That is git argument validation,
+/// not display: a path with an invisible character (a soft hyphen) is still read, so a record's real state is posted
+/// (kb/ADR-0004 R4), and only its display escapes the character. The refusal itself prints the path through `line`.
+/// Git takes it literally (`git::command` sets literal pathspecs).
 fn valid_record_path(path: &str) -> Result<(), String> {
-    if path.is_empty() || crate::terminal::line(path) != path {
+    if let Some(rule) = reeve_protocol::record_path_problem(path) {
         return Err(format!(
-            "record path `{}` is empty or not one clean line",
+            "record path `{}` is refused: {rule}",
             crate::terminal::line(path)
         ));
     }
@@ -770,6 +768,29 @@ async fn skip_if_moved_on(c: &Client, listed_version: i64, mut e: CheckEntry) ->
 mod tests {
     use super::*;
     use crate::git::RecordReadError;
+
+    /// A refused post's message as standard error shows it (`server_error`'s second half; the first is the `--json`
+    /// entry's exact text): every line after the first indented, nothing that drives the terminal (an escape, a
+    /// direction override, a lone carriage return continued like any line break).
+    #[test]
+    fn a_servers_error_as_shown_drives_nothing() {
+        assert_eq!(
+            server_error(ErrorCode::Validation, "a\u{1b}[2J\rb\u{202e}\nc").1,
+            "Validation a\\u{1b}[2J\n  b\\u{202e}\n  c"
+        );
+    }
+
+    /// A transport or decoding error as standard error shows it (`decode_error`'s second half): it quotes the server's
+    /// value, so it is printed through `line`, on one line.
+    #[test]
+    fn a_decode_error_as_shown_stays_on_one_line() {
+        let shown = crate::hostile::assert_one_line(
+            &"an unknown variant".to_string(),
+            &crate::hostile::Paths::none(),
+            |m| decode_error(&anyhow::anyhow!("decoding: {}", m)).1,
+        );
+        assert_eq!(shown, [""]);
+    }
 
     /// Distinguishes a post that dies in transport (aborting the batch with `?`) from one recorded as `failed`.
     #[test]
