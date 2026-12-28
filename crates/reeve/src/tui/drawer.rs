@@ -56,7 +56,7 @@ pub fn lines(board: &State, e: &Entry) -> Vec<String> {
     if !s.blocked_by.is_empty() {
         out.push(String::new());
         out.push("blockers".into());
-        for k in &s.blocked_by {
+        for reeve_protocol::BlockerDto { key: k, title } in &s.blocked_by_titled {
             out.push(match board.get(k) {
                 Some(b) => format!(
                     "  {k} {} {} ({})",
@@ -64,7 +64,7 @@ pub fn lines(board: &State, e: &Entry) -> Vec<String> {
                     b.item.story.title,
                     words::state(b.item.story.delivery)
                 ),
-                None => format!("  {k}"),
+                None => format!("  {k} {title}"),
             });
         }
     }

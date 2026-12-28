@@ -58,6 +58,11 @@ impl Sink {
     }
 }
 
+/// The owner check `apply_plan` takes, allowing every owner: who is allowed is the server's to judge.
+fn any_owner(_: &str) -> Option<String> {
+    None
+}
+
 fn ctx() -> Ctx {
     Ctx {
         client: None,
@@ -697,7 +702,7 @@ async fn a_plan_whose_new_story_names_a_closed_epic_writes_nothing() {
         ]
     }))
     .unwrap();
-    match h.apply_plan(&ctx(), plan).await {
+    match h.apply_plan(&ctx(), plan, &any_owner).await {
         Err(HandlerError::Refused(r)) => assert_eq!(r, vec![Reason::EpicClosed { epic: shut }]),
         other => panic!("{other:?}"),
     }
@@ -720,7 +725,7 @@ async fn a_replayed_plan_whose_story_sits_under_a_since_closed_epic_resumes() {
         serde_json::from_value(serde_json::json!({"id": "replay-closed", "stories": stories}))
             .unwrap()
     };
-    let first = h.apply_plan(&ctx(), plan(false)).await.unwrap();
+    let first = h.apply_plan(&ctx(), plan(false), &any_owner).await.unwrap();
     let a = first.items[0].key.clone();
     // `a` is done, so the epic can close; the plan's next apply adds `c`.
     h.move_story(
@@ -736,7 +741,7 @@ async fn a_replayed_plan_whose_story_sits_under_a_since_closed_epic_resumes() {
     h.close_epic(&ctx(), &host, Closing::Completed)
         .await
         .unwrap();
-    let again = h.apply_plan(&ctx(), plan(true)).await.unwrap();
+    let again = h.apply_plan(&ctx(), plan(true), &any_owner).await.unwrap();
     assert_eq!(again.items[0].key, a);
     assert!(!again.items[0].created);
     assert!(again.items[1].created);
@@ -775,7 +780,7 @@ async fn a_resumed_plan_whose_own_epic_has_closed_writes_nothing() {
         "id": "own-epic", "epics": [{"name": "e", "title": "E"}]
     }))
     .unwrap();
-    let made = h.apply_plan(&ctx(), first).await.unwrap();
+    let made = h.apply_plan(&ctx(), first, &any_owner).await.unwrap();
     let e = made.items[0].key.clone();
     h.close_epic(&ctx(), &e, Closing::Dropped).await.unwrap();
     let before = item_counts(&h).await;
@@ -787,7 +792,7 @@ async fn a_resumed_plan_whose_own_epic_has_closed_writes_nothing() {
         "stories": [{"name": "s", "title": "S", "epic": "e"}]
     }))
     .unwrap();
-    match h.apply_plan(&ctx(), resumed).await {
+    match h.apply_plan(&ctx(), resumed, &any_owner).await {
         Err(HandlerError::Refused(r)) => assert_eq!(r, vec![Reason::EpicClosed { epic: e }]),
         other => panic!("{other:?}"),
     }

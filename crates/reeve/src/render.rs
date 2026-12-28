@@ -172,11 +172,12 @@ pub fn story_with_relations(s: &StoryDto, blockers: &[StoryDto]) -> String {
     lines.extend(stale_hint(ItemType::Story, s.urgent_mark.as_ref(), &s.key));
     lines.extend(s.promise.as_ref().map(promise::line_text));
     let blocked_by: Vec<BlockerLine<'_>> = s
-        .blocked_by
+        .blocked_by_titled
         .iter()
-        .map(|key| BlockerLine {
-            key,
-            detail: blockers.iter().find(|b| b.key == *key),
+        .map(|b| BlockerLine {
+            key: &b.key,
+            title: &b.title,
+            detail: blockers.iter().find(|x| x.key == b.key),
         })
         .collect();
     with_block(
@@ -400,13 +401,8 @@ pub fn story(s: &StoryDto) -> String {
     if let Some(r) = &s.external_ref {
         let _ = write!(out, "  from: {}", line(r));
     }
-    for c in &s.criteria {
-        let _ = write!(
-            out,
-            "\n  [{}] {}",
-            if c.done { "x" } else { " " },
-            line(&c.text)
-        );
+    for (i, c) in s.criteria.iter().enumerate() {
+        let _ = write!(out, "\n  {}", criterion(i, c));
     }
     if !s.prs.is_empty() {
         let _ = write!(out, "\n  Pull requests:");
@@ -926,15 +922,27 @@ pub fn comment(c: &CommentDto) -> String {
 /// A comment whose body's lines after the first start with `continuation`, which the caller sets right of the column
 /// its comment headers' text (the time) starts at: stored text cannot take leading spaces away, so no line of a body
 /// can start where a comment does, nor put a time in the column a header's time is in (`continued`).
+/// A removed comment is a header with no colon and no body (GRA-1054): a body only ever follows `#<id>: `, so none can
+/// pass for the marker. An edited one says when, before its colon.
 fn comment_continued(c: &CommentDto, continuation: &str) -> String {
     let agent = if c.agent { " (agent)" } else { "" };
-    format!(
-        "{} {}{agent} #{}: {}",
+    let head = format!(
+        "{} {}{agent} #{}",
         c.at.format("%Y-%m-%d %H:%M"),
         line(&c.author),
-        c.id,
-        continued(&c.body, continuation)
-    )
+        c.id
+    );
+    if let Some(at) = c.removed_at {
+        return format!(
+            "{head} (removed by its author {})",
+            at.format("%Y-%m-%d %H:%M")
+        );
+    }
+    let edited = c
+        .edited_at
+        .map(|at| format!(" (edited {})", at.format("%Y-%m-%d %H:%M")))
+        .unwrap_or_default();
+    format!("{head}{edited}: {}", continued(&c.body, continuation))
 }
 
 /// Open asks waiting on a person, one line each: `#<ask> <item key or decision #id> <asked by> <time> (thread #<id>): <excerpt> -> <whom>`.
@@ -1057,6 +1065,41 @@ pub(crate) fn continued(text: &str, indent: &str) -> String {
     out
 }
 
+/// Stored Markdown (a description, a brief) set into the context document as a blockquote (GRA-994), after `block`:
+/// every line behind `  > `, an empty one behind `  >`, and nothing when it is blank. A container closes every block
+/// inside it when it ends, so whatever the text leaves open (a code fence, an HTML block, a setext paragraph) ends with
+/// the quote and cannot reach the document's own sections after it. The text is otherwise as written, so it still reads
+/// as Markdown. The prefix is four columns wide, a tab stop, so tab-indented code stays code and a tab inside a fence
+/// stays a tab (a Makefile recipe).
+fn stored_markdown(text: &str) -> String {
+    let text = block(text);
+    if text.trim().is_empty() {
+        return String::new();
+    }
+    let mut out = String::with_capacity(text.len() + text.len() / 4);
+    for (i, l) in text.lines().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        out.push_str("  >");
+        if !l.is_empty() {
+            out.push(' ');
+            out.push_str(l);
+        }
+    }
+    out
+}
+
+/// A criterion numbered from 1, the position `story check` takes: `2. [x] text`.
+fn criterion(i: usize, c: &CriterionDto) -> String {
+    format!(
+        "{}. [{}] {}",
+        i + 1,
+        if c.done { "x" } else { " " },
+        line(&c.text)
+    )
+}
+
 /// The context bundle as Markdown. Every required decision's record path appears as stored, unless it
 /// holds a character that could drive the terminal; `--json` is the exact form. The story's urgent lines follow its
 /// title line. The description and the briefs are long text, through `block` here as at every other long-text site.
@@ -1067,8 +1110,9 @@ pub fn context_markdown(c: &StoryContextDto) -> String {
         "# Story\n\n{}\n",
         story_with_relations(&c.story, &c.blockers)
     );
-    if !c.story.description.is_empty() {
-        let _ = writeln!(o, "{}\n", block(&c.story.description));
+    let description = stored_markdown(&c.story.description);
+    if !description.is_empty() {
+        let _ = writeln!(o, "{description}\n");
     }
     let _ = writeln!(o, "## Readiness\n\n{}\n", readiness(&c.readiness));
     if let Some(i) = &c.initiative {
@@ -1076,11 +1120,16 @@ pub fn context_markdown(c: &StoryContextDto) -> String {
             o,
             "## Initiative brief\n\n{}\n\n{}\n",
             initiative(i),
-            block(&i.brief)
+            stored_markdown(&i.brief)
         );
     }
     if let Some(e) = &c.epic {
-        let _ = writeln!(o, "## Epic brief\n\n{}\n\n{}\n", epic(e), block(&e.brief));
+        let _ = writeln!(
+            o,
+            "## Epic brief\n\n{}\n\n{}\n",
+            epic(e),
+            stored_markdown(&e.brief)
+        );
     }
     let _ = writeln!(o, "## Required decisions\n");
     if c.required_decisions.is_empty() {
@@ -1089,7 +1138,8 @@ pub fn context_markdown(c: &StoryContextDto) -> String {
     for d in &c.required_decisions {
         let _ = writeln!(
             o,
-            "- {} (decider: {}) check: {}",
+            "- #{} {} (decider: {}) check: {}",
+            d.id,
             line(&d.title),
             line(&d.decider),
             check_text(&d.check)
@@ -1124,13 +1174,8 @@ pub fn context_markdown(c: &StoryContextDto) -> String {
     if c.story.criteria.is_empty() {
         let _ = writeln!(o, "none");
     }
-    for k in &c.story.criteria {
-        let _ = writeln!(
-            o,
-            "- [{}] {}",
-            if k.done { "x" } else { " " },
-            line(&k.text)
-        );
+    for (i, k) in c.story.criteria.iter().enumerate() {
+        let _ = writeln!(o, "{}", criterion(i, k));
     }
     let _ = writeln!(o, "\n## Comments\n");
     if c.comments.is_empty() {
@@ -1779,10 +1824,17 @@ pub fn sprint_planning(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::hostile::{Paths, assert_no_stored_text, assert_one_line, assert_shown};
     use chrono::TimeZone;
+
+    fn blocker_of(key: &str) -> BlockerDto {
+        BlockerDto {
+            key: key.parse().unwrap(),
+            title: "Earlier".into(),
+        }
+    }
 
     fn dto(prs: Vec<PullRequestDto>) -> StoryDto {
         StoryDto {
@@ -1796,6 +1848,7 @@ mod tests {
             labels: vec![],
             rank: 1,
             blocked_by: vec![],
+            blocked_by_titled: vec![],
             delivery: DeliveryState::Todo,
             resolution: None,
             external_ref: None,
@@ -2086,6 +2139,7 @@ mod tests {
             owner: Some("dan@example.com".into()),
             labels: vec!["web".into(), "api".into()],
             blocked_by: vec!["ABC-8".parse().unwrap()],
+            blocked_by_titled: vec![blocker_of("ABC-8")],
             external_ref: Some("SCRUM-1".into()),
             goals: vec![GoalRefDto {
                 id: 12,
@@ -2135,7 +2189,7 @@ mod tests {
     }
 
     /// A sprint goal with every optional field set.
-    fn full_sprint_goal() -> GoalDto {
+    pub(crate) fn full_sprint_goal() -> GoalDto {
         GoalDto {
             id: 12,
             sprint_id: 4,
@@ -2166,6 +2220,7 @@ mod tests {
             owner: Some("eva@example.com".into()),
             delivery: DeliveryState::InProgress,
             blocked_by: vec!["ABC-9".parse().unwrap()],
+            blocked_by_titled: vec![blocker_of("ABC-9")],
             ..full_story(promised(true, false))
         }
     }
@@ -2314,6 +2369,13 @@ mod tests {
     fn a_reasons_text_stays_on_its_line() {
         assert_eq!(
             assert_one_line(&text_reasons(), &reasons_paths(), |rs| reasons(rs)).len(),
+            11
+        );
+        assert_eq!(
+            assert_one_line(&text_reasons(), &reasons_paths(), |rs| {
+                rs.iter().map(reason).collect::<Vec<_>>().join("\n")
+            })
+            .len(),
             11
         );
         let r = Readiness {
@@ -2473,7 +2535,7 @@ mod tests {
                 ItemLinkType::RelatesTo,
                 ItemLinkDirection::Out,
                 "ABC-9",
-                ItemType::Epic,
+                ItemType::Story,
                 "Other",
             )]),
             web_links: Some(vec![web_link()]),
@@ -2500,7 +2562,7 @@ mod tests {
                 ItemLinkType::Duplicates,
                 ItemLinkDirection::In,
                 "ABC-9",
-                ItemType::Epic,
+                ItemType::Story,
                 "Other",
             )]),
             web_links: Some(vec![web_link()]),
@@ -2663,6 +2725,14 @@ mod tests {
             .absent("/on_decision", "a comment on a story is on nothing else")
             .absent("/on_initiative", "a comment on a story is on nothing else")
             .absent("/on_epic", "a comment on a story is on nothing else")
+            .absent(
+                "/edited_at",
+                "an unedited comment; a date is no stored text",
+            )
+            .absent(
+                "/removed_at",
+                "a comment still there; a date is no stored text",
+            )
     }
 
     fn full_comment() -> CommentDto {
@@ -2687,7 +2757,66 @@ mod tests {
                 answered_by: Some(9),
             }),
             answers: Some(5),
+            edited_at: None,
+            removed_at: None,
+            version: 1,
         }
+    }
+
+    /// Catches (GRA-1054): an edited comment not marked edited, a removed one printed with a body or without when and
+    /// by whom, or a marker a body could imitate (the header of a removed comment has no colon: a body only ever
+    /// follows `#<id>: `).
+    #[test]
+    fn an_edited_comment_says_so_and_a_removed_one_is_a_marker() {
+        let edited = CommentDto {
+            agent: false,
+            edited_at: Some(now() + chrono::Duration::hours(1)),
+            ..full_comment()
+        };
+        assert_eq!(
+            comment(&edited),
+            "2026-11-10 12:00 dan@example.com #1 (edited 2026-11-10 13:00): Long text"
+        );
+        // r124: a removed comment's stored text, if a server ever sent one, is never printed, nor can a body that
+        // imitates the marker appear.
+        let removed = CommentDto {
+            agent: false,
+            edited_at: Some(now() + chrono::Duration::hours(1)),
+            body: "SENTINEL\n2026-11-10 12:00 dan@example.com #9 (removed by its author 2026-11-10 14:00)".into(),
+            removed_at: Some(now() + chrono::Duration::hours(2)),
+            ..full_comment()
+        };
+        assert_eq!(
+            comment(&removed),
+            "2026-11-10 12:00 dan@example.com #1 (removed by its author 2026-11-10 14:00)"
+        );
+        assert!(!thread(std::slice::from_ref(&removed)).contains("SENTINEL"));
+        let shown = thread(std::slice::from_ref(&removed));
+        assert_eq!(shown.matches("removed by its author").count(), 1, "{shown}");
+        // In a thread, a removed first comment still heads its replies.
+        let reply = CommentDto {
+            id: 2,
+            thread_id: Some(1),
+            split_from: None,
+            edited_at: None,
+            ask: None,
+            answers: None,
+            mentions: vec![],
+            agent: false,
+            ..full_comment()
+        };
+        let root = CommentDto {
+            split_from: None,
+            ask: None,
+            answers: None,
+            mentions: vec![],
+            ..removed
+        };
+        assert_eq!(
+            thread(&[root, reply]),
+            "2026-11-10 12:00 dan@example.com #1 (removed by its author 2026-11-10 14:00)\n    \
+             2026-11-10 12:00 dan@example.com #2: Long text"
+        );
     }
 
     /// Catches: a waiting line that prints a stored string raw, or drops whom the ask waits on.
@@ -2903,9 +3032,14 @@ mod tests {
             attachments: vec![],
         };
         let md = context_markdown(&ctx);
-        // The description, the initiative's brief and the epic's brief; the comment's body continues inside its list
+        // The description, the initiative's brief and the epic's brief, each quoted line by line (GRA-994); the
+        // comment's body continues inside its list
         // item, and alone and under a `show` right of its header.
-        assert_eq!(md.matches(TWO).count(), 3, "{md}");
+        assert_eq!(
+            md.matches("  > first line\n  > second line").count(),
+            3,
+            "{md}"
+        );
         assert!(md.contains(": first line\n    second line\n"), "{md}");
         assert!(
             comment(&body).ends_with(": first line\n  second line"),
@@ -3297,6 +3431,228 @@ mod tests {
             assert_eq!(crate::terminal::block(&md), md, "{md:?}");
             assert_only_real_comment_headers(&md, "- ", "    ", &cs);
         }
+    }
+
+    /// The block structure a CommonMark parser (pulldown-cmark) finds in a context document outside every quote: its
+    /// headings, lists, items, task markers, paragraphs, code and HTML blocks and rules, in order. Stored text that
+    /// forges a section, swallows one or draws a checkbox changes it.
+    fn outline(md: &str) -> Vec<String> {
+        use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+        let opts = Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES;
+        let mut quotes = 0usize;
+        let mut out = vec![];
+        for e in Parser::new_ext(md, opts) {
+            match e {
+                Event::Start(Tag::BlockQuote(_)) => quotes += 1,
+                Event::End(TagEnd::BlockQuote(_)) => quotes -= 1,
+                _ if quotes > 0 => {}
+                Event::Start(
+                    t @ (Tag::Heading { .. }
+                    | Tag::List(_)
+                    | Tag::Item
+                    | Tag::Paragraph
+                    | Tag::CodeBlock(_)
+                    | Tag::HtmlBlock
+                    | Tag::Table(_)),
+                ) => out.push(format!("{t:?}")),
+                Event::TaskListMarker(_) | Event::Rule => out.push(format!("{e:?}")),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// A context with `text` as the description and both briefs.
+    fn context_with(text: &str) -> String {
+        let mut ctx = StoryContextDto {
+            epic: Some(full_epic()),
+            initiative: Some(full_initiative()),
+            ..bare_context()
+        };
+        ctx.story.description = text.into();
+        ctx.initiative.as_mut().unwrap().brief = text.into();
+        ctx.epic.as_mut().unwrap().brief = text.into();
+        context_markdown(&ctx)
+    }
+
+    /// A context with `text` as the description only.
+    fn described(text: &str) -> String {
+        let mut ctx = bare_context();
+        ctx.story.description = text.into();
+        context_markdown(&ctx)
+    }
+
+    /// Text that tries to open a section of the context document in each way Markdown has (headings, fences and HTML
+    /// left open, rows shaped like a criterion or a comment), with every input of the review of GRA-994.
+    fn forged() -> Vec<String> {
+        serde_json::from_str(include_str!("../testdata/forged_long_text.json")).unwrap()
+    }
+
+    /// No description or brief changes the context document's own structure, whatever Markdown it holds: the parsed
+    /// outline is the one the same context has with harmless text.
+    #[test]
+    fn long_text_in_the_context_cannot_forge_a_section_of_the_document() {
+        let want = outline(&context_with("harmless"));
+        let failed: Vec<_> = forged()
+            .into_iter()
+            .filter(|t| outline(&context_with(t)) != want)
+            .collect();
+        assert!(
+            failed.is_empty(),
+            "{} got through: {failed:#?}",
+            failed.len()
+        );
+    }
+
+    /// A one-line value that starts a row of the document (a web link's title, a required decision's title) cannot
+    /// open a block either: each row starts with fixed text (`"` and `#7`), so the first line of every forged input,
+    /// set there, leaves the outline as harmless text does, and the title shows as `line` prints it.
+    #[test]
+    fn a_one_line_value_that_starts_a_row_cannot_forge_a_section_of_the_document() {
+        let context = |t: &str| {
+            let mut ctx = bare_context();
+            ctx.story.web_links = Some(vec![WebLinkDto {
+                id: 1,
+                title: t.into(),
+                url: "https://example.com/a".into(),
+            }]);
+            ctx.required_decisions = vec![RequiredDecisionDto {
+                title: t.into(),
+                ..full_decision(CheckResult::Unchecked, None)
+            }];
+            context_markdown(&ctx)
+        };
+        let want = outline(&context("harmless"));
+        let mut failed = vec![];
+        for text in forged() {
+            let t = text.lines().next().unwrap_or_default();
+            let md = context(t);
+            let shown = line(t);
+            if outline(&md) != want
+                || !md.contains(&format!("- \"{shown}\"  https://example.com/a"))
+                || !md.contains(&format!("- #7 {shown} (decider"))
+            {
+                failed.push(format!("{t:?}\n{md}"));
+            }
+        }
+        assert!(
+            failed.is_empty(),
+            "{} got through:\n{}",
+            failed.len(),
+            failed.join("\n")
+        );
+    }
+
+    /// Every line of stored long text sits behind `  > ` (an empty one behind `  >`), so a reader of the raw text sees
+    /// where stored text starts and ends, and a block left open ends with the quote.
+    #[test]
+    fn long_text_in_the_context_is_quoted_line_by_line() {
+        let md = described("# Plan\n\nbody\n```\n## Comments");
+        assert!(
+            md.contains("\n  > # Plan\n  >\n  > body\n  > ```\n  > ## Comments\n\n## Readiness\n"),
+            "{md}"
+        );
+    }
+
+    /// Text inside the quote still reads as Markdown: headings keep their level, a checklist stays a list of two
+    /// task items, indented code is code (by spaces, by one leading tab, and by a tab after two spaces), `- item` over
+    /// `---` is a list and a rule (not a heading), and a quote inside it nests. The oracle parses the whole rendered
+    /// document and counts what sits inside the description's quote, so the `  > ` prefix itself is under test (behind
+    /// a two-column `> ` a tab would reach only the next tab stop and stop being code).
+    #[test]
+    fn quoted_long_text_still_reads_as_markdown() {
+        use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+        let text = "# One\n## Two\n##### Five\n###### Six\n\n- [ ] a\n- [X] b\n\ntext\n\n    indented code\n\npara\n\n\ttab code\n\npara\n\n  \tspaced tab code\n\n- item\n---\n\n> inner\n\n**bold** `code`";
+        let md = described(text);
+        let (mut levels, mut tasks, mut code, mut rules, mut quotes) = (vec![], 0, vec![], 0, 0);
+        let (mut quote, mut in_code) = (0usize, false);
+        for e in Parser::new_ext(&md, Options::ENABLE_TASKLISTS) {
+            if let Event::End(TagEnd::BlockQuote(_)) = e {
+                quote -= 1;
+                continue;
+            }
+            if let Event::Start(Tag::BlockQuote(_)) = e {
+                quote += 1;
+                if quote > 1 {
+                    quotes += 1;
+                }
+                continue;
+            }
+            if quote == 0 {
+                continue;
+            }
+            match e {
+                Event::Start(Tag::Heading { level, .. }) => levels.push(level as usize),
+                Event::TaskListMarker(_) => tasks += 1,
+                Event::Start(Tag::CodeBlock(_)) => in_code = true,
+                Event::End(TagEnd::CodeBlock) => in_code = false,
+                Event::Text(t) if in_code => code.push(t.trim_end().to_string()),
+                Event::Rule => rules += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(
+            (levels, tasks, code, rules, quotes),
+            (
+                vec![1, 2, 5, 6],
+                2,
+                vec![
+                    "indented code".to_string(),
+                    "tab code".to_string(),
+                    "spaced tab code".to_string()
+                ],
+                1,
+                1
+            ),
+            "{md}"
+        );
+    }
+
+    /// A tab inside fenced code is content, not indentation: a Makefile recipe in a description keeps its literal tab
+    /// (`make` refuses a recipe indented with spaces), in the document parsed whole. Tab-indented code outside a fence
+    /// stays code too, so the quote's prefix must end on a tab stop rather than the text's tabs being rewritten.
+    #[test]
+    fn a_tab_inside_fenced_code_survives_the_quote() {
+        use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+        let md = described("```make\nall:\n\techo ok\n```\n\n\tindented");
+        let (mut code, mut in_code) = (vec![], false);
+        for e in Parser::new(&md) {
+            match e {
+                Event::Start(Tag::CodeBlock(_)) => {
+                    in_code = true;
+                    code.push(String::new());
+                }
+                Event::End(TagEnd::CodeBlock) => in_code = false,
+                Event::Text(t) if in_code => code.last_mut().unwrap().push_str(&t),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            code,
+            vec!["all:\n\techo ok\n".to_string(), "indented\n".to_string()],
+            "{md}"
+        );
+    }
+
+    /// Long text that is blank prints no quote, and is judged blank after `block`: a description or a brief that is
+    /// only a line separator prints it escaped, as every other long-text site does.
+    #[test]
+    fn blank_long_text_prints_no_quote_and_a_separator_is_not_blank() {
+        assert!(!context_with("\n\n \n").contains('>'));
+        assert_eq!(
+            context_with("\u{2028}")
+                .matches("\n  > \\u{2028}\n")
+                .count(),
+            3
+        );
+    }
+
+    /// The joiners stay in long text, through `block` and through the description of the context.
+    #[test]
+    fn the_joiners_survive_in_the_contexts_description() {
+        let text = "Family \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}, \u{645}\u{200c}\u{6cc}\u{62e}\u{648}\u{627}\u{647}\u{645}";
+        assert_eq!(crate::terminal::block(text), text);
+        assert!(described(text).contains(&format!("\n  > {text}\n")));
     }
 
     /// A context bundle with nothing but its story.
@@ -4075,6 +4431,7 @@ mod tests {
                 .iter()
                 .map(|b| BlockerLine {
                     key: &b.key,
+                    title: &b.title,
                     detail: Some(b),
                 })
                 .collect();
@@ -4185,7 +4542,33 @@ mod tests {
         let mut want: Vec<&str> = plain.lines().collect();
         want.insert(1, "  urgent · marked by dana, 2 d ago");
         assert_eq!(story_show(&s), want.join("\n"));
-        assert!(plain.contains("\n  [ ] It works"), "{plain}");
+        assert!(plain.contains("\n  1. [ ] It works"), "{plain}");
+    }
+
+    /// Criteria are numbered from 1 in both renderers, the number being the position `story check` takes. Catches a
+    /// renderer that drops the number or counts from 0.
+    #[test]
+    fn criteria_are_numbered_from_one_in_show_and_context() {
+        let s = StoryDto {
+            criteria: vec![
+                CriterionDto {
+                    text: "a".into(),
+                    done: true,
+                },
+                CriterionDto {
+                    text: "b".into(),
+                    done: false,
+                },
+            ],
+            ..dto(vec![])
+        };
+        let shown = story(&s);
+        assert!(shown.contains("\n  1. [x] a\n  2. [ ] b"), "{shown}");
+        let md = context_markdown(&StoryContextDto {
+            story: s,
+            ..bare_context()
+        });
+        assert!(md.contains("\n1. [x] a\n2. [ ] b\n"), "{md}");
     }
 
     #[test]
@@ -5327,6 +5710,7 @@ mod tests {
             item: LinkedItemDto {
                 key: key.parse().unwrap(),
                 level,
+                kind: (level == ItemType::Story).then_some(Kind::Story),
                 title: title.into(),
             },
         }
@@ -5363,6 +5747,7 @@ mod tests {
         ];
         let s = StoryDto {
             blocked_by: vec!["ABC-28".parse().unwrap()],
+            blocked_by_titled: vec![blocker_of("ABC-28")],
             links: Some(links.clone()),
             ..dto(vec![])
         };
@@ -5370,7 +5755,7 @@ mod tests {
         assert_eq!(
             out,
             format!(
-                "{}\nrelations:\n  blocked by      ● ABC-28\n  follows         ● ABC-25 Billing account\n  is followed by  ● ABC-31 Dunning\n  relates to      ■ ABC-40 Reminder emails",
+                "{}\nrelations:\n  blocked by      ● ABC-28 Earlier\n  follows         ● ABC-25 Billing account\n  is followed by  ● ABC-31 Dunning\n  relates to      ■ ABC-40 Reminder emails",
                 story(&s)
             )
         );
@@ -5427,6 +5812,16 @@ mod tests {
         let c = StoryContextDto {
             story: StoryDto {
                 blocked_by: vec![blocker.key.clone(), unowned.key.clone()],
+                blocked_by_titled: vec![
+                    BlockerDto {
+                        key: blocker.key.clone(),
+                        title: blocker.title.clone(),
+                    },
+                    BlockerDto {
+                        key: unowned.key.clone(),
+                        title: unowned.title.clone(),
+                    },
+                ],
                 links: Some(vec![item_link(
                     ItemLinkType::Duplicates,
                     ItemLinkDirection::In,
@@ -5467,15 +5862,19 @@ mod tests {
             title: "Scenario page".into(),
             url: "https://example.com/wiki/scenario".into(),
         };
-        let block = "web links:\n  Scenario page  https://example.com/wiki/scenario";
+        let block = "web links:\n  - \"Scenario page\"  https://example.com/wiki/scenario";
         let s = StoryDto {
             blocked_by: vec!["ABC-28".parse().unwrap()],
+            blocked_by_titled: vec![blocker_of("ABC-28")],
             web_links: Some(vec![page.clone()]),
             ..dto(vec![])
         };
         assert_eq!(
             story_show(&s),
-            format!("{}\nrelations:\n  blocked by  ● ABC-28\n{block}", story(&s))
+            format!(
+                "{}\nrelations:\n  blocked by  ● ABC-28 Earlier\n{block}",
+                story(&s)
+            )
         );
         let e = EpicDto {
             web_links: Some(vec![page.clone()]),

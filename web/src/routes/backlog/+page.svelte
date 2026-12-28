@@ -33,6 +33,7 @@
 	import NewEpicForm from '#lib/components/NewEpicForm.svelte';
 	import OverridePrompt from '#lib/components/OverridePrompt.svelte';
 	import StoryForm from '#lib/components/StoryForm.svelte';
+	import ResolutionHint from '#lib/components/ResolutionHint.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import Picker from '#lib/ui/Picker.svelte';
 	import Notice from '#lib/ui/Notice.svelte';
@@ -522,6 +523,15 @@
 				>
 			{/each}
 		</div>
+		<ResolutionHint
+			from={r.item.story.delivery}
+			disabled={busy}
+			onprogress={() => {
+				const m = { ...r, to: 'in_progress' as const };
+				resolving = null;
+				move(m);
+			}}
+		/>
 	</Dialog>
 {/if}
 

@@ -938,6 +938,11 @@ async fn get_story_answers_what_the_api_answers_in_both_revisions() {
     want["comments_omitted"] = json!(0);
     want["links_omitted"] = json!(0);
     want["web_links_omitted"] = json!(0);
+    // The one difference: a chat gets the blocker keys, never the titles beside them.
+    want["story"]
+        .as_object_mut()
+        .unwrap()
+        .remove("blocked_by_titled");
 
     let (status, answer) = call_get_story(&h, &t, json!({"key": key})).await;
     assert_eq!(status, 200, "{answer}");

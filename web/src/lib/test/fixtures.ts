@@ -45,6 +45,7 @@ export function story(over: Partial<Story> = {}): Story {
 		labels: [],
 		rank: 0,
 		blocked_by: [],
+		blocked_by_titled: [],
 		prs: [],
 		goals: [],
 		urgent_mark: null,
@@ -133,6 +134,7 @@ export function activity(over: Partial<ActivityEntry> = {}): ActivityEntry {
 		action: 'moved',
 		via: 'interactive',
 		payload: {},
+		text: (over.action ?? 'moved').replaceAll('_', ' '),
 		...over
 	};
 }
@@ -157,6 +159,15 @@ export function me(over: Partial<Me> = {}): Me {
 	return { email: 'me@example.com', role: 'member', token_kind: 'interactive', ...over };
 }
 
+/** The item link name table as the server sends it in `GET /config` (`ItemLinkType::table`). */
+export function linkNames(): InstanceConfig['item_link_names'] {
+	return [
+		{ type: 'follows', out: 'follows', in: 'is followed by', directed: true },
+		{ type: 'duplicates', out: 'duplicates', in: 'is duplicated by', directed: true },
+		{ type: 'relates_to', out: 'relates to', in: 'relates to', directed: false }
+	];
+}
+
 export function config(over: Partial<InstanceConfig> = {}): InstanceConfig {
 	return {
 		horizon_buckets: ['Now', 'Next', 'Later'],
@@ -166,6 +177,7 @@ export function config(over: Partial<InstanceConfig> = {}): InstanceConfig {
 		done_window_days: 14,
 		import_enabled: false,
 		cli_offered: false,
+		item_link_names: linkNames(),
 		...over
 	};
 }
@@ -360,7 +372,7 @@ export function itemLink(over: Partial<ItemLink> = {}): ItemLink {
 		type: 'follows',
 		direction: 'out',
 		label: 'follows',
-		item: { key: 'ABC-11', level: 'story', title: 'title of ABC-11' },
+		item: { key: 'ABC-11', level: 'story', kind: 'story', title: 'title of ABC-11' },
 		...over
 	};
 }

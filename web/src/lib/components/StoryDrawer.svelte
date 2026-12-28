@@ -52,6 +52,7 @@
 	import ActionsMenu, { type MenuItem } from '#lib/ui/ActionsMenu.svelte';
 	import Avatar from '#lib/ui/Avatar.svelte';
 	import CopyKey from '#lib/ui/CopyKey.svelte';
+	import ResolutionHint from './ResolutionHint.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import Notice from '#lib/ui/Notice.svelte';
 	import Toggle from '#lib/ui/Toggle.svelte';
@@ -904,9 +905,9 @@
 					<p class="muted">Nothing blocks this story.</p>
 				{:else}
 					<ul class="blockers" aria-labelledby={label}>
-						{#each s.blocked_by as b (b)}
+						{#each s.blocked_by_titled as { key: b, title } (b)}
 							<li>
-								<a data-sveltekit-reset="false" href={storyHref(page.url, b)}><Glyph level="story" />{b}</a>
+								<a data-sveltekit-reset="false" href={storyHref(page.url, b)}><Glyph level="story" />{b} {title}</a>
 								<button type="button" aria-label="Remove block by {b}" disabled={busy} onclick={() => removeBlocker(b)}>Remove</button>
 							</li>
 						{/each}
@@ -997,6 +998,14 @@
 				>
 			{/each}
 		</div>
+		<ResolutionHint
+			from={s.delivery}
+			disabled={busy}
+			onprogress={() => {
+				askResolution = false;
+				runMove({ to: 'in_progress' });
+			}}
+		/>
 	</Dialog>
 {/if}
 

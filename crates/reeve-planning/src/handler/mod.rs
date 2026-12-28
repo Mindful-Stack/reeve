@@ -29,6 +29,7 @@ pub use dto::{
     sprint_promise_dto, sprint_view_dto, story_promise_field,
 };
 pub use epics::EpicMove;
+pub use plans::hand_written_key;
 use reeve_protocol::{ItemType, Key, KeyRef, Reason, Via};
 pub use similar::SIMILAR_MIN;
 pub use sprints::{SprintPlanning, SprintView, Sprints};
@@ -98,6 +99,9 @@ pub enum HandlerError {
     /// The caller's role does not allow this. Planning is told the role by the route as a value; it never reads identity.
     #[error("forbidden")]
     Forbidden,
+    /// Forbidden, where saying why helps more than the general advice (sign in again).
+    #[error("forbidden: {0}")]
+    ForbiddenBecause(&'static str),
     #[error(transparent)]
     Db(#[from] sqlx::Error),
 }

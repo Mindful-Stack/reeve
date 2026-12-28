@@ -121,16 +121,16 @@ impl PlanningReads for PgPlanningRepo {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         stories: &[Key],
-    ) -> Result<HashMap<Key, Vec<Key>>, RepoError> {
-        let rows: Vec<(String, String)> = sqlx::query_as(
-            "SELECT story_key, blocker_key FROM story_blocks WHERE story_key = ANY($1) ORDER BY story_key, length(blocker_key), blocker_key",
+    ) -> Result<HashMap<Key, Vec<(Key, String)>>, RepoError> {
+        let rows: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT b.story_key, b.blocker_key, x.title FROM story_blocks b JOIN stories x ON x.key = b.blocker_key WHERE b.story_key = ANY($1) ORDER BY b.story_key, length(b.blocker_key), b.blocker_key",
         )
         .bind(stories.iter().map(Key::to_string).collect::<Vec<_>>())
         .fetch_all(&mut **tx)
         .await?;
-        let mut out: HashMap<Key, Vec<Key>> = HashMap::new();
-        for (s, b) in rows {
-            out.entry(key(&s)).or_default().push(key(&b));
+        let mut out: HashMap<Key, Vec<(Key, String)>> = HashMap::new();
+        for (s, b, title) in rows {
+            out.entry(key(&s)).or_default().push((key(&b), title));
         }
         Ok(out)
     }
@@ -163,10 +163,10 @@ impl PlanningReads for PgPlanningRepo {
         // One key sequence, so at most one table has each key; DISTINCT ON guards the map anyway, story first, as
         // `item_types_in` does.
         let rows = sqlx::query(
-            "SELECT DISTINCT ON (key) key, t, title FROM (\
-               SELECT key, 'story' AS t, title, 0 AS o FROM stories WHERE key = ANY($1) \
-               UNION ALL SELECT key, 'epic', title, 1 FROM epics WHERE key = ANY($1) \
-               UNION ALL SELECT key, 'initiative', title, 2 FROM initiatives WHERE key = ANY($1) \
+            "SELECT DISTINCT ON (key) key, t, kind, title FROM (\
+               SELECT key, 'story' AS t, kind, title, 0 AS o FROM stories WHERE key = ANY($1) \
+               UNION ALL SELECT key, 'epic', NULL, title, 1 FROM epics WHERE key = ANY($1) \
+               UNION ALL SELECT key, 'initiative', NULL, title, 2 FROM initiatives WHERE key = ANY($1) \
              ) x ORDER BY key, o",
         )
         .bind(keys.iter().map(Key::to_string).collect::<Vec<_>>())
@@ -180,10 +180,12 @@ impl PlanningReads for PgPlanningRepo {
                 "initiative" => ItemType::Initiative,
                 other => return Err(bad("item type", other).into()),
             };
+            let kind: Option<String> = r.get("kind");
             out.insert(
                 key(r.get("key")),
                 ItemHead {
                     level,
+                    kind: kind.as_deref().map(kind_of).transpose()?,
                     title: r.get("title"),
                 },
             );

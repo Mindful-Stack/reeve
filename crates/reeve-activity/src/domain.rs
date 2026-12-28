@@ -68,4 +68,35 @@ pub struct ActivityFilter {
     pub limit: Option<i64>,
     /// Only entries with a greater id, oldest first (a stream replays in order); `None` lists newest first.
     pub after_id: Option<i64>,
+    /// Only entries with an id at most this (a stream's batch stops at the newest id it read before the policy).
+    pub up_to_id: Option<i64>,
+    /// Which account entries the reader may see (kb/ADR-0019 R6); the default is none.
+    pub accounts: AccountEntries,
+}
+
+/// The entity type of every entry the identity context writes: the activity store stamps it on each `IdentityEvent`,
+/// whatever its action, so a new identity action is an account entry without anyone listing it. Its key is the
+/// entry's subject (the account, or an access entry's email or domain), never the actor.
+pub const ACCOUNT_ENTITY_TYPE: &str = "user";
+
+/// Who may read account entries, applied in the query so a capped page is filled from what the reader may see.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum AccountEntries {
+    /// None at all: the default, so a reader that names no viewer fails closed.
+    #[default]
+    Hidden,
+    /// Only those about this account (an email, matched literally against the stored, normalised subject).
+    About(String),
+    /// Every one: an admin.
+    All,
+}
+
+impl AccountEntries {
+    /// The visibility policy (kb/ADR-0019 R6): an admin reads every account entry, anyone else those about itself.
+    pub fn for_reader(role: reeve_protocol::Role, email: &str) -> Self {
+        match role {
+            reeve_protocol::Role::Admin => Self::All,
+            reeve_protocol::Role::Member => Self::About(email.to_owned()),
+        }
+    }
 }

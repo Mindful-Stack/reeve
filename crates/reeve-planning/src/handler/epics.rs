@@ -1,5 +1,5 @@
 use super::dto::{epic_promise_field, urgent_fields};
-use super::import::{Claim, with_ref};
+use super::import::{Claim, edited_payload, with_ref};
 use super::*;
 use crate::domain::promise::{Clock, Promise};
 use crate::domain::{items::*, urgency::Urgency};
@@ -302,20 +302,17 @@ impl Handlers {
         .into_iter()
         .filter_map(|(field, changed)| changed.then_some(field))
         .collect();
-        let mut payload = serde_json::json!({});
-        if !fields.is_empty() {
-            payload["fields"] = serde_json::json!(fields);
-        }
-        if let Some(m) = &moved {
-            payload["from"] =
-                serde_json::json!({"initiative": m.from.as_ref().map(ToString::to_string)});
-            payload["to"] =
-                serde_json::json!({"initiative": m.to.as_ref().map(ToString::to_string)});
-        }
         let mut tx = self.pool.begin().await?;
         let (r, set) = self
             .set_ref(&mut tx, key, cur.external_ref(), external_ref)
             .await?;
+        let payload = edited_payload(
+            fields,
+            set.as_deref(),
+            moved
+                .as_ref()
+                .map(|m| ("initiative", m.from.as_ref(), m.to.as_ref())),
+        );
         let next = Epic::from_persisted(
             next.key().clone(),
             next.title().into(),
@@ -335,13 +332,7 @@ impl Handlers {
         self.activity
             .record(
                 &mut tx,
-                self.rec(
-                    c,
-                    "epic",
-                    &key.to_string(),
-                    "edited",
-                    with_ref(payload, set.as_deref()),
-                ),
+                self.rec(c, "epic", &key.to_string(), "edited", payload),
             )
             .await?;
         tx.commit().await?;

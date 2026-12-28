@@ -54,10 +54,14 @@ async fn discovery(
     ApiJson(b): ApiJson<DiscoveryMark>,
 ) -> Result<Json<Response<EpicDto>>, AppError> {
     let key = s.handlers.resolve_ref(&key, ItemType::Epic).await?;
-    s.handlers
-        .mark_discovery(&c.ctx(), ItemType::Epic, &key, b.version, b.complete)
+    let written = s
+        .handlers
+        .mark_epic_discovery(&c.ctx(), &key, b.version, b.complete)
         .await?;
-    Ok(ok(s.handlers.epic_dto(&key, c.ctx().now).await?))
+    Ok(ok(s
+        .handlers
+        .epic_dto_as_written(&written, c.ctx().now)
+        .await?))
 }
 
 /// Closes the epic as completed, dropped or merged into another epic (kb/ADR-0036). Refused `epic_has_open_stories`,

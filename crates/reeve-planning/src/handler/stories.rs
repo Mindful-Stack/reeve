@@ -1,6 +1,6 @@
-use super::dto::{story_promise_field, urgent_fields};
+use super::dto::{set_blockers, story_promise_field, urgent_fields};
 use super::epics::epic_dto_of;
-use super::import::{Claim, with_ref};
+use super::import::{Claim, edited_payload, with_ref};
 use super::*;
 use crate::domain::promise::{self, Clock, StoryFacts, StoryPromise, story_promise};
 use crate::domain::{items::*, readiness::compute_readiness, urgency::Urgency};
@@ -345,26 +345,53 @@ impl Handlers {
         for x in criteria.iter_mut() {
             x.text = x.text.trim().to_string();
         }
-        if criteria.iter().any(|x| x.text.is_empty()) {
-            return Err(HandlerError::Validation(
-                "a criterion must not be blank".into(),
-            ));
-        }
+        check_criteria(criteria.iter().map(|x| x.text.as_str()))?;
+        let kind = kind.unwrap_or(cur.kind());
+        let description = description.unwrap_or_else(|| cur.description().into());
+        let owner = owner
+            .map(|o| o.map(|e| reeve_protocol::normalise_email(&e)))
+            .unwrap_or(cur.owner().map(String::from));
+        let labels = labels.unwrap_or_else(|| cur.labels().to_vec());
+        // The entry names every field the edit changed (`edited_payload`); other fields are named, never copied.
+        let mut fields: Vec<&str> = [
+            ("title", title != cur.title()),
+            ("description", description != cur.description()),
+            ("kind", kind != cur.kind()),
+            ("epic", epic.as_ref() != cur.epic()),
+            ("criteria", criteria != cur.criteria()),
+            ("owner", owner.as_deref() != cur.owner()),
+            ("labels", labels != cur.labels()),
+        ]
+        .into_iter()
+        .filter_map(|(field, changed)| changed.then_some(field))
+        .collect();
         let mut tx = self.pool.begin().await?;
         let (r, set) = self
             .set_ref(&mut tx, key, cur.external_ref(), external_ref)
             .await?;
+        // A reorder changes a story's rank without bumping its version, so the read above can be stale on rank alone:
+        // compare against the row this transaction locks, where the UPDATE below would have taken its lock anyway.
+        if let Some(r) = rank {
+            let locked = self
+                .ports
+                .stories
+                .get_story_for_update(&mut tx, key)
+                .await?;
+            if r != locked.rank() {
+                fields.push("rank");
+            }
+        }
+        let moved = (epic.as_ref() != cur.epic()).then(|| ("epic", cur.epic(), epic.as_ref()));
+        let payload = edited_payload(fields, set.as_deref(), moved);
         let next = Story::from_persisted(
             cur.key().clone(),
             title,
-            kind.unwrap_or(cur.kind()),
+            kind,
             epic,
-            description.unwrap_or_else(|| cur.description().into()),
+            description,
             criteria,
-            owner
-                .map(|o| o.map(|e| reeve_protocol::normalise_email(&e)))
-                .unwrap_or(cur.owner().map(String::from)),
-            labels.unwrap_or_else(|| cur.labels().to_vec()),
+            owner,
+            labels,
             cur.rank(),
             cur.delivery(),
             cur.resolution(),
@@ -384,13 +411,7 @@ impl Handlers {
         self.activity
             .record(
                 &mut tx,
-                self.rec(
-                    c,
-                    "story",
-                    &key.to_string(),
-                    "edited",
-                    with_ref(serde_json::json!({}), set.as_deref()),
-                ),
+                self.rec(c, "story", &key.to_string(), "edited", payload),
             )
             .await?;
         tx.commit().await?;
@@ -664,7 +685,8 @@ impl Handlers {
     /// Places a todo story before `before` (another todo story), or at the end of the todo column. One transaction at the
     /// caller's version: the whole column is locked and renumbered 0..n-1 in one statement, only the moved story's version
     /// is bumped (rank is ordering metadata, so a neighbour's open editor keeps its base), and one `reranked` entry with the
-    /// story's old and new 0-based positions is written last. A placement that changes nothing writes nothing.
+    /// story's old and new 0-based positions is written last. A placement that changes nothing writes nothing. Answers
+    /// the story as this rerank left it.
     pub async fn rank_story(
         &self,
         c: &Ctx,
@@ -729,7 +751,8 @@ impl Handlers {
             .map(|(i, k)| (k, i as i32))
             .collect();
         self.ports.stories.set_ranks(&mut tx, &ranks).await?;
-        self.ports
+        let written = self
+            .ports
             .stories
             .touch_story(&mut tx, key, version, c.now)
             .await?;
@@ -746,7 +769,7 @@ impl Handlers {
             )
             .await?;
         tx.commit().await?;
-        Ok(self.ports.stories.get_story(key).await?)
+        Ok(written)
     }
 
     pub async fn add_block(&self, c: &Ctx, story: &Key, blocker: &Key) -> Result<(), HandlerError> {
@@ -883,7 +906,7 @@ impl Handlers {
         story: &Story,
         now: DateTime<Utc>,
     ) -> Result<StoryDto, HandlerError> {
-        let urg = self.urgency_in(tx, now).await?;
+        let urg = self.urgency_of_story_in(tx, now, story).await?;
         let clock = self.promise_clock_in(tx, now).await?;
         let mut dto = self
             .story_dtos_in(tx, std::slice::from_ref(story), &urg, &clock)
@@ -933,7 +956,13 @@ impl Handlers {
         let mut blockers = self.ports.reads.blockers_of_many(tx, &keys).await?;
         let mut prs = self.ports.reads.pull_requests_for_many(tx, &keys).await?;
         let mut goals = self.ports.reads.active_goals_of_stories(tx, &keys).await?;
-        let promises = self.ports.reads.promise_facts_in(tx, &keys, &[]).await?;
+        // The story's own promise is read here; its delivery, done_at and epic are the ones `s` carries, and the
+        // epic's promise is that epic's, so the promise agrees with the rest of the answer even when `s` is a write's
+        // row and the store has moved on since (kb/ADR-0025 R3, R4).
+        let mut epics: Vec<Key> = stories.iter().filter_map(|s| s.epic().cloned()).collect();
+        epics.sort_by_key(|k| k.to_string());
+        epics.dedup();
+        let promises = self.ports.reads.promise_facts_in(tx, &keys, &epics).await?;
         // `promise_facts_in` answers every listed story that has a row, promised or not; a story read in this snapshot
         // always has one, so the empty row is only a guard.
         let no_row = StoryPromiseRow::default();
@@ -941,7 +970,7 @@ impl Handlers {
             .iter()
             .map(|s| {
                 let mut dto = StoryDto::from(s);
-                dto.blocked_by = blockers.remove(s.key()).unwrap_or_default();
+                set_blockers(&mut dto, blockers.remove(s.key()).unwrap_or_default());
                 dto.prs = prs
                     .remove(s.key())
                     .unwrap_or_default()
@@ -959,9 +988,9 @@ impl Handlers {
                 let facts = StoryFacts {
                     delivery: s.delivery(),
                     resolution: s.resolution(),
-                    done_at: row.done_at,
+                    done_at: s.done_at(),
                     own: row.own.as_ref(),
-                    epic: row.epic.as_ref().map(|(k, p)| (k, p)),
+                    epic: s.epic().and_then(|k| promises.epics.get(k).map(|p| (k, p))),
                 };
                 let sp = story_promise(&facts, clock);
                 dto.promise = story_promise_field(sp.as_ref());
@@ -1042,7 +1071,10 @@ impl Handlers {
             .blockers_of_many(tx, std::slice::from_ref(key))
             .await?
             .remove(key)
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect::<Vec<_>>();
         let mut stories = vec![s];
         stories.extend(self.ports.reads.stories_by_keys(tx, &blocker_keys).await?);
         let mut dtos = self

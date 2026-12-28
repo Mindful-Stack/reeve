@@ -108,6 +108,10 @@
             "type": "integer"
           },
           "payload": {},
+          "text": {
+            "description": "What changed, in words, as every client shows it (\"moved to in progress, now owned by ann@example.com\"), with\n\" via <client>\" for a write made through an MCP client. Stored text put together: escape it as such.",
+            "type": "string"
+          },
           "via": {
             "$ref": "#/components/schemas/Via"
           }
@@ -120,7 +124,8 @@
           "entity_type",
           "entity_key",
           "action",
-          "payload"
+          "payload",
+          "text"
         ],
         "type": "object"
       },
@@ -197,8 +202,12 @@
       },
       "AddItemLink": {
         "additionalProperties": false,
-        "description": "`POST /items/{key}/links`: the item in the path follows, duplicates or relates to `to`. Always the forward\nform; there is no way to write the reverse wording. Any other field is refused rather than ignored.",
+        "description": "`POST /items/{key}/links`: the item in the path follows, duplicates or relates to `to` (`direction` out, the\ndefault), or, with `direction: in`, is followed or duplicated by `to`. The server stores the forward form either\nway. Any other field is refused rather than ignored.",
         "properties": {
+          "direction": {
+            "$ref": "#/components/schemas/ItemLinkDirection",
+            "description": "The side the path item reads the link from. `in` for `relates_to` names the same link as `out`."
+          },
           "to": {
             "$ref": "#/components/schemas/KeyRef",
             "description": "A key or an external reference of an item of any level."
@@ -470,6 +479,22 @@
         },
         "required": [
           "blocker"
+        ],
+        "type": "object"
+      },
+      "BlockerDto": {
+        "description": "A story that blocks another, with its title, so a row can say what it is waiting on without a second read.",
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/Key"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "title"
         ],
         "type": "object"
       },
@@ -841,6 +866,14 @@
           "body": {
             "type": "string"
           },
+          "edited_at": {
+            "description": "When its author last edited it (GRA-1054); `at` stays the time it was written.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "external_ref": {
             "type": [
               "string",
@@ -904,6 +937,14 @@
               }
             ]
           },
+          "removed_at": {
+            "description": "When its author removed it (GRA-1054): `body` is then empty, and the comment stays in its thread as a marker.\nOnly the author removes a comment, so `author` is who removed it.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "split_from": {
             "description": "On a thread's first comment: the comment this conversation split from, on any item.",
             "format": "int64",
@@ -919,6 +960,11 @@
               "integer",
               "null"
             ]
+          },
+          "version": {
+            "description": "Counts the comment's changes: 1 as written, one more per edit or removal. An edit may name the version it read\n(`EditComment::version`).",
+            "format": "int64",
+            "type": "integer"
           }
         },
         "required": [
@@ -1725,6 +1771,26 @@
         },
         "required": [
           "version"
+        ],
+        "type": "object"
+      },
+      "EditComment": {
+        "description": "`PATCH /api/v1/comments/{id}`: the comment's new text. Only its author may edit it (GRA-1054).",
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "version": {
+            "description": "The comment's `version` as the caller read it. When the comment is at another one the edit is refused with a\nconflict (409, `current` the comment's version), unless its text is already `body`. Absent: no check.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "body"
         ],
         "type": "object"
       },
@@ -3049,6 +3115,13 @@
             "description": "`[import] enabled`: the import endpoints answer 404 unless this is true.",
             "type": "boolean"
           },
+          "item_link_names": {
+            "description": "The item link names with their wording for each side, in display order (`ItemLinkType::table`): a client words\nno name of its own.",
+            "items": {
+              "$ref": "#/components/schemas/ItemLinkNameDto"
+            },
+            "type": "array"
+          },
           "key_prefix": {
             "type": "string"
           },
@@ -3066,7 +3139,8 @@
           "key_prefix",
           "horizon_buckets",
           "repos",
-          "sign_in_configured"
+          "sign_in_configured",
+          "item_link_names"
         ],
         "type": "object"
       },
@@ -3138,6 +3212,33 @@
           "direction",
           "label",
           "item"
+        ],
+        "type": "object"
+      },
+      "ItemLinkNameDto": {
+        "description": "One row of the name table on the wire (`GET /config`'s `item_link_names`), so a client words no name of its own:\nan Add form offers each side's wording and sends the side chosen as `AddItemLink`'s `direction`.",
+        "properties": {
+          "directed": {
+            "description": "Whether the two items have different roles. False for `relates_to`, which has one wording and is always `out`.",
+            "type": "boolean"
+          },
+          "in": {
+            "description": "Read from the other item (`direction: in`): \"is followed by\". The same as `out` for a name with no direction.",
+            "type": "string"
+          },
+          "out": {
+            "description": "Read from the item that follows, duplicates or relates (`direction: out`): \"follows\".",
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/components/schemas/ItemLinkType"
+          }
+        },
+        "required": [
+          "type",
+          "out",
+          "in",
+          "directed"
         ],
         "type": "object"
       },
@@ -3265,6 +3366,17 @@
           "key": {
             "$ref": "#/components/schemas/Key"
           },
+          "kind": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Kind",
+                "description": "A story's kind (story, bug, chore), so it shows its own glyph; null for an initiative or an epic."
+              }
+            ]
+          },
           "level": {
             "$ref": "#/components/schemas/ItemType"
           },
@@ -3275,6 +3387,7 @@
         "required": [
           "key",
           "level",
+          "kind",
           "title"
         ],
         "type": "object"
@@ -6996,6 +7109,13 @@
                     "description": "`[import] enabled`: the import endpoints answer 404 unless this is true.",
                     "type": "boolean"
                   },
+                  "item_link_names": {
+                    "description": "The item link names with their wording for each side, in display order (`ItemLinkType::table`): a client words\nno name of its own.",
+                    "items": {
+                      "$ref": "#/components/schemas/ItemLinkNameDto"
+                    },
+                    "type": "array"
+                  },
                   "key_prefix": {
                     "type": "string"
                   },
@@ -7013,7 +7133,8 @@
                   "key_prefix",
                   "horizon_buckets",
                   "repos",
-                  "sign_in_configured"
+                  "sign_in_configured",
+                  "item_link_names"
                 ],
                 "type": "object"
               }
@@ -8416,6 +8537,13 @@
                     },
                     "type": "array"
                   },
+                  "blocked_by_titled": {
+                    "description": "The same stories, in the same order, each with its title (GRA-885).",
+                    "items": {
+                      "$ref": "#/components/schemas/BlockerDto"
+                    },
+                    "type": "array"
+                  },
                   "criteria": {
                     "items": {
                       "$ref": "#/components/schemas/CriterionDto"
@@ -8556,6 +8684,7 @@
                   "labels",
                   "rank",
                   "blocked_by",
+                  "blocked_by_titled",
                   "delivery",
                   "version",
                   "prs",
@@ -8759,6 +8888,10 @@
                       "type": "integer"
                     },
                     "payload": {},
+                    "text": {
+                      "description": "What changed, in words, as every client shows it (\"moved to in progress, now owned by ann@example.com\"), with\n\" via <client>\" for a write made through an MCP client. Stored text put together: escape it as such.",
+                      "type": "string"
+                    },
                     "via": {
                       "$ref": "#/components/schemas/Via"
                     }
@@ -8771,7 +8904,8 @@
                     "entity_type",
                     "entity_key",
                     "action",
-                    "payload"
+                    "payload",
+                    "text"
                   ],
                   "type": "object"
                 },
@@ -9135,6 +9269,14 @@
                     "body": {
                       "type": "string"
                     },
+                    "edited_at": {
+                      "description": "When its author last edited it (GRA-1054); `at` stays the time it was written.",
+                      "format": "date-time",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
                     "external_ref": {
                       "type": [
                         "string",
@@ -9198,6 +9340,14 @@
                         }
                       ]
                     },
+                    "removed_at": {
+                      "description": "When its author removed it (GRA-1054): `body` is then empty, and the comment stays in its thread as a marker.\nOnly the author removes a comment, so `author` is who removed it.",
+                      "format": "date-time",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
                     "split_from": {
                       "description": "On a thread's first comment: the comment this conversation split from, on any item.",
                       "format": "int64",
@@ -9213,6 +9363,11 @@
                         "integer",
                         "null"
                       ]
+                    },
+                    "version": {
+                      "description": "Counts the comment's changes: 1 as written, one more per edit or removal. An edit may name the version it read\n(`EditComment::version`).",
+                      "format": "int64",
+                      "type": "integer"
                     }
                   },
                   "required": [
@@ -11692,6 +11847,13 @@
             },
             "type": "array"
           },
+          "blocked_by_titled": {
+            "description": "The same stories, in the same order, each with its title (GRA-885).",
+            "items": {
+              "$ref": "#/components/schemas/BlockerDto"
+            },
+            "type": "array"
+          },
           "criteria": {
             "items": {
               "$ref": "#/components/schemas/CriterionDto"
@@ -11832,6 +11994,7 @@
           "labels",
           "rank",
           "blocked_by",
+          "blocked_by_titled",
           "delivery",
           "version",
           "prs",
@@ -12709,6 +12872,7 @@
     },
     "/api/v1/activity": {
       "get": {
+        "description": "Account entries (entity type `user`) are listed only to admins and to the account the entry is about.",
         "operationId": "activity_list",
         "parameters": [
           {
@@ -13455,7 +13619,7 @@
             "bearer": []
           }
         ],
-        "summary": "Removes the template. Briefs already made from it do not change; if it was its level's default, the level has\nnone."
+        "summary": "Removes the template. Briefs already made from it do not change; if it was its level's default, the level has\nnone. Removing a template that is not there (already removed) answers ok and changes nothing."
       },
       "get": {
         "operationId": "get_brief_template",
@@ -13804,6 +13968,202 @@
           }
         ],
         "summary": "Makes the template its level's default, taking the mark from the level's previous default. A create that asks\nfor the level's default (`default_template`) starts from it; a create that asks for nothing starts empty."
+      }
+    },
+    "/api/v1/comments/{id}": {
+      "delete": {
+        "operationId": "comment_remove",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Vec_CommentDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Empty"
+                }
+              }
+            },
+            "description": "validation error"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Empty"
+                }
+              }
+            },
+            "description": "unauthenticated"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Empty"
+                }
+              }
+            },
+            "description": "not the comment's author"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Empty"
+                }
+              }
+            },
+            "description": "not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Empty"
+                }
+              }
+            },
+            "description": "version conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Empty"
+                }
+              }
+            },
+            "description": "refused with reasons"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "GRA-1054: the author removes a comment; anyone else, admins included, is refused (403). It stays in its thread as\na marker without its text. Removing an open ask withdraws it. Answers the comments on what it was on; a repeat\nwrites nothing."
+      },
+      "patch": {
+        "operationId": "comment_edit",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EditComment"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Vec_CommentDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Empty"
+                }
+              }
+            },
+            "description": "validation error"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Empty"
+                }
+              }
+            },
+            "description": "unauthenticated"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Empty"
+                }
+              }
+            },
+            "description": "not the comment's author"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Empty"
+                }
+              }
+            },
+            "description": "not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Empty"
+                }
+              }
+            },
+            "description": "version conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_Empty"
+                }
+              }
+            },
+            "description": "refused with reasons"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "GRA-1054: the author edits a comment's text; anyone else, admins included, is refused (403). Answers the comments\non what it is on, as an add does. The same text again writes nothing. A `version` the comment is no longer at is\na conflict (409) naming the current one."
       }
     },
     "/api/v1/config": {
@@ -16423,7 +16783,7 @@
             "content": {
               "text/event-stream": {}
             },
-            "description": "text/event-stream: first an `event: cursor` frame carrying the start id, then `event: activity` frames whose `id` is the entry id and whose data is ActivityEntryDto JSON"
+            "description": "text/event-stream: first an `event: cursor` frame carrying the start id, then `event: activity` frames whose `id` is the entry id and whose data is ActivityEntryDto JSON. Account entries (entity type `user`) reach only admins and the account the entry is about."
           },
           "400": {
             "content": {
@@ -18637,7 +18997,7 @@
             "bearer": []
           }
         ],
-        "summary": "Says that the item in the path follows, duplicates or relates to `to`. Informational: it holds no work back\n(a story is held back with `POST /stories/{key}/blocks`). Adding a link that exists answers ok and changes\nnothing. Answers the item's links."
+        "summary": "Says that the item in the path follows, duplicates or relates to `to`, or with `direction: in` that `to` does\n(\"is followed by\"): the link is stored in its forward form. Informational: it holds no work back (a story is\nheld back with `POST /stories/{key}/blocks`). Adding a link that exists answers ok and changes nothing. Answers\nthe item's links."
       }
     },
     "/api/v1/items/{key}/links/{type}/{to}": {

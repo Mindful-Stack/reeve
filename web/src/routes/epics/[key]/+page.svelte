@@ -45,6 +45,7 @@
 	import Attachments from '#lib/components/Attachments.svelte';
 	import Relations from '#lib/components/Relations.svelte';
 	import ImageUploadsRow from '#lib/components/ImageUploadsRow.svelte';
+	import TemplatePicker from '#lib/components/TemplatePicker.svelte';
 	import { ImageUploads, attachable } from '#lib/attach.svelte.ts';
 	import { focusIsFree } from '#lib/focus.ts';
 	import { session } from '#lib/me.svelte.ts';
@@ -75,6 +76,9 @@
 	let busy = $state(false);
 
 	let editing = $state(false);
+	/** The brief was blank (after trimming) when the editor opened: the editor offers the level's brief templates, by the
+	 *  create form's rule (#lib/templates.ts), and sends only the brief (GRA-917). */
+	let offerTemplates = $state(false);
 	let briefDraft = $state('');
 	/** The version (and brief) the open editor started from. A live refetch moves `version` under the draft; saving with
 	 *  the base turns a change to the brief made meanwhile into a conflict instead of silently overwriting it, while a
@@ -248,10 +252,10 @@
 			initiatives = inis;
 			loadError = null;
 			staleNotice = null;
-			// Advisory reads: each fails to an empty list rather than failing the page.
+			// Advisory reads: each fails to an empty list (the comments: to the last good one) rather than failing the page.
 			const [f, t, a] = await Promise.all([
 				unwrap(api.GET('/api/v1/epics/{key}/findings', { params: { path: { key: k } } })).catch(() => []),
-				unwrap(api.GET('/api/v1/items/{key}/comments', { params: { path: { key: k } } })).catch(() => []),
+				unwrap(api.GET('/api/v1/items/{key}/comments', { params: { path: { key: k } } })).catch(() => comments),
 				unwrap(api.GET('/api/v1/activity', { params: { query: { entity_type: 'epic', entity_key: e.key } } })).catch(() => [])
 			]);
 			if (seq !== latest) return;
@@ -349,6 +353,7 @@
 		briefUploads.reset();
 		briefDraft = epic?.brief ?? '';
 		briefBase = { version: epic?.version ?? 0, text: epic?.brief ?? '' };
+		offerTemplates = !(epic?.brief ?? '').trim();
 		editing = true;
 	}
 
@@ -640,6 +645,7 @@
 			<h2 id="brief">Brief</h2>
 			{#if editing}
 				<form class="brief-edit" onsubmit={saveBrief}>
+					{#if offerTemplates}<TemplatePicker level="epic" bind:text={briefDraft} prefill={false} disabled={busy} />{/if}
 					<textarea
 						bind:this={briefField}
 						bind:value={briefDraft}
@@ -797,7 +803,9 @@
 						<Comments
 							itemKey={ep.key}
 							{comments}
-							onposted={(t) => {
+							onposted={(t, k) => {
+								// A write sent from another item answers for that item's thread, not this one.
+								if (k !== epic?.key) return;
 								// A reload started before the post could answer with the thread before it; reloading now supersedes it.
 								comments = t;
 								reload();

@@ -75,6 +75,15 @@ impl From<&Epic> for EpicDto {
     }
 }
 /// `blocked_by`, `prs` and `goals` are empty; the handler fills them from the repo.
+/// A story's blockers, each with its title, in the order read: `blocked_by` the keys, `blocked_by_titled` both.
+pub(super) fn set_blockers(dto: &mut StoryDto, blockers: Vec<(Key, String)>) {
+    dto.blocked_by = blockers.iter().map(|(k, _)| k.clone()).collect();
+    dto.blocked_by_titled = blockers
+        .into_iter()
+        .map(|(key, title)| reeve_protocol::BlockerDto { key, title })
+        .collect();
+}
+
 impl From<&Story> for StoryDto {
     fn from(s: &Story) -> Self {
         Self {
@@ -95,6 +104,7 @@ impl From<&Story> for StoryDto {
             labels: s.labels().to_vec(),
             rank: s.rank(),
             blocked_by: vec![],
+            blocked_by_titled: vec![],
             delivery: s.delivery(),
             resolution: s.resolution(),
             external_ref: s.external_ref().map(str::to_owned),
@@ -614,6 +624,7 @@ pub(crate) fn item_link_dto(
         item: LinkedItemDto {
             key: other.clone(),
             level: head.level,
+            kind: head.kind,
             title: head.title.clone(),
         },
     }

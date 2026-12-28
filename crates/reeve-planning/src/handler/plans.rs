@@ -11,8 +11,9 @@
 //! another level (`check_name_levels`). Two applies of one plan id that run at once can both pass that check, so
 //! each create a plan makes (`create_initiative_guarded` and its epic and story forms) also takes a lock on its
 //! idempotency key and looks for the key at the other two levels inside its transaction; the apply that comes
-//! second is refused there (`name_taken_meanwhile`). That covers applies of one plan id: a single create that
-//! sends a plan's key by hand takes no lock and is not stopped (GRA-984 reserves the prefix). A plan is not
+//! second is refused there (`name_taken_meanwhile`). That covers applies of one plan id: a single create of an
+//! initiative, an epic, a story or a required decision refuses a key with the `plan:` prefix, so a plan's key cannot
+//! be sent by hand (`hand_written_key`). A plan is not
 //! stored: nothing reads a plan's state and it has no lifecycle, so the rule is guarded where an external
 //! reference is, by a lock and a look in the creating transaction.
 //!
@@ -49,7 +50,21 @@ enum Target {
 /// The idempotency key of a plan item: the id's length first, so any characters (the skills put `:` in ids, as in
 /// their idempotency keys) give one key per plan and name; `id a:b, name c` and `id a, name b:c` differ.
 fn plan_key(id: &str, name: &str) -> String {
-    format!("plan:{}:{id}:{name}", id.len())
+    format!("{PLAN_KEY_PREFIX}{}:{id}:{name}", id.len())
+}
+
+const PLAN_KEY_PREFIX: &str = "plan:";
+
+/// The idempotency key of a single create of a level a plan creates (an initiative, an epic, a story, a required
+/// decision), refused when it starts with a plan's prefix: only a plan stores a key of that shape, so a hand-written
+/// one cannot put one plan name at two levels. A comment is not a level a plan creates and is not refused.
+pub fn hand_written_key(raw: &str) -> Result<&str, HandlerError> {
+    if raw.starts_with(PLAN_KEY_PREFIX) {
+        return Err(HandlerError::Validation(
+            "an idempotency key must not start with plan: (reserved for reeve apply)".into(),
+        ));
+    }
+    Ok(raw)
 }
 
 /// What every reference of a plan names, kept by the place a reference stands in. A plan name is one item
@@ -172,8 +187,16 @@ enum Identity {
 }
 
 impl Handlers {
-    pub async fn apply_plan(&self, c: &Ctx, p: ApplyPlan) -> Result<PlanApplied, HandlerError> {
-        let refs = self.validate_plan(&p).await?;
+    /// Applies a plan. Who may own an initiative is identity's to say and planning has no port to ask it
+    /// (kb/ADR-0010), so the caller hands in `refuse_owner`, which answers why a supplied owner is refused; its
+    /// answers join the plan's other problems in `validate_plan`'s one list.
+    pub async fn apply_plan(
+        &self,
+        c: &Ctx,
+        p: ApplyPlan,
+        refuse_owner: &(dyn Fn(&str) -> Option<String> + Sync),
+    ) -> Result<PlanApplied, HandlerError> {
+        let refs = self.validate_plan(&p, refuse_owner).await?;
         self.check_plan_epics_open(&p, &refs).await?;
         let id = p.id.trim();
         let idem = |name: &str| plan_key(id, name);
@@ -465,7 +488,11 @@ impl Handlers {
 
     /// Every problem in the plan, all at once (an agent fixes the file in one pass), before anything is written. Returns
     /// what each reference in the plan names, in the scope of the place it stands in.
-    async fn validate_plan(&self, p: &ApplyPlan) -> Result<Refs, HandlerError> {
+    async fn validate_plan(
+        &self,
+        p: &ApplyPlan,
+        refuse_owner: &(dyn Fn(&str) -> Option<String> + Sync),
+    ) -> Result<Refs, HandlerError> {
         let mut errors: Vec<String> = vec![];
         let id = p.id.trim();
         if id.is_empty() || id.chars().count() > 100 {
@@ -527,10 +554,14 @@ impl Handlers {
                 errors.push(format!("{at}: {e}"));
             }
             // A plan names its initiatives' months as a request does, so the rule for a named month applies
-            // (`named_target_month`). The owner is not judged here: who is allowed is identity's to say, and
-            // planning cannot ask.
+            // (`named_target_month`).
             if let Err(e) = named_target_month(i.target_month.clone()) {
                 errors.push(format!("{at}: {e}"));
+            }
+            if let Some(o) = supplied_owner(i.owner.as_deref())
+                && let Some(why) = refuse_owner(&o)
+            {
+                errors.push(format!("{at}: {why}"));
             }
             if let Some(r) = &i.external_ref
                 && let Err(HandlerError::Validation(m)) = check_item_ref(r, prefix)

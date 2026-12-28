@@ -45,6 +45,8 @@ pub enum Initiative {
         #[arg(long)]
         external_ref: Option<String>,
     },
+    /// Show the item's activity, newest first: when (UTC), who and what changed.
+    Activity(super::ActivityArgs),
     /// Show one initiative, with its advisory findings in text output.
     Show {
         /// Initiative key.
@@ -172,6 +174,9 @@ pub async fn run(c: &Client, i: Initiative, json: bool) -> anyhow::Result<i32> {
                 },
             )
             .await?
+        }
+        Initiative::Activity(args) => {
+            super::activity(c, json, ("initiatives", "initiative"), args).await?
         }
         Initiative::Show { key } => {
             let out = c

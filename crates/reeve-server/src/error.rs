@@ -10,6 +10,8 @@ use reeve_protocol::{ErrorCode, Reason};
 pub enum AppError {
     Unauthenticated,
     Forbidden,
+    /// 403 `forbidden` saying why.
+    ForbiddenBecause(&'static str),
     NotFound,
     MethodNotAllowed,
     Conflict {
@@ -30,6 +32,7 @@ impl From<HandlerError> for AppError {
             HandlerError::Validation(m) => Self::Validation(m),
             HandlerError::Refused(r) => Self::Refused(r),
             HandlerError::Forbidden => Self::Forbidden,
+            HandlerError::ForbiddenBecause(why) => Self::ForbiddenBecause(why),
             HandlerError::Db(e) => AppError::from(e),
         }
     }
@@ -84,6 +87,14 @@ impl IntoResponse for AppError {
                 reeve_protocol::Response::Error {
                     code: ErrorCode::Forbidden,
                     message: "forbidden".into(),
+                    current: None,
+                },
+            ),
+            AppError::ForbiddenBecause(why) => (
+                StatusCode::FORBIDDEN,
+                reeve_protocol::Response::Error {
+                    code: ErrorCode::Forbidden,
+                    message: why.into(),
                     current: None,
                 },
             ),

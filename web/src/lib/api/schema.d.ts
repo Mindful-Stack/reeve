@@ -91,6 +91,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** @description Account entries (entity type `user`) are listed only to admins and to the account the entry is about. */
         get: operations["activity_list"];
         put?: never;
         post?: never;
@@ -185,7 +186,7 @@ export interface paths {
         post?: never;
         /**
          * Removes the template. Briefs already made from it do not change; if it was its level's default, the level has
-         *     none.
+         *     none. Removing a template that is not there (already removed) answers ok and changes nothing.
          */
         delete: operations["remove_brief_template"];
         options?: never;
@@ -216,6 +217,32 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/comments/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * GRA-1054: the author removes a comment; anyone else, admins included, is refused (403). It stays in its thread as
+         *     a marker without its text. Removing an open ask withdraws it. Answers the comments on what it was on; a repeat
+         *     writes nothing.
+         */
+        delete: operations["comment_remove"];
+        options?: never;
+        head?: never;
+        /**
+         * GRA-1054: the author edits a comment's text; anyone else, admins included, is refused (403). Answers the comments
+         *     on what it is on, as an add does. The same text again writes nothing. A `version` the comment is no longer at is
+         *     a conflict (409) naming the current one.
+         */
+        patch: operations["comment_edit"];
         trace?: never;
     };
     "/api/v1/config": {
@@ -927,9 +954,10 @@ export interface paths {
         get: operations["list_item_links"];
         put?: never;
         /**
-         * Says that the item in the path follows, duplicates or relates to `to`. Informational: it holds no work back
-         *     (a story is held back with `POST /stories/{key}/blocks`). Adding a link that exists answers ok and changes
-         *     nothing. Answers the item's links.
+         * Says that the item in the path follows, duplicates or relates to `to`, or with `direction: in` that `to` does
+         *     ("is followed by"): the link is stored in its forward form. Informational: it holds no work back (a story is
+         *     held back with `POST /stories/{key}/blocks`). Adding a link that exists answers ok and changes nothing. Answers
+         *     the item's links.
          */
         post: operations["add_item_link"];
         delete?: never;
@@ -1569,6 +1597,11 @@ export interface components {
             /** Format: int64 */
             id: number;
             payload: unknown;
+            /**
+             * @description What changed, in words, as every client shows it ("moved to in progress, now owned by ann@example.com"), with
+             *     " via <client>" for a write made through an MCP client. Stored text put together: escape it as such.
+             */
+            text: string;
             via: components["schemas"]["Via"];
         };
         AddComment: {
@@ -1603,10 +1636,13 @@ export interface components {
             split_from?: number | null;
         };
         /**
-         * @description `POST /items/{key}/links`: the item in the path follows, duplicates or relates to `to`. Always the forward
-         *     form; there is no way to write the reverse wording. Any other field is refused rather than ignored.
+         * @description `POST /items/{key}/links`: the item in the path follows, duplicates or relates to `to` (`direction` out, the
+         *     default), or, with `direction: in`, is followed or duplicated by `to`. The server stores the forward form either
+         *     way. Any other field is refused rather than ignored.
          */
         AddItemLink: {
+            /** @description The side the path item reads the link from. `in` for `relates_to` names the same link as `out`. */
+            direction?: components["schemas"]["ItemLinkDirection"];
             /** @description A key or an external reference of an item of any level. */
             to: components["schemas"]["KeyRef"];
             type: components["schemas"]["ItemLinkType"];
@@ -1709,6 +1745,11 @@ export interface components {
         };
         BlockEdge: {
             blocker: components["schemas"]["KeyRef"];
+        };
+        /** @description A story that blocks another, with its title, so a row can say what it is waiting on without a second read. */
+        BlockerDto: {
+            key: components["schemas"]["Key"];
+            title: string;
         };
         /** @description A brief template as every member reads it. `version` is what an edit must name; the default mark changes none. */
         BriefTemplateDto: {
@@ -1820,6 +1861,11 @@ export interface components {
             at: string;
             author: string;
             body: string;
+            /**
+             * Format: date-time
+             * @description When its author last edited it (GRA-1054); `at` stays the time it was written.
+             */
+            edited_at?: string | null;
             external_ref?: string | null;
             /** Format: int64 */
             id: number;
@@ -1833,6 +1879,12 @@ export interface components {
             on_initiative?: null | components["schemas"]["Key"];
             on_story?: null | components["schemas"]["Key"];
             /**
+             * Format: date-time
+             * @description When its author removed it (GRA-1054): `body` is then empty, and the comment stays in its thread as a marker.
+             *     Only the author removes a comment, so `author` is who removed it.
+             */
+            removed_at?: string | null;
+            /**
              * Format: int64
              * @description On a thread's first comment: the comment this conversation split from, on any item.
              */
@@ -1843,6 +1895,12 @@ export interface components {
              *     a thread of its own.
              */
             thread_id?: number | null;
+            /**
+             * Format: int64
+             * @description Counts the comment's changes: 1 as written, one more per edit or removal. An edit may name the version it read
+             *     (`EditComment::version`).
+             */
+            version?: number;
         };
         /** @enum {string} */
         Confidence: "on_track" | "at_risk" | "off_track";
@@ -2146,6 +2204,16 @@ export interface components {
             name?: string | null;
             /** Format: int64 */
             version: number;
+        };
+        /** @description `PATCH /api/v1/comments/{id}`: the comment's new text. Only its author may edit it (GRA-1054). */
+        EditComment: {
+            body: string;
+            /**
+             * Format: int64
+             * @description The comment's `version` as the caller read it. When the comment is at another one the edit is refused with a
+             *     conflict (409, `current` the comment's version), unless its text is already `body`. Absent: no check.
+             */
+            version?: number | null;
         };
         /**
          * @description Edits a required decision's planner-side fields (kb/ADR-0004 R2). The record reference is set with `link`, the check
@@ -2570,6 +2638,11 @@ export interface components {
             horizon_buckets: string[];
             /** @description `[import] enabled`: the import endpoints answer 404 unless this is true. */
             import_enabled?: boolean;
+            /**
+             * @description The item link names with their wording for each side, in display order (`ItemLinkType::table`): a client words
+             *     no name of its own.
+             */
+            item_link_names: components["schemas"]["ItemLinkNameDto"][];
             key_prefix: string;
             repos: string[];
             sign_in_configured: boolean;
@@ -2597,6 +2670,19 @@ export interface components {
             item: components["schemas"]["LinkedItemDto"];
             /** @description Display text for this side ("is followed by"), from the name table. */
             label: string;
+            type: components["schemas"]["ItemLinkType"];
+        };
+        /**
+         * @description One row of the name table on the wire (`GET /config`'s `item_link_names`), so a client words no name of its own:
+         *     an Add form offers each side's wording and sends the side chosen as `AddItemLink`'s `direction`.
+         */
+        ItemLinkNameDto: {
+            /** @description Whether the two items have different roles. False for `relates_to`, which has one wording and is always `out`. */
+            directed: boolean;
+            /** @description Read from the other item (`direction: in`): "is followed by". The same as `out` for a name with no direction. */
+            in: string;
+            /** @description Read from the item that follows, duplicates or relates (`direction: out`): "follows". */
+            out: string;
             type: components["schemas"]["ItemLinkType"];
         };
         /**
@@ -2644,6 +2730,7 @@ export interface components {
          */
         LinkedItemDto: {
             key: components["schemas"]["Key"];
+            kind: null | components["schemas"]["Kind"];
             level: components["schemas"]["ItemType"];
             title: string;
         };
@@ -3800,6 +3887,11 @@ export interface components {
                 horizon_buckets: string[];
                 /** @description `[import] enabled`: the import endpoints answer 404 unless this is true. */
                 import_enabled?: boolean;
+                /**
+                 * @description The item link names with their wording for each side, in display order (`ItemLinkType::table`): a client words
+                 *     no name of its own.
+                 */
+                item_link_names: components["schemas"]["ItemLinkNameDto"][];
                 key_prefix: string;
                 repos: string[];
                 sign_in_configured: boolean;
@@ -4268,6 +4360,8 @@ export interface components {
             outcome: "ok";
             value: {
                 blocked_by: components["schemas"]["Key"][];
+                /** @description The same stories, in the same order, each with its title (GRA-885). */
+                blocked_by_titled: components["schemas"]["BlockerDto"][];
                 criteria: components["schemas"]["CriterionDto"][];
                 delivery: components["schemas"]["DeliveryState"];
                 description: string;
@@ -4374,6 +4468,11 @@ export interface components {
                 /** Format: int64 */
                 id: number;
                 payload: unknown;
+                /**
+                 * @description What changed, in words, as every client shows it ("moved to in progress, now owned by ann@example.com"), with
+                 *     " via <client>" for a write made through an MCP client. Stored text put together: escape it as such.
+                 */
+                text: string;
                 via: components["schemas"]["Via"];
             }[];
         } | {
@@ -4496,6 +4595,11 @@ export interface components {
                 at: string;
                 author: string;
                 body: string;
+                /**
+                 * Format: date-time
+                 * @description When its author last edited it (GRA-1054); `at` stays the time it was written.
+                 */
+                edited_at?: string | null;
                 external_ref?: string | null;
                 /** Format: int64 */
                 id: number;
@@ -4509,6 +4613,12 @@ export interface components {
                 on_initiative?: null | components["schemas"]["Key"];
                 on_story?: null | components["schemas"]["Key"];
                 /**
+                 * Format: date-time
+                 * @description When its author removed it (GRA-1054): `body` is then empty, and the comment stays in its thread as a marker.
+                 *     Only the author removes a comment, so `author` is who removed it.
+                 */
+                removed_at?: string | null;
+                /**
                  * Format: int64
                  * @description On a thread's first comment: the comment this conversation split from, on any item.
                  */
@@ -4519,6 +4629,12 @@ export interface components {
                  *     a thread of its own.
                  */
                 thread_id?: number | null;
+                /**
+                 * Format: int64
+                 * @description Counts the comment's changes: 1 as written, one more per edit or removal. An edit may name the version it read
+                 *     (`EditComment::version`).
+                 */
+                version?: number;
             }[];
         } | {
             /** @enum {string} */
@@ -5291,6 +5407,8 @@ export interface components {
         };
         StoryDto: {
             blocked_by: components["schemas"]["Key"][];
+            /** @description The same stories, in the same order, each with its title (GRA-885). */
+            blocked_by_titled: components["schemas"]["BlockerDto"][];
             criteria: components["schemas"]["CriterionDto"][];
             delivery: components["schemas"]["DeliveryState"];
             description: string;
@@ -6686,6 +6804,160 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description version conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description refused with reasons */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+        };
+    };
+    comment_remove: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Vec_CommentDto"];
+                };
+            };
+            /** @description validation error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description not the comment's author */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description version conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description refused with reasons */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+        };
+    };
+    comment_edit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EditComment"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Vec_CommentDto"];
+                };
+            };
+            /** @description validation error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
+            };
+            /** @description not the comment's author */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response_Empty"];
+                };
             };
             /** @description not found */
             404: {
@@ -8753,7 +9025,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description text/event-stream: first an `event: cursor` frame carrying the start id, then `event: activity` frames whose `id` is the entry id and whose data is ActivityEntryDto JSON */
+            /** @description text/event-stream: first an `event: cursor` frame carrying the start id, then `event: activity` frames whose `id` is the entry id and whose data is ActivityEntryDto JSON. Account entries (entity type `user`) reach only admins and the account the entry is about. */
             200: {
                 headers: {
                     [name: string]: unknown;

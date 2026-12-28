@@ -16,9 +16,10 @@ import { session } from '#lib/me.svelte.ts';
 import { live as liveState } from '#lib/events.svelte.ts';
 import type { Epic, Initiative, Reason, RequiredDecision, Story, StoryWithReadiness } from '#lib/api/types.ts';
 import { choose as pickOption, offered, picker } from '#lib/test/picker.ts';
-import { activity, config, decision, initiative, withReadiness } from '#lib/test/fixtures.ts';
-import type { FakePage } from '#lib/test/net.ts';
+import { activity, config, decision, initiative, me, withReadiness } from '#lib/test/fixtures.ts';
+import { settle, type FakePage } from '#lib/test/net.ts';
 import Page from './+page.svelte';
+import { blankBriefTemplates } from '#lib/test/blankBriefTemplates.ts';
 
 // Read beside this file (a `new URL(…, import.meta.url)` is rewritten by Vite to an asset URL; a CSS import is empty).
 const appCss = readFileSync(resolve(import.meta.dirname, '../../../app.css'), 'utf8');
@@ -75,16 +76,31 @@ const net = vi.hoisted(() => {
 		/** Each decision create POST answers only when its queue entry is called: true succeeds, false fails. */
 		decisionQueue: [] as ((ok: boolean) => void)[],
 		patchAnswer: null as null | { status: number; body: unknown },
-		gate: null as null | Promise<void>
+		/** What `GET /brief-templates` answers. */
+		templates: [] as unknown[],
+		/** The `level` each `GET /brief-templates` asked for (null: none), in order. */
+		templateLevels: [] as (string | null)[],
+		gate: null as null | Promise<void>,
+		/** ABC-6's comment reads so far: only the first answers. */
+		otherCommentReads: 0,
+		/** While set, a comment edit answers only when this is called. */
+		finishEdit: null as null | (() => void)
 	};
 	return s;
 });
 // The client captures `fetch` when it is created, so the fake goes in before the real module loads (#lib/test/net.ts).
 vi.mock('#lib/api/client.ts', async (orig) => {
 	const { installFetch, failure, json } = await import('#lib/test/net.ts');
-	const { decision, story } = await import('#lib/test/fixtures.ts');
+	const { comment, decision, story } = await import('#lib/test/fixtures.ts');
 	const s = net;
 	installFetch(async ({ method, url, path, body }) => {
+		if (method === 'GET' && path === '/api/v1/items/ABC-5/comments') return [comment({ id: 1, body: 'from five', on_epic: 'ABC-5', version: 1 })];
+		if (method === 'GET' && path === '/api/v1/items/ABC-6/comments')
+			return ++s.otherCommentReads === 1 ? [comment({ id: 2, body: 'from six', on_epic: 'ABC-6', author: 'eva@example.com' })] : failure('down');
+		if (method === 'PATCH' && path === '/api/v1/comments/1') {
+			await new Promise<void>((r) => (s.finishEdit = r));
+			return [comment({ id: 1, body: 'updated five', on_epic: 'ABC-5', version: 2 })];
+		}
 		if ((method === 'POST' || method === 'DELETE') && path === '/api/v1/epics/ABC-5/urgent') {
 			s.urgentWrites.push({ method, path, body });
 			if (s.urgentFail) return failure('boom');
@@ -164,6 +180,10 @@ vi.mock('#lib/api/client.ts', async (orig) => {
 			s.epic = { ...s.epic, ...b, version: s.epic.version + 1 };
 			return s.epic;
 		}
+		if (method === 'GET' && path === '/api/v1/brief-templates') {
+			s.templateLevels.push(url.searchParams.get('level'));
+			return s.templates;
+		}
 		if (method === 'GET' && path.endsWith('/attachments')) return [];
 		if (method === 'POST' && path === '/api/v1/attachments')
 			return { id: 'img-b', url: '/api/v1/attachments/img-b', filename: 'shot.png', content_type: 'image/png', byte_size: 4, uploaded_by: 'dan@example.com', uploaded_at: '2026-11-10T09:00:00Z' };
@@ -176,6 +196,8 @@ let app: ReturnType<typeof mount> | null = null;
 afterEach(() => {
 	if (app) unmount(app);
 	app = null;
+	net.templates = [];
+	net.templateLevels.length = 0;
 	live.fns.length = 0;
 	document.body.innerHTML = '';
 	net.epic = net.fresh();
@@ -201,7 +223,10 @@ afterEach(() => {
 	net.decisionQueue.length = 0;
 	net.patchAnswer = null;
 	net.gate = null;
+	net.otherCommentReads = 0;
+	net.finishEdit = null;
 	session.config = null;
+	session.me = null;
 	route.fake!.reset();
 });
 
@@ -687,7 +712,7 @@ describe('epic page: stories and status', () => {
 			expect(document.body.querySelectorAll('.stories > li.fresh')).toHaveLength(1);
 		});
 		const row = document.body.querySelector('.stories > li.fresh')!;
-		expect(row.textContent).toContain('erik moved this');
+		expect(row.textContent).toContain('erik moved · just now');
 		// The ring is app.css's live-change box-shadow: the row must match a selector of that rule, not only carry the class.
 		const ring = [...appCss.matchAll(/([^{}]+)\{([^}]*)\}/g)]
 			.filter(([, sel, body]) => sel.includes('.fresh') && body.includes('box-shadow'))
@@ -1267,7 +1292,7 @@ describe('epic page: relations', () => {
 	it('lists the item links and web links its read carries, under headings of the page\'s level, with no blocked-by group', async () => {
 		net.epic = {
 			...net.fresh(),
-			links: [{ type: 'relates_to', direction: 'out', label: 'relates to', item: { key: 'ABC-9', level: 'initiative', title: 'Billing' } }],
+			links: [{ type: 'relates_to', direction: 'out', label: 'relates to', item: { key: 'ABC-9', level: 'initiative', kind: null, title: 'Billing' } }],
 			web_links: [{ id: 4, title: 'Scenario page', url: 'https://example.com/wiki/scenario' }]
 		};
 		await open();
@@ -1278,5 +1303,40 @@ describe('epic page: relations', () => {
 		// After the brief, before the stories.
 		const order = [...document.body.querySelectorAll('.page > section')].map((s) => s.querySelector('h2')?.textContent?.trim().split(' ')[0]);
 		expect(order.slice(order.indexOf('Brief'), order.indexOf('Stories') + 1)).toEqual(['Brief', 'Relations', 'Web', 'Stories']);
+	});
+});
+
+blankBriefTemplates('epic', 'ABC-5', net, open, (fields) => {
+	net.epic = { ...net.epic, ...fields };
+});
+
+describe('epic page: comments across a page change', () => {
+	it("an edit answering after the page moved on never shows the old epic's thread, even when the new one's refresh fails", async () => {
+		session.me = me({ email: 'dan@example.com' });
+		await open();
+		const thread = () => document.body.querySelector('.thread')!;
+		await vi.waitFor(() => {
+			flushSync();
+			expect(thread().textContent).toContain('from five');
+		});
+		btn('Edit').click();
+		flushSync();
+		type(thread().querySelector('textarea') as unknown as HTMLInputElement, 'updated five');
+		thread().querySelector('form')!.requestSubmit();
+		await vi.waitFor(() => expect(net.finishEdit).not.toBeNull());
+		route.fake!.params.set('key', 'ABC-6');
+		await vi.waitFor(() => {
+			flushSync();
+			expect(thread().textContent).toContain('from six');
+		});
+		net.finishEdit!();
+		await settle();
+		// A live event then refreshes ABC-6, and its thread read fails: the page keeps ABC-6's last good thread.
+		await fireLive();
+		expect(net.otherCommentReads).toBeGreaterThanOrEqual(2);
+		await settle();
+		flushSync();
+		expect(thread().textContent).toContain('from six');
+		expect(thread().textContent).not.toContain('five');
 	});
 });

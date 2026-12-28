@@ -48,6 +48,8 @@ pub enum Epic {
         #[arg(long)]
         external_ref: Option<String>,
     },
+    /// Show the item's activity, newest first: when (UTC), who and what changed.
+    Activity(super::ActivityArgs),
     /// Show one epic, with its advisory findings in text output.
     Show {
         /// Epic key.
@@ -207,6 +209,7 @@ pub async fn run(c: &Client, e: Epic, json: bool) -> anyhow::Result<i32> {
             )
             .await?
         }
+        Epic::Activity(args) => super::activity(c, json, ("epics", "epic"), args).await?,
         Epic::Show { key } => {
             let out = c.get::<EpicDto>(&format!("/epics/{key}")).await?;
             if json || !matches!(out, crate::client::Outcome::Ok(_)) {

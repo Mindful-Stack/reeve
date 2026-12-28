@@ -273,14 +273,23 @@
 		notice = { text: draft.duplicateOf ? `Marked as a duplicate of ${draft.duplicateOf}.` : 'Duplicate mark cleared.' };
 	}
 
+	/** Posts the duplicate note. Its key makes a retry safe, but a replayed key may bring back no live note (its author
+	 *  removed or edited it, GRA-1054, or another item holds the key): then the drop is refused, never made without it. */
 	async function commentDuplicate(key: string, dup: string): Promise<boolean> {
+		const text = duplicateText(dup);
 		try {
-			await unwrap(
+			const thread = await unwrap(
 				api.POST('/api/v1/stories/{key}/comments', {
 					params: { path: { key } },
-					body: { body: duplicateText(dup), idempotency_key: duplicateCommentKey(key, dup) }
+					body: { body: text, idempotency_key: duplicateCommentKey(key, dup) }
 				})
 			);
+			if (!thread.some((c) => !c.removed_at && c.body === text)) {
+				notice = {
+					text: `${key} was not dropped: its note "${text}" is not on the story. Add exactly that comment, then drop again.`
+				};
+				return false;
+			}
 			return true;
 		} catch (e) {
 			notice = { text: `${key} was not dropped: the comment failed: ${errorMessage(e)}` };

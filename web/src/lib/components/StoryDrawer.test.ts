@@ -192,7 +192,7 @@ describe('StoryDrawer removes a block', () => {
 				blockers = [];
 				return {};
 			}
-			if (url.pathname === '/api/v1/stories/RV-5') return storyDto({ ...story, blocked_by: blockers });
+			if (url.pathname === '/api/v1/stories/RV-5') return storyDto({ ...story, blocked_by: blockers, blocked_by_titled: blockers.map((key) => ({ key, title: 'Dunning run' })) });
 			return answer(url, method);
 		};
 		app = mount(StoryDrawer, { target: document.body, props: { storyKey: 'RV-5', onclose: () => {} } });
@@ -221,7 +221,7 @@ describe('StoryDrawer removes a block', () => {
 		net.answers.of = (url, method) => {
 			if (method === 'DELETE')
 				return failure('no story RV-6', 404, 'not_found');
-			if (url.pathname === '/api/v1/stories/RV-5') return storyDto({ ...story, blocked_by: ['RV-6'] });
+			if (url.pathname === '/api/v1/stories/RV-5') return storyDto({ ...story, blocked_by: ['RV-6'], blocked_by_titled: [{ key: 'RV-6', title: 'Dunning run' }] });
 			return answer(url, method);
 		};
 		app = mount(StoryDrawer, { target: document.body, props: { storyKey: 'RV-5', onclose: () => {} } });
@@ -249,7 +249,8 @@ describe('StoryDrawer relations', () => {
 				? storyDto({
 						...story,
 						blocked_by: ['RV-6'],
-						links: [itemLink({ type: 'follows', direction: 'in', label: 'is followed by', item: { key: 'RV-9', level: 'story', title: 'Dunning' } })],
+						blocked_by_titled: [{ key: 'RV-6', title: 'Dunning run' }],
+						links: [itemLink({ type: 'follows', direction: 'in', label: 'is followed by', item: { key: 'RV-9', level: 'story', kind: 'story', title: 'Dunning' } })],
 						web_links: [webLink({ id: 4, title: 'Scenario page', url: 'https://example.com/wiki/scenario' })]
 					})
 				: answer(url, method);
@@ -270,6 +271,8 @@ describe('StoryDrawer relations', () => {
 		expect(relations.querySelector('.sublabel')?.textContent).toBe('Item links');
 		// The blocker controls moved in whole.
 		expect(relations.querySelector('button[aria-label="Remove block by RV-6"]')).not.toBeNull();
+		// GRA-885: a blocker row shows the key and the title, as an item link row does.
+		expect(relations.querySelector('ul.blockers a')?.textContent).toContain('RV-6 Dunning run');
 		expect(relations.querySelector('#drawer-blocker-edit')?.textContent?.trim()).toBe('+ Add blocker');
 		// The item link opens the other story over the same view; its Remove names the server's wording.
 		expect(relations.querySelector('a[href="/board?story=RV-9"]')?.textContent).toContain('Dunning');
