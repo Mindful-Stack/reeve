@@ -256,7 +256,7 @@ in_smoke 'lorekeeper_verdict 1 "$1"' "$last_tap"
 [ "$status" -ne 0 ] || fail "lorekeeper_verdict accepted node's failure with every test passing"
 # with the tolerated failure, node must exit 1 as it does for a failing test: a killed run (137) is not a pass
 lk 0 NEW_FLAG=1
-in_smoke 'lorekeeper_verdict 137 "$1"' "$last_tap"
+REEVE_SMOKE_STRICT=0 in_smoke 'lorekeeper_verdict 137 "$1"' "$last_tap"
 [ "$status" -ne 0 ] || fail "lorekeeper_verdict accepted exit 137 alongside the tolerated failure"
 echo "undocumented surface ok"
 echo "skill smoke test ok"
