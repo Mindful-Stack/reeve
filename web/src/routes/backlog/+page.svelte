@@ -6,7 +6,7 @@
 	import { page } from '$app/state';
 	import { api, ApiError, Conflict, Refused, unwrap } from '#lib/api/client.ts';
 	import { errorMessage } from '#lib/format.ts';
-	import { openEpics } from '#lib/epic.ts';
+	import { epicOptions, openEpics } from '#lib/epic.ts';
 	import { storyHref } from '#lib/drawer.ts';
 	import type { Epic, Initiative, Reason, StoryWithReadiness } from '#lib/api/types.ts';
 	import {
@@ -35,7 +35,6 @@
 	import StoryForm from '#lib/components/StoryForm.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import Picker from '#lib/ui/Picker.svelte';
-	import { keyed } from '#lib/picker.ts';
 	import Notice from '#lib/ui/Notice.svelte';
 	import PageHeader from '#lib/ui/PageHeader.svelte';
 	import StatusDot from '#lib/ui/StatusDot.svelte';
@@ -532,7 +531,7 @@
 		<form aria-label="Change epic" onsubmit={saveEpic}>
 			<label class="field">
 				Epic
-				<Picker label="Epic" options={keyed(pickable)} bind:value={changingEpic.epic} empty="No epic" disabled={busy} />
+				<Picker label="Epic" options={epicOptions(epics, c.item.story.epic)} bind:value={changingEpic.epic} empty="No epic" disabled={busy} />
 			</label>
 			<div class="actions">
 				<button type="button" onclick={() => (changingEpic = null)} disabled={busy}>Cancel</button>

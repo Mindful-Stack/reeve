@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { RequiredDecision } from '#lib/api/types.ts';
 import { decision as decisionDto, epic as epicFixture, withReadiness } from '#lib/test/fixtures.ts';
-import { closedSentence, epicStripDecisions, openEpics, pollsChecks } from './epic.ts';
+import { closedWords, epicOptions, epicStripDecisions, openEpics, pollsChecks } from './epic.ts';
 
 const decision = (id: number, on: string, extra: Partial<RequiredDecision> = {}) =>
 	decisionDto({ id, on, title: `D${id}`, ...extra });
@@ -52,14 +52,11 @@ describe('pollsChecks', () => {
 	});
 });
 
-describe('closedSentence (GRA-570)', () => {
+describe('closedWords (GRA-570)', () => {
 	const at = '2026-12-26T09:00:00Z';
 	it('says how the epic was closed, and where a merged one went', () => {
-		expect(closedSentence({ at, by: 'a@example.com', resolution: 'completed', merged_into: null })).toBe('This epic is closed: completed.');
-		expect(closedSentence({ at, by: 'a@example.com', resolution: 'dropped', merged_into: null })).toBe('This epic is closed: dropped.');
-		expect(closedSentence({ at, by: 'a@example.com', resolution: 'merged', merged_into: 'ABC-9' })).toBe(
-			'This epic is closed: merged into ABC-9.'
-		);
+		expect(closedWords({ at, by: 'a@example.com', resolution: 'dropped', merged_into: null })).toBe('dropped');
+		expect(closedWords({ at, by: 'a@example.com', resolution: 'merged', merged_into: 'ABC-9' })).toBe('merged into ABC-9');
 	});
 });
 
@@ -67,5 +64,10 @@ describe('openEpics (GRA-570)', () => {
 	it('leaves closed epics out of what a picker offers', () => {
 		const closed = { at: '2026-12-26T09:00:00Z', by: 'a@example.com', resolution: 'dropped' as const, merged_into: null };
 		expect(openEpics([epicFixture({ key: 'E-1' }), epicFixture({ key: 'E-2', closed })]).map((e) => e.key)).toEqual(['E-1']);
+	});
+	it("offers a story's own closed epic, marked, and no other closed one", () => {
+		const closed = { at: '2026-12-26T09:00:00Z', by: 'a@example.com', resolution: 'dropped' as const, merged_into: null };
+		const epics = [epicFixture({ key: 'E-1', title: 'Open' }), epicFixture({ key: 'E-2', title: 'Old', closed }), epicFixture({ key: 'E-3', closed })];
+		expect(epicOptions(epics, 'E-2').map((o) => o.label)).toEqual(['E-1 Open', 'E-2 Old (closed)']);
 	});
 });

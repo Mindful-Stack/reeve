@@ -492,7 +492,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Closes the epic as completed, dropped or merged into another epic (GRA-570). Refused `epic_has_open_stories`,
+         * Closes the epic as completed, dropped or merged into another epic (kb/ADR-0036). Refused `epic_has_open_stories`,
          *     naming them, while it has stories that are not done, unless a merge asks to `move_stories` into the epic it names;
          *     refused `epic_closed` when it is closed another way or the epic it names is closed. Closing it again the same way
          *     changes nothing.
@@ -570,7 +570,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Reopens a closed epic (GRA-570); reopening an open one changes nothing. Stories a merge moved stay where they went. */
+        /** Reopens a closed epic (kb/ADR-0036 R5); reopening an open one changes nothing. Stories a merge moved stay where they went. */
         post: operations["reopen"];
         delete?: never;
         options?: never;
@@ -2209,12 +2209,12 @@ export interface components {
          * @description `POST /epics/{key}/close`: the epic as the close left it, and the open stories it moved into the epic it was
          *     merged into (empty unless the request asked for the move).
          */
-        EpicClosed: {
+        EpicCloseAnswer: {
             epic: components["schemas"]["EpicDto"];
             moved: components["schemas"]["Key"][];
         };
-        /** @description How and when an epic was closed (GRA-570). `merged_into` is set exactly when `resolution` is `merged`. */
-        EpicClosedDto: {
+        /** @description How and when an epic was closed (kb/ADR-0036). `merged_into` is set exactly when `resolution` is `merged`. */
+        EpicClosingDto: {
             /** Format: date-time */
             at: string;
             by: string;
@@ -2223,7 +2223,7 @@ export interface components {
         };
         EpicDto: {
             brief: string;
-            closed: null | components["schemas"]["EpicClosedDto"];
+            closed: null | components["schemas"]["EpicClosingDto"];
             discovery_complete?: null | components["schemas"]["DiscoveryMarkDto"];
             external_ref?: string | null;
             initiative?: null | components["schemas"]["Key"];
@@ -3451,7 +3451,7 @@ export interface components {
             outcome: "error";
         };
         /** @description Every API response body is one of these three shapes. */
-        Response_EpicClosed: {
+        Response_EpicCloseAnswer: {
             /** @enum {string} */
             outcome: "ok";
             /**
@@ -3489,7 +3489,7 @@ export interface components {
             outcome: "ok";
             value: {
                 brief: string;
-                closed: null | components["schemas"]["EpicClosedDto"];
+                closed: null | components["schemas"]["EpicClosingDto"];
                 discovery_complete?: null | components["schemas"]["DiscoveryMarkDto"];
                 external_ref?: string | null;
                 initiative?: null | components["schemas"]["Key"];
@@ -4601,7 +4601,7 @@ export interface components {
             outcome: "ok";
             value: {
                 brief: string;
-                closed: null | components["schemas"]["EpicClosedDto"];
+                closed: null | components["schemas"]["EpicClosingDto"];
                 discovery_complete?: null | components["schemas"]["DiscoveryMarkDto"];
                 external_ref?: string | null;
                 initiative?: null | components["schemas"]["Key"];
@@ -8217,7 +8217,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Response_EpicClosed"];
+                    "application/json": components["schemas"]["Response_EpicCloseAnswer"];
                 };
             };
             /** @description validation error */

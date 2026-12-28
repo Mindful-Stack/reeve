@@ -1404,7 +1404,7 @@ describe('StoryDrawer promise', () => {
 });
 
 describe('StoryDrawer epic picker and closed epics (GRA-570)', () => {
-	it("offers open epics only, and still shows a closed epic's title on a story in it", async () => {
+	it("offers the open epics and a story's own closed epic, marked, and shows its title", async () => {
 		const closed = { at: '2026-12-26T09:00:00Z', by: 'dan@example.com', resolution: 'completed', merged_into: null };
 		net.answers.of = (url, method) => {
 			if (url.pathname === '/api/v1/epics')
@@ -1428,7 +1428,7 @@ describe('StoryDrawer epic picker and closed epics (GRA-570)', () => {
 		flushSync();
 		await tick();
 		const box = d.querySelector<HTMLInputElement>('input[role="combobox"][aria-label="Epic"]')!;
-		// The closed parent stays the value and is shown as such, but is not offered below.
+		// The closed parent stays the value, marked closed; picking it again changes nothing.
 		expect(box.value).toBe('RV-3 Old epic (closed)');
 		box.value = '';
 		box.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1436,7 +1436,7 @@ describe('StoryDrawer epic picker and closed epics (GRA-570)', () => {
 		flushSync();
 		await tick();
 		const options = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].map((o) => o.textContent!.trim());
-		// Every option, by its text: "No epic" and the open epic; the closed parent is not listed even as its bare key.
-		expect(options).toEqual(['No epic', 'RV-2 Open epic']);
+		// Every option, by its text: "No epic", the open epic and the story's own closed epic, marked.
+		expect(options).toEqual(['No epic', 'RV-2 Open epic', 'RV-3 Old epic (closed)']);
 	});
 });

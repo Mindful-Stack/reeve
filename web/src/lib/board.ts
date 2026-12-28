@@ -129,23 +129,17 @@ export const FULL = {
 	sprint_not_draft: () => "only a draft sprint's goals can be removed",
 	sprint_closed: () => 'the sprint is closed',
 	interactive_only: () => 'only an interactive user may do this',
-	epic_has_open_stories: (r) =>
-		`the epic has open stories: ${r.stories.join(', ')}; finish or drop them, or merge with --resolution merged --into <EPIC> --move-stories`,
+	epic_has_open_stories: (r) => `the epic has open stories: ${r.stories.join(', ')}`,
 	epic_closed: (r) => `epic ${r.epic} is closed; reopen it first`
 } satisfies Labels;
 
-function render(labels: Labels, r: Reason): string | null {
-	// The map is keyed by the discriminant, so the entry for r.reason takes exactly r's variant. A reason a tab opened
-	// before a deploy does not know has no entry: null, and the caller words it from the server's name for it.
-	if (!Object.hasOwn(labels, r.reason)) return null;
+function render(labels: Labels, r: Reason): string {
+	// The map is keyed by the discriminant, so the entry for r.reason takes exactly r's variant.
 	return (labels[r.reason] as (r: Reason) => string)(r);
 }
 
-/** The server's name for a reason, as words ("epic_closed" reads "epic closed"). */
-const serverWords = (r: Reason): string => String(r.reason).replaceAll('_', ' ');
-
-export const shortLabel = (r: Reason): string => render(SHORT, r) ?? serverWords(r);
-export const fullLabel = (r: Reason): string => render(FULL, r) ?? `${serverWords(r)}; reload the page`;
+export const shortLabel = (r: Reason): string => render(SHORT, r);
+export const fullLabel = (r: Reason): string => render(FULL, r);
 
 /** A write's failure in words: a refusal as its reasons (full labels), anything else as its message. */
 export const refusalText = (e: unknown): string => (e instanceof Refused ? e.reasons.map(fullLabel).join('; ') : errorMessage(e));

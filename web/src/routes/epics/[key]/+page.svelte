@@ -34,7 +34,7 @@
 	import Toggle from '#lib/ui/Toggle.svelte';
 	import { blockerCell } from '#lib/strip.ts';
 	import { epicCounts, sumCounts } from '#lib/initiative.ts';
-	import { closedSentence, epicStripDecisions, pollsChecks } from '#lib/epic.ts';
+	import { closedWords, epicStripDecisions, pollsChecks } from '#lib/epic.ts';
 	import { SvelteSet } from 'svelte/reactivity';
 	import { errorMessage, short } from '#lib/format.ts';
 	import { decisionHref, storyHref } from '#lib/drawer.ts';
@@ -607,7 +607,7 @@
 		{#if ep.closed}
 			<p class="banner" role="status" aria-label="Closed">
 				<span
-					>{closedSentence(ep.closed)} Closed by {short(ep.closed.by)} on {new Date(ep.closed.at).toLocaleDateString(undefined, {
+					>This epic is closed: {closedWords(ep.closed)}. Closed by {short(ep.closed.by)} on {new Date(ep.closed.at).toLocaleDateString(undefined, {
 						day: 'numeric',
 						month: 'short',
 						year: 'numeric'
