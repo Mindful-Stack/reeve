@@ -118,7 +118,7 @@ async fn item_links_are_added_listed_and_removed_in_their_forward_form() {
         );
     }
 
-    // The reverse wording cannot be written: naming `a` first names another link, which does not exist.
+    // A removal names the link in its forward form: naming `a` first names another link, which does not exist.
     let reverse = format!("/api/v1/items/{}/links/follows/{}", it.a, it.b);
     let (st, v) = call(&h.app, admin, "DELETE", &reverse, None).await;
     assert_eq!(st, 200, "{v}");
@@ -137,6 +137,31 @@ async fn item_links_are_added_listed_and_removed_in_their_forward_form() {
     for k in [&it.a, &it.b] {
         assert_eq!(entries(&h, k, "item_link_removed").await.len(), 1, "{k}");
     }
+
+    // The reverse wording is written from `a` with `direction: in`: the server stores the forward form (b follows a)
+    // and answers `a`'s links.
+    let on_a = format!("/api/v1/items/{}/links", it.a);
+    let reverse = json!({"type": "follows", "to": it.b, "direction": "in"});
+    let (st, v) = call(&h.app, admin, "POST", &on_a, Some(reverse)).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(
+        v["value"],
+        json!([link(
+            "follows",
+            "in",
+            "is followed by",
+            &it.b,
+            "story",
+            "Invoice template"
+        )])
+    );
+    assert_eq!(
+        entries(&h, &it.a, "item_link_added").await[1]["payload"],
+        json!({"type": "follows", "from": it.b, "to": it.a}),
+        "stored and logged in the forward form"
+    );
+    let (st, _) = call(&h.app, admin, "DELETE", &forward, None).await;
+    assert_eq!(st, 200);
 
     // relates_to takes either order on add and on remove, between an epic and an initiative.
     let relates = |from: &str, to: &str| {
@@ -310,7 +335,7 @@ async fn item_link_errors_are_not_found_or_validation() {
         (st, v["message"].as_str()),
         (400, Some("an item cannot have an item link to itself"))
     );
-    let extra = json!({"type": "follows", "to": it.b, "direction": "in"});
+    let extra = json!({"type": "follows", "to": it.b, "label": "follows"});
     assert_eq!(
         code(call(&h.app, t, "POST", &on(&it.a), Some(extra)).await),
         validation
@@ -621,41 +646,17 @@ async fn web_link_errors_are_not_found_or_validation() {
         entries(&h, &it.a, "web_link_added").await.is_empty(),
         "no activity entry"
     );
-    // Each URL fault is told in its own words, the one rule broken (GRA-886).
-    for (url, says) in [
-        (
-            "https://mia:secret@example.com/wiki",
-            "a web link's URL must not hold a user name or password (the part before the @)",
-        ),
-        (
-            "example.com/wiki",
-            "a web link's URL must start with http:// or https://",
-        ),
-        (
-            &format!("https://example.com/{}", "a".repeat(1000)),
-            "a web link's URL must be at most 1000 characters",
-        ),
-        (
-            "https://exa mple.com/x",
-            "a web link's URL is not a valid address: check it for spaces or typos",
-        ),
-        (
-            "https://example.com:99999/",
-            "a web link's URL is not a valid address: check it for spaces or typos",
-        ),
-        (
-            "https://[::1/",
-            "a web link's URL is not a valid address: check it for spaces or typos",
-        ),
-    ] {
-        let (st, v) = call(
-            &h.app,
-            t,
-            "POST",
-            &on(&it.a),
-            Some(json!({"title": "Page", "url": url})),
-        )
-        .await;
-        assert_eq!((st, v["message"].as_str()), (400, Some(says)), "{url}");
-    }
+    // A URL fault is told in the domain's words for that fault (GRA-886; the domain's test holds each one).
+    let (_, v) = call(
+        &h.app,
+        t,
+        "POST",
+        &on(&it.a),
+        Some(json!({"title": "Page", "url": "https://mia:secret@example.com/wiki"})),
+    )
+    .await;
+    assert_eq!(
+        v["message"],
+        "a web link's URL must not hold a user name or password (the part before the @)"
+    );
 }

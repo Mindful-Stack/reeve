@@ -10,8 +10,7 @@ use reeve_protocol::{ErrorCode, Reason};
 pub enum AppError {
     Unauthenticated,
     Forbidden,
-    /// 403 `forbidden` with a message that says why, where the reason is the caller's role and saying so helps:
-    /// the general advice for `forbidden` (sign in again) would be wrong.
+    /// 403 `forbidden` saying why.
     ForbiddenBecause(&'static str),
     NotFound,
     MethodNotAllowed,

@@ -1564,11 +1564,13 @@ export interface components {
             split_from?: number | null;
         };
         /**
-         * @description `POST /items/{key}/links`: the item in the path follows, duplicates or relates to `to`. Always the forward
-         *     form: a reverse wording ("A is followed by B") is written with the two items swapped (`POST /items/B/links`,
-         *     `to` A). Any other field is refused rather than ignored.
+         * @description `POST /items/{key}/links`: the item in the path follows, duplicates or relates to `to` (`direction` out, the
+         *     default), or, with `direction: in`, is followed or duplicated by `to`. The server stores the forward form either
+         *     way. Any other field is refused rather than ignored.
          */
         AddItemLink: {
+            /** @description The side the path item reads the link from. `in` for `relates_to` names the same link as `out`. */
+            direction?: components["schemas"]["ItemLinkDirection"];
             /** @description A key or an external reference of an item of any level. */
             to: components["schemas"]["KeyRef"];
             type: components["schemas"]["ItemLinkType"];
@@ -2502,7 +2504,7 @@ export interface components {
             import_enabled?: boolean;
             /**
              * @description The item link names with their wording for each side, in display order (`ItemLinkType::table`): a client words
-             *     no name of its own. Servers always send it; JSON without it (an older server) reads as none.
+             *     no name of its own.
              */
             item_link_names: components["schemas"]["ItemLinkNameDto"][];
             key_prefix: string;
@@ -2536,8 +2538,7 @@ export interface components {
         };
         /**
          * @description One row of the name table on the wire (`GET /config`'s `item_link_names`), so a client words no name of its own:
-         *     an Add form offers each side's wording and writes the forward form (`AddItemLink`), with the two items swapped for
-         *     an `in` wording.
+         *     an Add form offers each side's wording and sends the side chosen as `AddItemLink`'s `direction`.
          */
         ItemLinkNameDto: {
             /** @description Whether the two items have different roles. False for `relates_to`, which has one wording and is always `out`. */
@@ -3710,7 +3711,7 @@ export interface components {
                 import_enabled?: boolean;
                 /**
                  * @description The item link names with their wording for each side, in display order (`ItemLinkType::table`): a client words
-                 *     no name of its own. Servers always send it; JSON without it (an older server) reads as none.
+                 *     no name of its own.
                  */
                 item_link_names: components["schemas"]["ItemLinkNameDto"][];
                 key_prefix: string;

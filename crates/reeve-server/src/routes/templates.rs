@@ -1,10 +1,9 @@
 //! `/brief-templates`: named Markdown texts per level from which a new brief can be prefilled. Every member lists
 //! and reads them; only an admin creates, edits, removes and marks the default, with either kind of token (the check
-//! is `require_admin`, made before anything is read, and its refusal says that only an admin changes them). No MCP
-//! tool shares these routes (kb/ADR-0029 R10), so they call the planning handlers directly, without an action.
-//! Handler names are unique across the API on purpose, so their operation ids need no path prefix
-//! (`routes::unique_operation_ids`).
-use super::users::require_admin_or;
+//! is `users::require_admin`, made before anything is read). No MCP tool shares these routes (kb/ADR-0029 R10), so
+//! they call the planning handlers directly, without an action. Handler names are unique across the API on purpose,
+//! so their operation ids need no path prefix (`routes::unique_operation_ids`).
+use super::users::require_admin;
 use crate::{
     auth::Caller,
     error::{AppError, ok},
@@ -16,14 +15,8 @@ use reeve_protocol::*;
 use serde::Deserialize;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-/// The role check of every writing route here: a member is told that only an admin changes brief templates (the web
-/// client and the CLI show the message as it is), not a bare `forbidden`, whose general advice is to sign in again.
-fn require_admin(c: &Caller) -> Result<(), AppError> {
-    require_admin_or(
-        c,
-        AppError::ForbiddenBecause("only an admin can change brief templates"),
-    )
-}
+/// What `require_admin` tells a member who tries to change one.
+const ADMIN_ONLY: &str = "only an admin can change brief templates";
 
 /// The query of `GET /api/v1/brief-templates`.
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
@@ -53,7 +46,7 @@ async fn create_brief_template(
     c: Caller,
     ApiJson(b): ApiJson<CreateBriefTemplate>,
 ) -> Result<Json<Response<BriefTemplateDto>>, AppError> {
-    require_admin(&c)?;
+    require_admin(&c, ADMIN_ONLY)?;
     Ok(ok(s
         .handlers
         .create_brief_template(&c.ctx(), b.level, &b.name, &b.body)
@@ -79,7 +72,7 @@ async fn edit_brief_template(
     ApiPath(id): ApiPath<i64>,
     ApiJson(b): ApiJson<EditBriefTemplate>,
 ) -> Result<Json<Response<BriefTemplateDto>>, AppError> {
-    require_admin(&c)?;
+    require_admin(&c, ADMIN_ONLY)?;
     Ok(ok(s
         .handlers
         .edit_brief_template(&c.ctx(), id, b.version, b.name, b.body)
@@ -95,7 +88,7 @@ async fn remove_brief_template(
     c: Caller,
     ApiPath(id): ApiPath<i64>,
 ) -> Result<Json<Response<Empty>>, AppError> {
-    require_admin(&c)?;
+    require_admin(&c, ADMIN_ONLY)?;
     s.handlers.remove_brief_template(&c.ctx(), id).await?;
     Ok(ok(Empty {}))
 }
@@ -109,7 +102,7 @@ async fn set_default_brief_template(
     c: Caller,
     ApiPath(id): ApiPath<i64>,
 ) -> Result<Json<Response<BriefTemplateDto>>, AppError> {
-    require_admin(&c)?;
+    require_admin(&c, ADMIN_ONLY)?;
     Ok(ok(s
         .handlers
         .mark_brief_template_default(&c.ctx(), id, true)
@@ -124,7 +117,7 @@ async fn clear_default_brief_template(
     c: Caller,
     ApiPath(id): ApiPath<i64>,
 ) -> Result<Json<Response<BriefTemplateDto>>, AppError> {
-    require_admin(&c)?;
+    require_admin(&c, ADMIN_ONLY)?;
     Ok(ok(s
         .handlers
         .mark_brief_template_default(&c.ctx(), id, false)

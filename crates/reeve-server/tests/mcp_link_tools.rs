@@ -444,26 +444,11 @@ async fn add_web_link_writes_what_the_route_writes_and_answers_its_id() {
         said(json!({"key": it.epic, "title": "Scenario", "url": scenario})).await,
         "this item already has a web link to that URL, titled \"Scenario page\": remove it first, then add it with the new title"
     );
-    for (bad, says) in [
-        (
-            "ftp://example.com/file",
-            "a web link's URL must start with http:// or https://",
-        ),
-        (
-            "https://dan:secret@example.com/",
-            "a web link's URL must not hold a user name or password (the part before the @)",
-        ),
-        (
-            "example.com",
-            "a web link's URL must start with http:// or https://",
-        ),
-    ] {
-        assert_eq!(
-            said(json!({"key": it.epic, "title": "Bad", "url": bad})).await,
-            says,
-            "{bad}"
-        );
-    }
+    assert_eq!(
+        said(json!({"key": it.epic, "title": "Bad", "url": "https://dan:secret@example.com/"}))
+            .await,
+        "a web link's URL must not hold a user name or password (the part before the @)"
+    );
     assert_eq!(
         said(json!({"key": it.epic, "title": " ", "url": "https://example.com/x"})).await,
         "a web link's title must be 1 to 200 characters on one line, with no tab or other control character"
@@ -628,7 +613,10 @@ async fn a_web_link_receipt_carries_the_longest_title_and_url_whole() {
         json!({"key": it.epic, "title": "Too long", "url": format!("{url}a")}),
     )
     .await;
-    assert_eq!(said, "a web link's URL must be at most 1000 characters");
+    assert_eq!(
+        said,
+        "a web link's URL must be at most 1000 characters after URL encoding"
+    );
     // A repeat answers the same whole URL.
     let repeat = answer(
         h,

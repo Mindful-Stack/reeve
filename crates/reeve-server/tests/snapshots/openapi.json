@@ -197,8 +197,12 @@
       },
       "AddItemLink": {
         "additionalProperties": false,
-        "description": "`POST /items/{key}/links`: the item in the path follows, duplicates or relates to `to`. Always the forward\nform: a reverse wording (\"A is followed by B\") is written with the two items swapped (`POST /items/B/links`,\n`to` A). Any other field is refused rather than ignored.",
+        "description": "`POST /items/{key}/links`: the item in the path follows, duplicates or relates to `to` (`direction` out, the\ndefault), or, with `direction: in`, is followed or duplicated by `to`. The server stores the forward form either\nway. Any other field is refused rather than ignored.",
         "properties": {
+          "direction": {
+            "$ref": "#/components/schemas/ItemLinkDirection",
+            "description": "The side the path item reads the link from. `in` for `relates_to` names the same link as `out`."
+          },
           "to": {
             "$ref": "#/components/schemas/KeyRef",
             "description": "A key or an external reference of an item of any level."
@@ -2953,7 +2957,7 @@
             "type": "boolean"
           },
           "item_link_names": {
-            "description": "The item link names with their wording for each side, in display order (`ItemLinkType::table`): a client words\nno name of its own. Servers always send it; JSON without it (an older server) reads as none.",
+            "description": "The item link names with their wording for each side, in display order (`ItemLinkType::table`): a client words\nno name of its own.",
             "items": {
               "$ref": "#/components/schemas/ItemLinkNameDto"
             },
@@ -3053,7 +3057,7 @@
         "type": "object"
       },
       "ItemLinkNameDto": {
-        "description": "One row of the name table on the wire (`GET /config`'s `item_link_names`), so a client words no name of its own:\nan Add form offers each side's wording and writes the forward form (`AddItemLink`), with the two items swapped for\nan `in` wording.",
+        "description": "One row of the name table on the wire (`GET /config`'s `item_link_names`), so a client words no name of its own:\nan Add form offers each side's wording and sends the side chosen as `AddItemLink`'s `direction`.",
         "properties": {
           "directed": {
             "description": "Whether the two items have different roles. False for `relates_to`, which has one wording and is always `out`.",
@@ -3210,7 +3214,7 @@
               },
               {
                 "$ref": "#/components/schemas/Kind",
-                "description": "A story's kind (story, bug, chore), so it shows its own glyph; null for an initiative or an epic. Servers always\nsend it; JSON without it (an older server) reads as null."
+                "description": "A story's kind (story, bug, chore), so it shows its own glyph; null for an initiative or an epic."
               }
             ]
           },
@@ -6799,7 +6803,7 @@
                     "type": "boolean"
                   },
                   "item_link_names": {
-                    "description": "The item link names with their wording for each side, in display order (`ItemLinkType::table`): a client words\nno name of its own. Servers always send it; JSON without it (an older server) reads as none.",
+                    "description": "The item link names with their wording for each side, in display order (`ItemLinkType::table`): a client words\nno name of its own.",
                     "items": {
                       "$ref": "#/components/schemas/ItemLinkNameDto"
                     },

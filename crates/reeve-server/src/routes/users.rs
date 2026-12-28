@@ -10,18 +10,13 @@ use reeve_protocol::*;
 use std::sync::Arc;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-/// The role check of every admin-only route that takes either kind of token: 403 `forbidden` for a member.
-pub(super) fn require_admin(c: &Caller) -> Result<(), AppError> {
-    require_admin_or(c, AppError::Forbidden)
-}
-
-/// `require_admin`, refusing a member with `refusal`: one that says what only an admin does, where a member can
-/// reach the control and the bare `forbidden` would leave them guessing (brief templates, GRA-914).
-pub(super) fn require_admin_or(c: &Caller, refusal: AppError) -> Result<(), AppError> {
+/// The role check of every admin-only route that takes either kind of token: 403 `forbidden` for a member, saying
+/// `why`, which the clients show as it is.
+pub(super) fn require_admin(c: &Caller, why: &'static str) -> Result<(), AppError> {
     if c.0.role == Role::Admin {
         Ok(())
     } else {
-        Err(refusal)
+        Err(AppError::ForbiddenBecause(why))
     }
 }
 
@@ -30,7 +25,7 @@ async fn list(
     State(s): State<AppState>,
     c: Caller,
 ) -> Result<Json<Response<Vec<UserDto>>>, AppError> {
-    require_admin(&c)?;
+    require_admin(&c, "only an admin can list users")?;
     let rows = reeve_identity::list_users(&*s.tokens).await?;
     Ok(ok(rows
         .into_iter()
@@ -50,7 +45,7 @@ async fn disable(
     c: Caller,
     ApiPath(email): ApiPath<String>,
 ) -> Result<Json<Response<Empty>>, AppError> {
-    require_admin(&c)?;
+    require_admin(&c, "only an admin can disable a user")?;
     if normalise_email(&email) == normalise_email(&c.0.email) {
         return Err(AppError::Validation("you cannot disable yourself".into()));
     }
@@ -88,7 +83,7 @@ async fn enable(
     c: Caller,
     ApiPath(email): ApiPath<String>,
 ) -> Result<Json<Response<Empty>>, AppError> {
-    require_admin(&c)?;
+    require_admin(&c, "only an admin can enable a user")?;
     let log: Arc<dyn reeve_identity::IdentityActivity> = s.activity.clone();
     reeve_identity::enable_user(
         &s.pool,

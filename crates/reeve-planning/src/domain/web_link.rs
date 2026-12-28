@@ -25,8 +25,8 @@ pub enum WebLinkError {
     /// A user name or a password in it (refused before the length: it is the fault to fix first).
     #[error("a web link's URL must not hold a user name or password (the part before the @)")]
     Credentials,
-    /// Over `MAX_URL` characters as stored.
-    #[error("a web link's URL must be at most 1000 characters")]
+    /// Over `MAX_URL` characters as stored, which is after URL encoding: 420 typed characters can store as 2420.
+    #[error("a web link's URL must be at most {MAX_URL} characters after URL encoding")]
     TooLong,
     /// The item already has a web link to this URL under another title, `titled`. Only `WebLink::is_new_among`
     /// makes it.
@@ -397,7 +397,7 @@ mod tests {
         );
         assert_eq!(
             WebLinkError::TooLong.to_string(),
-            "a web link's URL must be at most 1000 characters"
+            "a web link's URL must be at most 1000 characters after URL encoding"
         );
         assert_eq!(
             WebLinkError::Credentials.to_string(),

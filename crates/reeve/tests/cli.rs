@@ -634,7 +634,7 @@ fn decision_link_exits_0_when_its_immediate_check_is_held() {
                 "GET /api/v1/config",
                 200,
                 ok(
-                    serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true}),
+                    serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true,"item_link_names":[]}),
                 ),
             ),
             ("POST /api/v1/decisions/7/check", 403, forbidden()),
@@ -686,7 +686,7 @@ fn decision_link_exits_1_when_a_refused_check_is_not_accepted() {
             "GET /api/v1/config",
             200,
             ok(
-                serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true}),
+                serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true,"item_link_names":[]}),
             ),
         ),
         ("POST /api/v1/decisions/7/check", 403, forbidden()),
@@ -781,7 +781,7 @@ fn decision_link_keeps_its_result_when_the_read_back_fails() {
                 "GET /api/v1/config",
                 200,
                 ok(
-                    serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true}),
+                    serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true,"item_link_names":[]}),
                 ),
             ),
             ("POST /api/v1/decisions/7/check", 403, forbidden()),
@@ -1904,7 +1904,7 @@ fn link_to_an_unconfigured_repository_is_kept_and_not_checked() {
         serde_json::json!({"kind":"unchecked"}),
     );
     d["record"]["repo"] = "infra".into();
-    let config = serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true});
+    let config = serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true,"item_link_names":[]});
     let (url, server) = serve(vec![
         ("POST /api/v1/decisions/7/link", 200, ok(d.clone())),
         ("GET /api/v1/config", 200, ok(config)),
@@ -2012,7 +2012,7 @@ fn decision_link_refuses_a_hostile_stored_repository_name_on_one_line() {
         let hh = household();
         let mut d = decision("adrs/0001.md", serde_json::json!({"kind":"unchecked"}));
         d["record"]["repo"] = repo.into();
-        let config = serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":[repo],"sign_in_configured":true});
+        let config = serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":[repo],"sign_in_configured":true,"item_link_names":[]});
         let (url, server) = serve(vec![
             ("POST /api/v1/decisions/7/link", 200, ok(d.clone())),
             ("GET /api/v1/config", 200, ok(config)),
@@ -2103,7 +2103,7 @@ fn decision_link_refuses_a_hostile_stored_record_path_on_one_line() {
     for path in HOSTILE_PATHS {
         let hh = household();
         let d = decision(path, serde_json::json!({"kind":"unchecked"}));
-        let config = serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true});
+        let config = serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true,"item_link_names":[]});
         let (url, server) = serve(vec![
             ("POST /api/v1/decisions/7/link", 200, ok(d.clone())),
             ("GET /api/v1/config", 200, ok(config)),
@@ -2283,7 +2283,7 @@ fn import_admin() -> serde_json::Value {
 fn the_import_mapping_refusal_names_the_servers_horizons_on_one_line() {
     let bucket = format!("Now{FORGED}");
     let config = serde_json::json!({"key_prefix":"TST","horizon_buckets":[bucket, "Next"],"repos":[],
-        "sign_in_configured":true});
+        "sign_in_configured":true,"item_link_names":[]});
     let mapping = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../jira-import.example.toml"
@@ -2325,7 +2325,7 @@ fn the_import_fetch_failure_names_jiras_answer_on_one_line() {
         let body = body.clone();
         let config = ok(
             serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now","Next","Upcoming",
-            "Later","Won't do"],"repos":[],"sign_in_configured":true}),
+            "Later","Won't do"],"repos":[],"sign_in_configured":true,"item_link_names":[]}),
         );
         let (url, server) = serve_texts(vec![
             ("GET /api/v1/me", 200, import_admin().to_string()),
@@ -2470,7 +2470,7 @@ fn link_read_back(json: bool, status: u16, answer: serde_json::Value) -> std::pr
             "GET /api/v1/config",
             200,
             ok(
-                serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true}),
+                serde_json::json!({"key_prefix":"TST","horizon_buckets":["Now"],"repos":["kb"],"sign_in_configured":true,"item_link_names":[]}),
             ),
         ),
         ("POST /api/v1/decisions/7/check", 403, forbidden()),
