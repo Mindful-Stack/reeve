@@ -19,6 +19,7 @@ import { choose as pickOption, offered, picker } from '#lib/test/picker.ts';
 import { activity, config, decision, initiative, me, withReadiness } from '#lib/test/fixtures.ts';
 import { settle, type FakePage } from '#lib/test/net.ts';
 import Page from './+page.svelte';
+import { blankBriefTemplates } from '#lib/test/blankBriefTemplates.ts';
 
 // Read beside this file (a `new URL(…, import.meta.url)` is rewritten by Vite to an asset URL; a CSS import is empty).
 const appCss = readFileSync(resolve(import.meta.dirname, '../../../app.css'), 'utf8');
@@ -75,6 +76,10 @@ const net = vi.hoisted(() => {
 		/** Each decision create POST answers only when its queue entry is called: true succeeds, false fails. */
 		decisionQueue: [] as ((ok: boolean) => void)[],
 		patchAnswer: null as null | { status: number; body: unknown },
+		/** What `GET /brief-templates` answers. */
+		templates: [] as unknown[],
+		/** The `level` each `GET /brief-templates` asked for (null: none), in order. */
+		templateLevels: [] as (string | null)[],
 		gate: null as null | Promise<void>,
 		/** ABC-6's comment reads so far: only the first answers. */
 		otherCommentReads: 0,
@@ -175,6 +180,10 @@ vi.mock('#lib/api/client.ts', async (orig) => {
 			s.epic = { ...s.epic, ...b, version: s.epic.version + 1 };
 			return s.epic;
 		}
+		if (method === 'GET' && path === '/api/v1/brief-templates') {
+			s.templateLevels.push(url.searchParams.get('level'));
+			return s.templates;
+		}
 		if (method === 'GET' && path.endsWith('/attachments')) return [];
 		if (method === 'POST' && path === '/api/v1/attachments')
 			return { id: 'img-b', url: '/api/v1/attachments/img-b', filename: 'shot.png', content_type: 'image/png', byte_size: 4, uploaded_by: 'dan@example.com', uploaded_at: '2026-11-10T09:00:00Z' };
@@ -187,6 +196,8 @@ let app: ReturnType<typeof mount> | null = null;
 afterEach(() => {
 	if (app) unmount(app);
 	app = null;
+	net.templates = [];
+	net.templateLevels.length = 0;
 	live.fns.length = 0;
 	document.body.innerHTML = '';
 	net.epic = net.fresh();
@@ -701,7 +712,7 @@ describe('epic page: stories and status', () => {
 			expect(document.body.querySelectorAll('.stories > li.fresh')).toHaveLength(1);
 		});
 		const row = document.body.querySelector('.stories > li.fresh')!;
-		expect(row.textContent).toContain('erik moved this');
+		expect(row.textContent).toContain('erik moved · just now');
 		// The ring is app.css's live-change box-shadow: the row must match a selector of that rule, not only carry the class.
 		const ring = [...appCss.matchAll(/([^{}]+)\{([^}]*)\}/g)]
 			.filter(([, sel, body]) => sel.includes('.fresh') && body.includes('box-shadow'))
@@ -1281,7 +1292,7 @@ describe('epic page: relations', () => {
 	it('lists the item links and web links its read carries, under headings of the page\'s level, with no blocked-by group', async () => {
 		net.epic = {
 			...net.fresh(),
-			links: [{ type: 'relates_to', direction: 'out', label: 'relates to', item: { key: 'ABC-9', level: 'initiative', title: 'Billing' } }],
+			links: [{ type: 'relates_to', direction: 'out', label: 'relates to', item: { key: 'ABC-9', level: 'initiative', kind: null, title: 'Billing' } }],
 			web_links: [{ id: 4, title: 'Scenario page', url: 'https://example.com/wiki/scenario' }]
 		};
 		await open();
@@ -1293,6 +1304,10 @@ describe('epic page: relations', () => {
 		const order = [...document.body.querySelectorAll('.page > section')].map((s) => s.querySelector('h2')?.textContent?.trim().split(' ')[0]);
 		expect(order.slice(order.indexOf('Brief'), order.indexOf('Stories') + 1)).toEqual(['Brief', 'Relations', 'Web', 'Stories']);
 	});
+});
+
+blankBriefTemplates('epic', 'ABC-5', net, open, (fields) => {
+	net.epic = { ...net.epic, ...fields };
 });
 
 describe('epic page: comments across a page change', () => {

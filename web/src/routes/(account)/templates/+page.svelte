@@ -4,7 +4,7 @@
 	prefills a new brief: nothing here touches an existing one. -->
 <script lang="ts">
 	import { tick } from 'svelte';
-	import { api, ApiError, Conflict, unwrap } from '#lib/api/client.ts';
+	import { api, Conflict, unwrap } from '#lib/api/client.ts';
 	import type { BriefTemplate, BriefTemplateLevel } from '#lib/api/types.ts';
 	import Brief from '#lib/components/Brief.svelte';
 	import { onLive } from '#lib/events.svelte.ts';
@@ -44,9 +44,10 @@
 	/** The template whose removal awaits its confirmation. */
 	let removing = $state<number | null>(null);
 
+	/** A refused write's notice. The server says why itself, a member's refusal included ("only an admin can change
+	 *  brief templates"), and is shown as it is (GRA-914); a conflict is the page's own, with what to do. */
 	function failure(e: unknown): string {
 		if (e instanceof Conflict) return CHANGED;
-		if (e instanceof ApiError && e.code === 'forbidden') return 'Only an admin can change templates.';
 		return errorMessage(e);
 	}
 
@@ -326,11 +327,11 @@
 
 <PageHeader title="Brief templates" />
 <p class="muted">
-	A template is the text a new initiative's or epic's brief starts from. The default template of a level is filled in
+	A brief template is the text a new initiative's or epic's brief starts from. The default brief template of a level is filled in
 	when someone starts a new initiative or epic in Reeve's form; they can pick another one or none. The <code>reeve</code>
 	command line starts from the default too when no brief is given. An initiative or epic created from a chat app, a
-	plan or an import starts empty. A template only fills the new brief: changing or removing a template changes no brief
-	that was made from it.
+	plan or an import starts empty. If the brief is blank when you open its editor, you can choose a brief template. The
+	default is never applied automatically. Changing or removing a brief template leaves existing briefs unchanged.
 </p>
 
 {#if notice}<Notice tone="error" ondismiss={() => (notice = null)}>{notice}</Notice>{/if}

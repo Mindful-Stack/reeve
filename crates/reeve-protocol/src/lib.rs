@@ -22,6 +22,7 @@ pub mod readiness;
 pub mod requests;
 pub mod sprints;
 pub mod templates;
+pub mod text;
 pub mod urgency;
 pub use activity::*;
 pub use attachments::*;
@@ -43,12 +44,26 @@ pub use readiness::*;
 pub use requests::*;
 pub use sprints::*;
 pub use templates::*;
+pub use text::*;
 pub use urgency::*;
 
 /// The one rule for comparing people by email across every crate: trimmed and ASCII-lowercased. Identity, planning
 /// (owners stored and filtered) and the CLI (`--mine`, decider matching) all call this.
 pub fn normalise_email(s: &str) -> String {
     s.trim().to_ascii_lowercase()
+}
+
+/// Whether `c` is invisible and can hide text from a person while a program still reads it (GRA-993): the tag
+/// characters (U+E0000 to U+E007F), the variation selectors supplement (U+E0100 to U+E01EF), the soft hyphen, the
+/// Mongolian vowel separator, the zero-width space, the word joiner and the invisible operators (U+2060 to U+2064),
+/// the deprecated format characters (U+206A to U+206F), the byte order mark and the interlinear annotation
+/// characters (U+FFF9 to U+FFFB). The joiners (U+200C, U+200D) and the emoji variation selectors (U+FE00 to U+FE0F)
+/// are not: joined emoji and Persian text need them. The CLI escapes these on output (`terminal::line`) and planning
+/// drops them from an uploaded file's name (`clean_filename`).
+pub fn is_invisible(c: char) -> bool {
+    matches!(c,
+        '\u{00ad}' | '\u{180e}' | '\u{200b}' | '\u{2060}'..='\u{2064}' | '\u{206a}'..='\u{206f}' | '\u{feff}'
+        | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}' | '\u{e0100}'..='\u{e01ef}')
 }
 
 /// How much of a caller's own value a refusal repeats, in characters (`echo`).

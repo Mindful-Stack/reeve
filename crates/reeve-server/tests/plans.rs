@@ -153,7 +153,10 @@ async fn an_invalid_plan_writes_nothing_and_names_every_problem() {
     let h = harness().await;
     let plan = json!({
         "id": "bad",
-        "initiatives": [{"name": "ini", "title": "Ini", "horizon": "Someday"}],
+        "initiatives": [
+            {"name": "ini", "title": "Ini", "horizon": "Someday"},
+            {"name": "eve", "title": "Eve", "horizon": "Now", "owner": "eve@elsewhere.org"}
+        ],
         "epics": [{"name": "e", "title": "E", "initiative": "ini"}],
         "stories": [
             {"name": "s", "title": "S", "epic": "nowhere"},
@@ -169,6 +172,7 @@ async fn an_invalid_plan_writes_nothing_and_names_every_problem() {
     for want in [
         "initiative \"ini\"",
         "Someday",
+        "initiative \"eve\": eve@elsewhere.org is not an allowed user",
         "story \"s\": epic \"nowhere\"",
         "\"s\" is used twice",
         "\"TST-9\"",
@@ -429,13 +433,13 @@ async fn a_plan_links_items_of_any_level_and_reapplying_it_creates_nothing() {
     assert_eq!(
         on_first["links"],
         json!([{"type": "follows", "direction": "in", "label": "is followed by",
-                "item": {"key": key("second"), "level": "story", "title": "Second"}}])
+                "item": {"key": key("second"), "level": "story", "kind": "story", "title": "Second"}}])
     );
     let on_ini = get(&h, &format!("/api/v1/items/{}/links", key("ini"))).await;
     assert_eq!(
         on_ini["links"],
         json!([{"type": "relates_to", "direction": "out", "label": "relates to",
-                "item": {"key": key("second"), "level": "story", "title": "Second"}}])
+                "item": {"key": key("second"), "level": "story", "kind": "story", "title": "Second"}}])
     );
     // One entry on every item a link names; the link that was there writes none.
     let logged = [
@@ -866,8 +870,8 @@ async fn a_plan_with_a_bad_web_link_writes_nothing_and_names_every_problem() {
     for want in [
         "web link \"Lost\" on \"ghost\": on \"ghost\" is neither a name in the plan nor an existing item".to_string(),
         "web link \"\" on \"a\": a web link's title".to_string(),
-        "web link \"Creds\" on \"a\": a web link's URL".to_string(),
-        "web link \"Ftp\" on \"a\": a web link's URL".to_string(),
+        "web link \"Creds\" on \"a\": a web link's URL must not hold a user name or password".to_string(),
+        "web link \"Ftp\" on \"a\": a web link's URL must start with http:// or https://".to_string(),
         "web link \"Two\" on \"b\": the plan gives \"b\" that URL under two titles (\"One\" and \"Two\")".to_string(),
         format!("web link \"Kanban\" on \"{held}\": this item already has a web link to that URL, titled \"Board\""),
     ] {
@@ -1246,4 +1250,88 @@ async fn a_plan_with_a_malformed_target_month_writes_nothing_and_names_the_initi
         2,
         "the one without a month too"
     );
+}
+
+/// A plan's initiative whose owner is not an allowed user is refused before anything is written, naming the
+/// initiative and the owner; an allowed owner (any case) and a blank one still apply. Catches: `reeve apply`
+/// storing an owner nobody can sign in as, which the API refuses (GRA-995).
+#[tokio::test]
+async fn a_plan_whose_initiative_owner_is_not_an_allowed_user_writes_nothing() {
+    let h = harness().await;
+    let (st, b) = post(
+        &h,
+        "/api/v1/plans",
+        json!({
+            "id": "o-bad",
+            "initiatives": [
+                {"name": "ok", "title": "Fine", "horizon": "Now", "owner": "Anna@Example.com"},
+                {"name": "eve", "title": "Not ours", "horizon": "Now", "owner": "eve@elsewhere.org"}
+            ],
+            "epics": [{"name": "e", "title": "E", "initiative": "eve"}]
+        }),
+    )
+    .await;
+    assert_eq!(st, 400, "{b}");
+    assert_eq!(b["code"], "validation");
+    assert_eq!(
+        b["message"],
+        "initiative \"eve\": eve@elsewhere.org is not an allowed user"
+    );
+    assert_eq!(
+        (rows(&h, "initiatives").await, rows(&h, "epics").await),
+        (0, 0),
+        "the check runs before anything is written"
+    );
+
+    let (st, b) = post(
+        &h,
+        "/api/v1/plans",
+        json!({
+            "id": "o-ok",
+            "initiatives": [
+                {"name": "a", "title": "A", "horizon": "Now", "owner": "Anna@Example.com"},
+                {"name": "b", "title": "B", "horizon": "Now", "owner": "  "}
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(st, 200, "{b}");
+    assert_eq!(rows(&h, "initiatives").await, 2);
+    // A blank owner is no owner: stored as NULL, not as an empty string that reads as owned.
+    let stored: Vec<Option<String>> =
+        sqlx::query_scalar("SELECT owner FROM initiatives ORDER BY title")
+            .fetch_all(&h.state.pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, vec![Some("anna@example.com".to_string()), None]);
+}
+
+/// An owner on an allowed domain that is not an email address (here a NUL in the local part) is refused before
+/// anything is written. Catches: the allowlist check passing any local part on an allowed domain, so PostgreSQL
+/// refuses the NUL with a 500 after the plan's first initiative has committed.
+#[tokio::test]
+async fn a_plan_whose_initiative_owner_is_not_an_email_address_writes_nothing() {
+    let h = harness().await;
+    let (st, b) = post(
+        &h,
+        "/api/v1/plans",
+        json!({
+            "id": "o-nul",
+            "initiatives": [
+                {"name": "ok", "title": "Fine", "horizon": "Now", "owner": "anna@example.com"},
+                {"name": "nul", "title": "Malformed", "horizon": "Now", "owner": "bad\u{0000}@example.com"}
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(st, 400, "{b}");
+    assert_eq!(b["code"], "validation");
+    assert!(
+        b["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("initiative \"nul\": "),
+        "{b}"
+    );
+    assert_eq!(rows(&h, "initiatives").await, 0, "nothing is written");
 }

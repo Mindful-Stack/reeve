@@ -209,11 +209,11 @@ impl AccessPolicy {
     }
 }
 
-/// The longest stored value (an email address is at most 254 characters); a longer one overflows the btree key.
+/// The longest stored value, in bytes (an email address is at most 254); a longer one overflows the btree key.
 const MAX_VALUE_BYTES: usize = 254;
 
 fn too_long(what: &str) -> String {
-    format!("the {what} is too long (at most {MAX_VALUE_BYTES} characters)")
+    format!("the {what} is too long (at most {MAX_VALUE_BYTES} bytes)")
 }
 
 /// A domain an admin may allow: non-empty, contains a `.`, no `@`, no whitespace or control character, at most 254 bytes. Returns it normalised.
@@ -227,7 +227,10 @@ pub fn parse_domain(raw: &str) -> Result<String, String> {
         || v.contains('@')
         || v.chars().any(|c| c.is_whitespace() || c.is_control())
     {
-        return Err(format!("{:?} is not a domain", raw.trim()));
+        return Err(format!(
+            "{:?} is not a domain",
+            reeve_protocol::echo(raw.trim())
+        ));
     }
     Ok(v)
 }
@@ -243,7 +246,11 @@ pub fn parse_email(raw: &str) -> Result<String, String> {
         None => false,
     };
     if !ok || v.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(format!("{:?} is not an email address", raw.trim()));
+        // Repeated bounded (`echo`), as every refusal's value is: an address under the length cap can still be long.
+        return Err(format!(
+            "{:?} is not an email address",
+            reeve_protocol::echo(raw.trim())
+        ));
     }
     Ok(v)
 }
@@ -278,12 +285,25 @@ mod tests {
         let long_email = format!("{}@x.org", "a".repeat(255 - 6));
         assert_eq!(long_email.len(), 255);
         let e = parse_email(&long_email).unwrap_err();
-        assert!(e.contains("too long (at most 254 characters)") && e.len() < 100);
+        assert!(e.contains("too long (at most 254 bytes)") && e.len() < 100);
         assert!(parse_email(&format!("{}@x.org", "a".repeat(254 - 6))).is_ok());
         let long_domain = format!("{}.org", "a".repeat(252));
         assert_eq!(long_domain.len(), 256);
         assert!(parse_domain(&long_domain).is_err());
         assert!(parse_domain(&format!("{}.org", "a".repeat(250))).is_ok());
+    }
+
+    /// A malformed address under the length cap is repeated bounded (`echo`). Catches: the refusal repeating it whole.
+    #[test]
+    fn a_malformed_address_is_repeated_bounded() {
+        let raw = format!("a b{}@example.com", "x".repeat(205));
+        assert_eq!(
+            parse_email(&raw).unwrap_err(),
+            format!(
+                "\"{}[cut: 20 more characters]\" is not an email address",
+                &raw[..200]
+            )
+        );
     }
 
     #[test]

@@ -86,6 +86,7 @@ reasons than the conversation and kb/ADR-0010 R5 forbids building it later from 
 
 ## Later observations
 <!-- append-only, accepted records only; newest last -->
+- 2026-12-26 (GRA-1368, https://github.com/Mindful-Stack/reeve/pull/116): F3 no longer holds as written. The event stream still polls committed activity, but account entries (entity type `user`: sign-ins, tokens, connections, access and admin grants, disabling and enabling) reach only admins and the account the entry is about (kb/ADR-0019 R6); every other entry still reaches every member. The decision does not rest on account entries reaching everyone, and R5 already keeps follows, inbox entries and bindings off the stream. No trigger fired; the decision holds.
 
 ## See also
 - kb/ADR-0034 (the conversation itself)

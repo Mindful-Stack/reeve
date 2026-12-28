@@ -260,7 +260,8 @@ fn story_from(r: &sqlx::postgres::PgRow) -> Result<Story, sqlx::Error> {
         resolution_of(r.get::<Option<String>, _>("resolution").as_deref())?,
         r.get("external_ref"),
         r.get("version"),
-    ))
+    )
+    .with_done_at(r.get("done_at")))
 }
 fn decision_from(r: &sqlx::postgres::PgRow) -> Result<RequiredDecision, sqlx::Error> {
     let record = match (
@@ -328,7 +329,7 @@ fn criteria_json(c: &[Criterion]) -> serde_json::Value {
 const INITIATIVE_COLS: &str = "key, title, brief, horizon, target_month, owner, discovery_at, discovery_by, external_ref, version";
 const EPIC_COLS: &str =
     "key, title, initiative_key, brief, discovery_at, discovery_by, external_ref, version";
-const STORY_COLS: &str = "key, title, kind, epic_key, description, criteria, owner, labels, rank, delivery, resolution, external_ref, version";
+const STORY_COLS: &str = "key, title, kind, epic_key, description, criteria, owner, labels, rank, delivery, resolution, external_ref, version, done_at";
 /// One select for every reader that maps rows with `comment_from` (a thread read and the export): the comment, its
 /// mentions, and its ask or answer. Callers add `WHERE` and `ORDER BY`.
 const COMMENT_SELECT: &str = "SELECT comments.id, comments.story_key, comments.decision_id, comments.initiative_key, \

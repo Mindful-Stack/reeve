@@ -9,6 +9,7 @@ import { activity, decision, epic, me, withReadiness } from '#lib/test/fixtures.
 import { session } from '#lib/me.svelte.ts';
 import { settle, type FakePage } from '#lib/test/net.ts';
 import Page from './+page.svelte';
+import { blankBriefTemplates } from '#lib/test/blankBriefTemplates.ts';
 
 const live = vi.hoisted(() => ({ fns: [] as (() => unknown)[], polls: [] as (() => unknown)[] }));
 /** A live event: every registered refetch (the page's and its children's) runs. */
@@ -43,6 +44,10 @@ const net = vi.hoisted(() => {
 		urgentWrites: [] as { method: string; path: string; body: unknown }[],
 		epicPosts: [] as { title: string; initiative: string | null; idempotency_key: string }[],
 		patchAnswer: null as null | { status: number; body: unknown },
+		/** What `GET /brief-templates` answers. */
+		templates: [] as unknown[],
+		/** The `level` each `GET /brief-templates` asked for (null: none), in order. */
+		templateLevels: [] as (string | null)[],
 		gate: null as null | Promise<void>,
 		decisions: [] as RequiredDecision[],
 		decisionQueries: [] as string[],
@@ -103,7 +108,10 @@ vi.mock('#lib/api/client.ts', async (orig) => {
 			return { ...s.ini, key: 'ABC-2', title: 'Other' };
 		}
 		if (method === 'GET' && path === '/api/v1/epics') return s.epics;
-		if (method === 'GET' && path === '/api/v1/brief-templates') return [];
+		if (method === 'GET' && path === '/api/v1/brief-templates') {
+			s.templateLevels.push(url.searchParams.get('level'));
+			return s.templates;
+		}
 		if (method === 'GET' && path === '/api/v1/stories') return s.stories;
 		if (method === 'GET' && path === '/api/v1/activity') return s.activity;
 		if (method === 'GET' && path === '/api/v1/decisions') {
@@ -155,6 +163,8 @@ let app: ReturnType<typeof mount> | null = null;
 afterEach(() => {
 	if (app) unmount(app);
 	app = null;
+	net.templates = [];
+	net.templateLevels.length = 0;
 	live.fns.length = 0;
 	live.polls.length = 0;
 	document.body.innerHTML = '';
@@ -1364,7 +1374,7 @@ describe('initiative page: relations', () => {
 	it('lists the item links and web links its read carries, under headings of the page\'s level, with no blocked-by group', async () => {
 		net.ini = {
 			...net.ini,
-			links: [{ type: 'follows', direction: 'in', label: 'is followed by', item: { key: 'ABC-7', level: 'epic', title: 'Dunning' } }],
+			links: [{ type: 'follows', direction: 'in', label: 'is followed by', item: { key: 'ABC-7', level: 'epic', kind: null, title: 'Dunning' } }],
 			web_links: [{ id: 4, title: 'Scenario page', url: 'https://example.com/wiki/scenario' }]
 		};
 		await open();
@@ -1376,6 +1386,10 @@ describe('initiative page: relations', () => {
 		const order = [...document.body.querySelectorAll('.page > section')].map((s) => s.querySelector('h2')?.textContent?.trim().split(' ')[0]);
 		expect(order.slice(order.indexOf('Brief'), order.indexOf('Epics') + 1)).toEqual(['Brief', 'Relations', 'Web', 'Epics']);
 	});
+});
+
+blankBriefTemplates('initiative', 'ABC-1', net, open, (fields) => {
+	net.ini = { ...net.ini, ...fields };
 });
 
 describe('initiative page: comments across a page change', () => {

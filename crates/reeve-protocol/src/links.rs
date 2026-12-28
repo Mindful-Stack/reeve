@@ -1,8 +1,8 @@
 //! Item links and web links (kb/ADR-0031): the three item link names with their spellings and their wording for
 //! each side, as one table, and the wire types that carry an item link and a web link. The server, the CLI and
-//! (through `label` on the wire) the web client all take the names from here.
+//! (through `label` on the wire, and the table in `GET /config`) the web client all take the names from here.
 use crate::{
-    enums::ItemType,
+    enums::{ItemType, Kind},
     ids::{Key, KeyRef},
 };
 use serde::{Deserialize, Serialize};
@@ -24,10 +24,22 @@ pub enum ItemLinkType {
 /// The side an item link is read from. `out`: the item shown is the one that follows, duplicates or relates.
 /// `in`: it is the other one. `relates_to` has no direction and is always `out`.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, ToSchema,
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    ToSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum ItemLinkDirection {
+    #[default]
     Out,
     In,
 }
@@ -116,6 +128,33 @@ impl ItemLinkType {
     pub fn directed(self) -> bool {
         self.name().directed
     }
+    /// The whole table as the API answers it, in display order.
+    pub fn table() -> Vec<ItemLinkNameDto> {
+        Self::ALL
+            .iter()
+            .map(|&t| ItemLinkNameDto {
+                link_type: t,
+                out: t.label(ItemLinkDirection::Out).to_string(),
+                inward: t.label(ItemLinkDirection::In).to_string(),
+                directed: t.directed(),
+            })
+            .collect()
+    }
+}
+
+/// One row of the name table on the wire (`GET /config`'s `item_link_names`), so a client words no name of its own:
+/// an Add form offers each side's wording and sends the side chosen as `AddItemLink`'s `direction`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct ItemLinkNameDto {
+    #[serde(rename = "type")]
+    pub link_type: ItemLinkType,
+    /// Read from the item that follows, duplicates or relates (`direction: out`): "follows".
+    pub out: String,
+    /// Read from the other item (`direction: in`): "is followed by". The same as `out` for a name with no direction.
+    #[serde(rename = "in")]
+    pub inward: String,
+    /// Whether the two items have different roles. False for `relates_to`, which has one wording and is always `out`.
+    pub directed: bool,
 }
 
 /// What a client says after an item link was added, when there is something to say: for a `follows` between two
@@ -155,6 +194,9 @@ pub fn is_blocking_word(s: &str) -> bool {
 pub struct LinkedItemDto {
     pub key: Key,
     pub level: ItemType,
+    /// A story's kind (story, bug, chore), so it shows its own glyph; null for an initiative or an epic.
+    #[schema(required = true)]
+    pub kind: Option<Kind>,
     pub title: String,
 }
 
@@ -169,8 +211,9 @@ pub struct ItemLinkDto {
     pub item: LinkedItemDto,
 }
 
-/// `POST /items/{key}/links`: the item in the path follows, duplicates or relates to `to`. Always the forward
-/// form; there is no way to write the reverse wording. Any other field is refused rather than ignored.
+/// `POST /items/{key}/links`: the item in the path follows, duplicates or relates to `to` (`direction` out, the
+/// default), or, with `direction: in`, is followed or duplicated by `to`. The server stores the forward form either
+/// way. Any other field is refused rather than ignored.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AddItemLink {
@@ -178,6 +221,9 @@ pub struct AddItemLink {
     pub link_type: ItemLinkType,
     /// A key or an external reference of an item of any level.
     pub to: KeyRef,
+    /// The side the path item reads the link from. `in` for `relates_to` names the same link as `out`.
+    #[serde(default)]
+    pub direction: ItemLinkDirection,
 }
 
 /// A web link (kb/ADR-0031 R5): a titled URL on one item. `id` names it for removal; an item's web links come
@@ -322,12 +368,13 @@ mod tests {
             item: LinkedItemDto {
                 key: "ABC-7".parse().unwrap(),
                 level: ItemType::Epic,
+                kind: None,
                 title: "Billing".into(),
             },
         };
         let wire = json!({
             "type": "follows", "direction": "in", "label": "is followed by",
-            "item": {"key": "ABC-7", "level": "epic", "title": "Billing"}
+            "item": {"key": "ABC-7", "level": "epic", "kind": null, "title": "Billing"}
         });
         assert_eq!(serde_json::to_value(&dto).unwrap(), wire);
         assert_eq!(serde_json::from_value::<ItemLinkDto>(wire).unwrap(), dto);
@@ -336,7 +383,7 @@ mod tests {
         assert!(serde_json::from_value::<AddItemLink>(ok).is_ok());
         for bad in [
             json!({"type": "blocks", "to": "ABC-7"}),
-            json!({"type": "follows", "to": "ABC-7", "direction": "in"}),
+            json!({"type": "follows", "to": "ABC-7", "label": "follows"}),
             json!({"type": "follows"}),
         ] {
             assert!(
@@ -344,6 +391,20 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    /// The table as the API answers it (`GET /config`'s `item_link_names`): every name in display order, with its
+    /// wording for each side and whether it has a direction, so a client words no name of its own (GRA-883).
+    #[test]
+    fn the_name_table_travels_with_both_wordings_and_the_direction() {
+        assert_eq!(
+            serde_json::to_value(ItemLinkType::table()).unwrap(),
+            json!([
+                {"type": "follows", "out": "follows", "in": "is followed by", "directed": true},
+                {"type": "duplicates", "out": "duplicates", "in": "is duplicated by", "directed": true},
+                {"type": "relates_to", "out": "relates to", "in": "relates to", "directed": false},
+            ])
+        );
     }
 
     /// The sentence the CLI and the MCP tool both say after a `follows` between two stories, and the one place

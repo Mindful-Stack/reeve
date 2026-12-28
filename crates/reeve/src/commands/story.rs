@@ -1,8 +1,23 @@
 use super::{finish, whoami};
-use crate::client::Client;
+use crate::client::{Client, Outcome};
 use crate::glyphs::Level;
 use clap::Subcommand;
 use reeve_protocol::*;
+use std::num::NonZeroU32;
+
+/// The arguments `story check` and `story uncheck` share.
+#[derive(clap::Args)]
+pub struct TickArgs {
+    /// Story key.
+    key: KeyRef,
+    /// Positions of the criteria, each at least 1 and named once.
+    #[arg(required = true, num_args = 1..)]
+    positions: Vec<NonZeroU32>,
+    /// The version of the read you took the positions from (`story show` or `story context`), so a criterion added,
+    /// removed or reordered since cannot be ticked by mistake: one that is not the story's is a conflict.
+    #[arg(long)]
+    version: i64,
+}
 
 #[derive(Subcommand)]
 pub enum Story {
@@ -40,6 +55,8 @@ pub enum Story {
         #[arg(long)]
         external_ref: Option<String>,
     },
+    /// Show the item's activity, newest first: when (UTC), who and what changed.
+    Activity(super::ActivityArgs),
     /// Show one story.
     Show {
         /// Story key, e.g. ABC-412.
@@ -161,6 +178,10 @@ pub enum Story {
         #[arg(long)]
         external_ref: Option<String>,
     },
+    /// Tick acceptance criteria by position (1-based, as `story show` numbers them), at the version they were read at.
+    Check(TickArgs),
+    /// Untick acceptance criteria by position (1-based, as `story show` numbers them), at the version they were read at.
+    Uncheck(TickArgs),
     /// Move between todo, in-progress, in-review, testing, done. Entering active work from todo or done needs readiness or `--override`.
     Mv {
         /// Story key.
@@ -384,6 +405,7 @@ pub async fn run(c: &Client, s: Story, json: bool) -> anyhow::Result<i32> {
             )
             .await?
         }
+        Story::Activity(args) => super::activity(c, json, ("stories", "story"), args).await?,
         Story::Show { key } => {
             let out = c.get::<StoryDto>(&format!("/stories/{key}")).await?;
             finish(out, json, crate::render::story_show)
@@ -557,6 +579,8 @@ pub async fn run(c: &Client, s: Story, json: bool) -> anyhow::Result<i32> {
                 crate::render::story,
             )
         }
+        Story::Check(a) => tick(c, a, true, json).await?,
+        Story::Uncheck(a) => tick(c, a, false, json).await?,
         Story::Mv {
             key,
             to,
@@ -632,6 +656,69 @@ fn edit_labels(current: Vec<String>, add: &[String], remove: &[String]) -> Vec<S
         }
     }
     out
+}
+
+/// Sets the done flag of the criteria at `a.positions` (1-based) on the story read at `a.version`. A stale version is a
+/// conflict, judged first as a move judges it; a position out of range or named twice is a `validation` error. Neither
+/// writes, and nor does a tick that changes nothing.
+async fn tick(c: &Client, a: TickArgs, done: bool, json: bool) -> anyhow::Result<i32> {
+    let path = format!("/stories/{}", a.key);
+    let mut story = match c.get::<StoryDto>(&path).await? {
+        Outcome::Ok(s) => s,
+        other => return Ok(finish(other, json, crate::render::story)),
+    };
+    let refusal = |code, message: String, current| Outcome::<StoryDto>::Error {
+        code,
+        message,
+        envelope: false,
+        retry_after: None,
+        current,
+    };
+    let out = if a.version != story.version {
+        refusal(
+            ErrorCode::Conflict,
+            "the story changed since it was read".into(),
+            Some(story.version),
+        )
+    } else {
+        match set_done(a.key.as_str(), &mut story.criteria, &a.positions, done) {
+            Err(message) => refusal(ErrorCode::Validation, message, None),
+            Ok(false) => Outcome::Ok(story),
+            Ok(true) => {
+                let body = serde_json::json!({"version": a.version, "criteria": story.criteria});
+                c.patch::<StoryDto>(&path, body).await?
+            }
+        }
+    };
+    Ok(finish(out, json, crate::render::story))
+}
+
+/// Sets the done flag at each 1-based position, texts and the other flags unchanged; whether any flag changed.
+fn set_done(
+    key: &str,
+    criteria: &mut [CriterionDto],
+    positions: &[NonZeroU32],
+    done: bool,
+) -> Result<bool, String> {
+    if criteria.is_empty() {
+        return Err(format!("{key} has no criteria"));
+    }
+    let len = criteria.len();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut changed = false;
+    for &p in positions {
+        let Some(c) = criteria.get_mut(p.get() as usize - 1) else {
+            return Err(format!(
+                "criterion {p} does not exist; {key} has criteria 1 to {len}"
+            ));
+        };
+        if !seen.insert(p) {
+            return Err(format!("criterion {p} is named twice"));
+        }
+        changed |= c.done != done;
+        c.done = done;
+    }
+    Ok(changed)
 }
 
 /// Criteria are replaced as a list, but a criterion whose text is unchanged at the same position keeps its done flag.

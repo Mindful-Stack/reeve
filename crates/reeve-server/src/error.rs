@@ -10,7 +10,7 @@ use reeve_protocol::{ErrorCode, Reason};
 pub enum AppError {
     Unauthenticated,
     Forbidden,
-    /// 403 `forbidden` saying why (`HandlerError::ForbiddenBecause`).
+    /// 403 `forbidden` saying why.
     ForbiddenBecause(&'static str),
     NotFound,
     MethodNotAllowed,

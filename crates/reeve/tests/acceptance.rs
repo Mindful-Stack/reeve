@@ -1830,7 +1830,7 @@ async fn flow() {
     assert_eq!(
         linked["value"],
         serde_json::json!([{"type": "follows", "direction": "out", "label": "follows",
-            "item": {"key": mine, "level": "story", "title": "Built on the foundation"}}]),
+            "item": {"key": mine, "level": "story", "kind": "story", "title": "Built on the foundation"}}]),
         "{linked}"
     );
     // Adding it again changes nothing.
@@ -1844,16 +1844,16 @@ async fn flow() {
     assert_eq!(
         seen["value"]["links"],
         serde_json::json!([{"type": "follows", "direction": "in", "label": "is followed by",
-            "item": {"key": theirs, "level": "story", "title": "Also built on it"}}]),
+            "item": {"key": theirs, "level": "story", "kind": "story", "title": "Also built on it"}}]),
         "{seen}"
     );
-    // `story show`: the blocker first (its key and nothing after it; a story holds no more of it), then the item
+    // `story show`: the blocker first (its key and title, which `blocked_by` carries; no more of it), then the item
     // link. Foundation is in testing here, so it holds `theirs` back no longer (kb/ADR-0027 R5): the block lists
     // it all the same and says nothing about readiness.
     let shown = text(&["story", "show", &theirs]);
     assert!(
         shown.contains(&format!(
-            "relations:\n  blocked by  [S] {base_key}\n  follows     [S] {mine} Built on the foundation"
+            "relations:\n  blocked by  [S] {base_key} Foundation\n  follows     [S] {mine} Built on the foundation"
         )),
         "{shown}"
     );
@@ -1889,6 +1889,39 @@ async fn flow() {
         )),
         "{epic_shown}"
     );
+    // A linked bug shows the bug's glyph, not the story's (GRA-884).
+    let bug = ok(reeve(&human)
+        .args([
+            "story",
+            "create",
+            "--idempotency-key",
+            "linked-bug",
+            "--title",
+            "Crash on save",
+            "--kind",
+            "bug",
+            "--epic",
+            &o_epic_key,
+        ])
+        .output()
+        .unwrap())["value"]["key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    ok(reeve(&human)
+        .args(["link", "add", &bug, "duplicates", &base_key])
+        .output()
+        .unwrap());
+    assert!(
+        text(&["link", "ls", &base_key])
+            .contains(&format!("is duplicated by  [B] {bug} Crash on save")),
+        "{}",
+        text(&["link", "ls", &base_key])
+    );
+    ok(reeve(&human)
+        .args(["link", "rm", &bug, "duplicates", &base_key])
+        .output()
+        .unwrap());
     // `follows` between two stories says it is informational and how to block instead.
     assert_eq!(
         text(&["link", "add", &mine, "follows", &base_key]),
@@ -1923,7 +1956,7 @@ async fn flow() {
     assert_eq!(
         left["value"]["links"],
         serde_json::json!([{"type": "follows", "direction": "out", "label": "follows",
-            "item": {"key": base_key, "level": "story", "title": "Foundation"}}]),
+            "item": {"key": base_key, "level": "story", "kind": "story", "title": "Foundation"}}]),
         "{left}"
     );
 
@@ -1944,7 +1977,7 @@ async fn flow() {
     assert_eq!(web["value"][0]["url"], "https://example.com/wiki/scenario");
     let shown = text(&["story", "show", &mine]);
     assert!(
-        shown.ends_with("web links:\n  Scenario page  https://example.com/wiki/scenario\n"),
+        shown.ends_with("web links:\n  - \"Scenario page\"  https://example.com/wiki/scenario\n"),
         "{shown}"
     );
     let listed = ok(reeve(&member).args(["link", "ls", &mine]).output().unwrap());
@@ -2038,7 +2071,7 @@ async fn flow() {
     assert_eq!(
         seen["value"]["links"],
         serde_json::json!([{"type": "follows", "direction": "in", "label": "is followed by",
-            "item": {"key": planned("second"), "level": "story", "title": "Second step"}}]),
+            "item": {"key": planned("second"), "level": "story", "kind": "story", "title": "Second step"}}]),
         "{seen}"
     );
     // The epic the plan created: its link to a story that existed, and its web link.
@@ -2249,7 +2282,7 @@ async fn link_add_names_only_the_items_it_linked_after_a_prefix_change() {
     assert_eq!(
         listed["value"]["links"],
         serde_json::json!([{"type": "follows", "direction": "in", "label": "is followed by",
-            "item": {"key": "OLD-1", "level": "epic", "title": "Billing"}}]),
+            "item": {"key": "OLD-1", "level": "epic", "kind": null, "title": "Billing"}}]),
         "the control: the write linked the epic"
     );
     // The control: between the two stories the line is printed, with their native keys.
@@ -2544,6 +2577,13 @@ async fn brief_templates_from_the_cli() {
     );
     failed(&member, &["template", "rm", &id], 2, "forbidden");
     failed(&member, &["template", "default", &id], 2, "forbidden");
+    // The text form says why, as the server words it (GRA-914).
+    let refused = out(&member, &["template", "rm", &id], None);
+    assert_eq!(refused.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stderr),
+        "error (Forbidden): only an admin can change brief templates\n"
+    );
 
     // 3. Which brief a new initiative gets.
     let created = |n: &str, extra: &[&str]| -> serde_json::Value {
@@ -2583,8 +2623,15 @@ async fn brief_templates_from_the_cli() {
     );
     assert_eq!(created("none", &["--no-template"])["brief"], "");
     assert_eq!(created("mine", &["--brief", "Mine"])["brief"], "Mine");
-    // An empty --brief is a brief given: the default is not asked for.
+    // A blank brief, from either flag, is an empty brief by choice: the default is not asked for, and whitespace alone
+    // is stored empty (GRA-915).
     assert_eq!(created("empty", &["--brief", ""])["brief"], "");
+    let blank = dir.path().join("blank.md");
+    std::fs::write(&blank, " \n\t\n").unwrap();
+    assert_eq!(
+        created("blank", &["--brief-file", blank.to_str().unwrap()])["brief"],
+        ""
+    );
     failed(
         &admin,
         &[
@@ -2672,6 +2719,11 @@ async fn brief_templates_from_the_cli() {
         text(&admin, &["template", "default", &id, "--clear"]),
         format!("#{id} initiative Scenario\n")
     );
+    assert_eq!(
+        text(&admin, &["template", "rm", &id]),
+        format!("removed: brief template #{id}\n")
+    );
+    // Removing it again succeeds and changes nothing, as `reeve link rm` does (GRA-915).
     assert_eq!(
         text(&admin, &["template", "rm", &id]),
         format!("removed: brief template #{id}\n")
