@@ -4,7 +4,7 @@
 // recorded), the draft's goals, ticks and links, "+ goal" under each sprint and in the first bucket's rows, the close
 // step that ends in "Open next sprint", and the history, where a closed sprint shows its counts at close beside the
 // derived ones only when they differ (kb/ADR-0014 R6).
-import { flushSync, mount, unmount } from 'svelte';
+import { flushSync, mount, tick, unmount } from 'svelte';
 import { page } from '$app/state';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ActivityEntry, Goal, Sprint, SprintCounts, SprintPlanning, Sprints, SprintView } from '#lib/api/types.ts';
@@ -165,8 +165,10 @@ describe('a link to a goal', () => {
 			await open();
 			await vi.waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
 			expect(scroll.mock.contexts[0]).toBe(document.getElementById('goal-3'));
+			net.sprints = { active: activeWith([goal({ id: 2 }), goal({ id: 3, outcome: 'Ana can cancel a room' })]), draft: null, closed: [], today: '2026-11-12' };
 			onLiveHandler?.();
-			await settle(() => expect(net.reads.filter((r) => r === '/api/v1/sprints')).toHaveLength(2));
+			await settle(() => expect(document.getElementById('goal-3-outcome')?.textContent).toBe('Ana can cancel a room'));
+			await tick();
 			expect(scroll, 'a live refetch does not move the page').toHaveBeenCalledTimes(1);
 		} finally {
 			(page.url as URL).hash = '';
