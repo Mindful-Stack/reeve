@@ -66,6 +66,15 @@
 		}
 	}
 
+	// The goals render after the first fetch, so a #goal-<id> link scrolls once, then.
+	let scrolled = false;
+	$effect(() => {
+		if (!sprints || scrolled) return;
+		scrolled = true;
+		const id = page.url.hash.slice(1);
+		if (id) void tick().then(() => document.getElementById(id)?.scrollIntoView?.());
+	});
+
 	let latest = 0;
 	/** Bumped on every reload, for the history entries. */
 	let refresh = $state(0);

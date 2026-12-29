@@ -5,6 +5,7 @@
 // step that ends in "Open next sprint", and the history, where a closed sprint shows its counts at close beside the
 // derived ones only when they differ (kb/ADR-0014 R6).
 import { flushSync, mount, unmount } from 'svelte';
+import { page } from '$app/state';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ActivityEntry, Goal, Sprint, SprintCounts, SprintPlanning, Sprints, SprintView } from '#lib/api/types.ts';
 import { fullLabel } from '#lib/board.ts';
@@ -153,6 +154,26 @@ function activeWith(goals: Goal[], view: Partial<SprintView> = {}): SprintView {
 
 /** The draft sprint 2 (16–27 Nov, version 5) with these goals. */
 const draft = (goals: Goal[] = []): Sprint => sprint({ id: 2, state: 'draft', starts_on: '2026-11-16', ends_on: '2026-11-27', opened_at: null, goals, version: 5 });
+
+describe('a link to a goal', () => {
+	it('scrolls to the goal named by the hash once the goals have rendered, and only then', async () => {
+		const scroll = vi.fn();
+		(Element.prototype as unknown as { scrollIntoView: () => void }).scrollIntoView = scroll;
+		(page.url as URL).hash = '#goal-3';
+		try {
+			net.sprints = { active: activeWith([goal({ id: 2 }), goal({ id: 3 })]), draft: null, closed: [], today: '2026-11-12' };
+			await open();
+			await vi.waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
+			expect(scroll.mock.contexts[0]).toBe(document.getElementById('goal-3'));
+			onLiveHandler?.();
+			await settle(() => expect(net.reads.filter((r) => r === '/api/v1/sprints')).toHaveLength(2));
+			expect(scroll, 'a live refetch does not move the page').toHaveBeenCalledTimes(1);
+		} finally {
+			(page.url as URL).hash = '';
+			delete (Element.prototype as unknown as Record<string, unknown>).scrollIntoView;
+		}
+	});
+});
 
 describe('the active sprint', () => {
 	it('states the rule above the counts and shows each goal with its numbers, the upkeep line and the demo list', async () => {
