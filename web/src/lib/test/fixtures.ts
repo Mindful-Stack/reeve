@@ -51,6 +51,8 @@ export function story(over: Partial<Story> = {}): Story {
 		urgent_mark: null,
 		urgent_sources: [],
 		promise: null,
+		started_at: null,
+		epic_title: null,
 		criteria: [],
 		description: '',
 		delivery: 'todo',

@@ -14974,6 +14974,75 @@ async fn blocked_by_carries_each_blockers_title() {
     );
 }
 
+/// GRA-1478: a story says when it started and names its epic, in a list and in a single read. Goes red if either is
+/// dropped, or if the title comes only with a promised epic (`promise_facts_in` reads both).
+#[tokio::test]
+async fn a_story_carries_its_start_and_its_epics_title() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool.clone());
+    let dan = ctx("dan@example.com", false);
+    let epic = h
+        .create_epic(&dan, "e", "The epic", None, "", None)
+        .await
+        .unwrap();
+    let mut keys = vec![];
+    for (id, under) in [("started", Some(epic.key().clone())), ("waiting", None)] {
+        let s = h
+            .create_story(
+                &dan,
+                id,
+                id,
+                Kind::Chore,
+                under,
+                "",
+                vec![],
+                vec![],
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        keys.push(s.key().clone());
+    }
+    let fresh = h.story_dto(&keys[0], Utc::now()).await.unwrap();
+    assert_eq!(fresh.started_at, None, "nobody has started it");
+    sqlx::query("UPDATE stories SET delivery = 'in_review', started_at = '2026-12-02T08:30:00Z' WHERE key = $1")
+        .bind(keys[0].to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let want = "2026-12-02T08:30:00Z".parse().ok();
+    let one = h.story_dto(&keys[0], Utc::now()).await.unwrap();
+    assert_eq!(
+        (one.started_at, one.epic_title.as_deref()),
+        (want, Some("The epic"))
+    );
+    let list = h
+        .list_stories(
+            &StoryFilter::default(),
+            None,
+            None,
+            false,
+            DoneFilter::All,
+            Utc::now(),
+        )
+        .await
+        .unwrap();
+    let row = |k: &Key| &list.iter().find(|r| &r.story.key == k).unwrap().story;
+    assert_eq!(
+        (
+            row(&keys[0]).started_at,
+            row(&keys[0]).epic_title.as_deref()
+        ),
+        (want, Some("The epic"))
+    );
+    assert_eq!(
+        (row(&keys[1]).started_at, &row(&keys[1]).epic_title),
+        (None, &None)
+    );
+}
+
 /// Codex, final review of PR #111: `fields` names every field an edit changed, so an edit that gives a story or an epic
 /// its external reference for the first time names `external_ref` there too; a repeat of the same reference changed
 /// nothing and names nothing. Goes red if the first assignment's entry has the reference but no `fields`.

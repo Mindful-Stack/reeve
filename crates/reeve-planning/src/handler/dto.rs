@@ -114,6 +114,8 @@ impl From<&Story> for StoryDto {
             urgent_mark: None,
             urgent_sources: vec![],
             promise: None,
+            started_at: s.started_at(),
+            epic_title: None,
             links: None,
             web_links: None,
         }

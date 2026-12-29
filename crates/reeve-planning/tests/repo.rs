@@ -2066,6 +2066,7 @@ async fn promise_facts_in_returns_own_epic_and_done_at_for_the_listed_keys_only(
         StoryPromiseRow {
             own: Some(s3),
             epic: Some((pkey("ABC-1"), ep.clone())),
+            epic_title: Some((pkey("ABC-1"), "E".into())),
             done_at: Some(done_at),
         },
     );
@@ -2074,6 +2075,7 @@ async fn promise_facts_in_returns_own_epic_and_done_at_for_the_listed_keys_only(
         StoryPromiseRow {
             own: Some(s5),
             epic: None,
+            epic_title: Some((pkey("ABC-2"), "E".into())),
             done_at: None,
         },
     );

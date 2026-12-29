@@ -994,6 +994,12 @@ impl Handlers {
                 };
                 let sp = story_promise(&facts, clock);
                 dto.promise = story_promise_field(sp.as_ref());
+                // Only the title of the epic this answer names: the store may have moved on since `s` was written.
+                dto.epic_title = row
+                    .epic_title
+                    .as_ref()
+                    .filter(|(k, _)| Some(k) == s.epic())
+                    .map(|(_, title)| title.clone());
                 (dto, sp)
             })
             .collect())

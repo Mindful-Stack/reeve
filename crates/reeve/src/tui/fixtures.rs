@@ -40,6 +40,8 @@ pub fn story(k: &str, state: DeliveryState, version: i64) -> StoryWithReadiness 
             goals: vec![],
             urgent_mark: None,
             urgent_sources: vec![],
+            started_at: None,
+            epic_title: None,
             promise: None,
             links: None,
             web_links: None,

@@ -4366,6 +4366,11 @@ export interface components {
                 delivery: components["schemas"]["DeliveryState"];
                 description: string;
                 epic?: null | components["schemas"]["Key"];
+                /**
+                 * @description The title of `epic`, so a row can name it without a second read. Servers always send it; JSON without it (an
+                 *     older server) reads as none.
+                 */
+                epic_title: string | null;
                 external_ref?: string | null;
                 /**
                  * @description The active sprint's goals this story serves, through itself, its epic or its epic's initiative (kb/ADR-0014
@@ -4388,6 +4393,12 @@ export interface components {
                 /** Format: int32 */
                 rank: number;
                 resolution?: null | components["schemas"]["Resolution"];
+                /**
+                 * Format: date-time
+                 * @description When the story last left `todo` or `done` for an active state; none for one that never did. Servers always
+                 *     send it; JSON without it (an older server) reads as none.
+                 */
+                started_at: string | null;
                 title: string;
                 urgent_mark: null | components["schemas"]["UrgentMarkDto"];
                 /** @description The active marks that make this item urgent: its own first, then key-number order. Empty: not urgent. */
@@ -5413,6 +5424,11 @@ export interface components {
             delivery: components["schemas"]["DeliveryState"];
             description: string;
             epic?: null | components["schemas"]["Key"];
+            /**
+             * @description The title of `epic`, so a row can name it without a second read. Servers always send it; JSON without it (an
+             *     older server) reads as none.
+             */
+            epic_title: string | null;
             external_ref?: string | null;
             /**
              * @description The active sprint's goals this story serves, through itself, its epic or its epic's initiative (kb/ADR-0014
@@ -5435,6 +5451,12 @@ export interface components {
             /** Format: int32 */
             rank: number;
             resolution?: null | components["schemas"]["Resolution"];
+            /**
+             * Format: date-time
+             * @description When the story last left `todo` or `done` for an active state; none for one that never did. Servers always
+             *     send it; JSON without it (an older server) reads as none.
+             */
+            started_at: string | null;
             title: string;
             urgent_mark: null | components["schemas"]["UrgentMarkDto"];
             /** @description The active marks that make this item urgent: its own first, then key-number order. Empty: not urgent. */

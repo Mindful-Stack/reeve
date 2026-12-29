@@ -44,7 +44,8 @@ fn story_dto_carries_every_field() {
         Some(Resolution::Dropped),
         Some("SCRUM-9".into()),
         7,
-    );
+    )
+    .with_started_at(Some(t(7)));
     assert_eq!(
         v!(StoryDto::from(&s)),
         json!({
@@ -52,7 +53,7 @@ fn story_dto_carries_every_field() {
             "criteria": [{"text": "c", "done": true}], "owner": "o@x", "labels": ["l"], "rank": 4,
             "blocked_by": [], "blocked_by_titled": [], "delivery": "done", "resolution": "dropped", "external_ref": "SCRUM-9",
             "version": 7, "prs": [], "goals": [], "urgent_mark": null, "urgent_sources": [],
-            "promise": null
+            "promise": null, "started_at": t(7), "epic_title": null
         })
     );
 }
@@ -847,6 +848,11 @@ fn old_story_and_epic_json_without_promise_parse() {
     });
     let s: StoryDto = serde_json::from_value(story).unwrap();
     assert_eq!(s.promise, None);
+    assert_eq!(
+        (s.started_at, s.epic_title),
+        (None, None),
+        "nor a start or an epic's title"
+    );
     let epic = json!({
         "key": "ABC-2", "title": "Title", "initiative": null, "brief": "Brief", "discovery_complete": null,
         "external_ref": null, "version": 6, "urgent_mark": null, "urgent_sources": []

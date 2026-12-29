@@ -31,6 +31,8 @@ const story: StoryWithReadiness = {
 		urgent_mark: null,
 		urgent_sources: [],
 		promise: null,
+		started_at: null,
+		epic_title: null,
 		rank: 1,
 		version: 2
 	},

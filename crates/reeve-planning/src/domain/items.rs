@@ -106,6 +106,7 @@ pub struct Story {
     external_ref: Option<String>,
     version: i64,
     done_at: Option<DateTime<Utc>>,
+    started_at: Option<DateTime<Utc>>,
 }
 
 /// A requested delivery move: the target state, the resolution when entering done, and an override's written reason.
@@ -481,6 +482,7 @@ impl Story {
             external_ref: None,
             version: 1,
             done_at: None,
+            started_at: None,
         })
     }
     #[allow(clippy::too_many_arguments)]
@@ -514,6 +516,7 @@ impl Story {
             external_ref,
             version,
             done_at: None,
+            started_at: None,
         }
     }
     /// When the story entered done, as the store holds it: the store sets it on a move into done and clears it on a
@@ -524,6 +527,14 @@ impl Story {
     }
     pub fn done_at(&self) -> Option<DateTime<Utc>> {
         self.done_at
+    }
+    /// When the story last left `todo` or `done` for an active state, as the store holds it (as `with_done_at`).
+    pub fn with_started_at(mut self, started_at: Option<DateTime<Utc>>) -> Self {
+        self.started_at = started_at;
+        self
+    }
+    pub fn started_at(&self) -> Option<DateTime<Utc>> {
+        self.started_at
     }
     pub fn key(&self) -> &Key {
         &self.key

@@ -218,6 +218,8 @@ pub fn story(
             goals: vec![],
             urgent_mark: None,
             urgent_sources: vec![],
+            started_at: None,
+            epic_title: None,
             promise: None,
             links: None,
             web_links: None,
