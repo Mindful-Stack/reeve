@@ -47,14 +47,14 @@ fn run<'a>(
     })
 }
 
-/// The answer as it is sent: the context as the API serializes it, with no `blocked_by_titled` property on the
-/// story or on a blocker. `bounded` drops the titles; an empty list left in would still weigh 23 bytes a story.
+/// The answer as it is sent: the context as the API serializes it, with no `blocked_by_titled`, `started_at` or
+/// `epic_title` property on the story or on a blocker. Left in, even empty, they would weigh bytes a story.
 fn answer(result: &StoryContextResult) -> Result<Value, ToolError> {
     let mut sent = super::sent(result)?;
     let untitled = |story: &mut Value| {
-        story
-            .as_object_mut()
-            .map(|story| story.remove("blocked_by_titled"))
+        story.as_object_mut().map(|story| {
+            ["blocked_by_titled", "started_at", "epic_title"].map(|name| story.remove(name))
+        })
     };
     untitled(&mut sent["story"]);
     sent["blockers"]
@@ -260,7 +260,7 @@ mod tests {
                 "criteria": [], "owner": null, "labels": ["a".repeat(fill)], "rank": 0, "blocked_by": blocked_by,
                 "blocked_by_titled": blocked_by.iter().map(|k| json!({"key": k, "title": "A title"})).collect::<Vec<_>>(),
                 "delivery": "todo", "resolution": null, "external_ref": null, "version": 1, "prs": [], "goals": [],
-                "links": []
+                "links": [], "started_at": "2026-12-02T08:30:00Z", "epic_title": "The epic"
             })
         };
         let context = |fill: usize| -> StoryContextDto {
@@ -275,12 +275,14 @@ mod tests {
         // The answer in the shape it had before GRA-885: no title property anywhere, written out here.
         let before = |context: &StoryContextDto| {
             let mut sent = serde_json::to_value(with_no_link_sent(context)).unwrap();
-            sent["story"]
-                .as_object_mut()
-                .unwrap()
-                .remove("blocked_by_titled");
+            let old = |story: &mut Value| {
+                for name in ["blocked_by_titled", "started_at", "epic_title"] {
+                    story.as_object_mut().unwrap().remove(name);
+                }
+            };
+            old(&mut sent["story"]);
             for blocker in sent["blockers"].as_array_mut().unwrap() {
-                blocker.as_object_mut().unwrap().remove("blocked_by_titled");
+                old(blocker);
             }
             sent
         };

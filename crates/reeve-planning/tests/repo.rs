@@ -1811,7 +1811,7 @@ async fn promise_story(pool: &sqlx::PgPool, key: &str, epic: Option<&str>, deliv
         .bind(key).bind(epic).bind(delivery).execute(pool).await.unwrap();
 }
 async fn promise_epic(pool: &sqlx::PgPool, key: &str) {
-    sqlx::query("INSERT INTO epics (key, title, created_at, updated_at) VALUES ($1,'E','2026-11-01T00:00:00Z','2026-11-01T00:00:00Z')")
+    sqlx::query("INSERT INTO epics (key, title, created_at, updated_at) VALUES ($1,'Epic '||$1,'2026-11-01T00:00:00Z','2026-11-01T00:00:00Z')")
         .bind(key).execute(pool).await.unwrap();
 }
 async fn put_promise(pool: &sqlx::PgPool, table: &str, key: &str, p: &Promise) {
@@ -2066,7 +2066,7 @@ async fn promise_facts_in_returns_own_epic_and_done_at_for_the_listed_keys_only(
         StoryPromiseRow {
             own: Some(s3),
             epic: Some((pkey("ABC-1"), ep.clone())),
-            epic_title: Some((pkey("ABC-1"), "E".into())),
+            epic_title: Some((pkey("ABC-1"), "Epic ABC-1".into())),
             done_at: Some(done_at),
         },
     );
@@ -2075,7 +2075,7 @@ async fn promise_facts_in_returns_own_epic_and_done_at_for_the_listed_keys_only(
         StoryPromiseRow {
             own: Some(s5),
             epic: None,
-            epic_title: Some((pkey("ABC-2"), "E".into())),
+            epic_title: Some((pkey("ABC-2"), "Epic ABC-2".into())),
             done_at: None,
         },
     );
