@@ -8566,6 +8566,13 @@
                       }
                     ]
                   },
+                  "epic_title": {
+                    "description": "The title of `epic`, so a row can name it without a second read. Servers always send it; JSON without it (an\nolder server) reads as none.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "external_ref": {
                     "type": [
                       "string",
@@ -8639,6 +8646,14 @@
                       }
                     ]
                   },
+                  "started_at": {
+                    "description": "When the story last left `todo` or `done` for an active state; none for one that never did. Servers always\nsend it; JSON without it (an older server) reads as none.",
+                    "format": "date-time",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "title": {
                     "type": "string"
                   },
@@ -8691,7 +8706,9 @@
                   "goals",
                   "urgent_mark",
                   "urgent_sources",
-                  "promise"
+                  "promise",
+                  "started_at",
+                  "epic_title"
                 ],
                 "type": "object"
               }
@@ -11876,6 +11893,13 @@
               }
             ]
           },
+          "epic_title": {
+            "description": "The title of `epic`, so a row can name it without a second read. Servers always send it; JSON without it (an\nolder server) reads as none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "external_ref": {
             "type": [
               "string",
@@ -11949,6 +11973,14 @@
               }
             ]
           },
+          "started_at": {
+            "description": "When the story last left `todo` or `done` for an active state; none for one that never did. Servers always\nsend it; JSON without it (an older server) reads as none.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "title": {
             "type": "string"
           },
@@ -12001,7 +12033,9 @@
           "goals",
           "urgent_mark",
           "urgent_sources",
-          "promise"
+          "promise",
+          "started_at",
+          "epic_title"
         ],
         "type": "object"
       },

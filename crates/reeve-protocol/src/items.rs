@@ -159,6 +159,16 @@ pub struct StoryDto {
     #[serde(default)]
     #[schema(required = true)]
     pub promise: Option<StoryPromiseDto>,
+    /// When the story last left `todo` or `done` for an active state; none for one that never did. Servers always
+    /// send it; JSON without it (an older server) reads as none.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub started_at: Option<DateTime<Utc>>,
+    /// The title of `epic`, so a row can name it without a second read. Servers always send it; JSON without it (an
+    /// older server) reads as none.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub epic_title: Option<String>,
     /// The item links of this item, read from its side (kb/ADR-0031). Present, possibly empty, on a read of one
     /// item; left out of every read that answers several items, where "not loaded" must not read as "none".
     #[serde(default, skip_serializing_if = "Option::is_none")]

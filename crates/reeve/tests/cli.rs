@@ -4219,6 +4219,8 @@ fn urgent_story(sources: Vec<reeve_protocol::ItemRefDto>) -> reeve_protocol::Sto
         goals: vec![],
         urgent_mark: None,
         urgent_sources: sources,
+        started_at: None,
+        epic_title: None,
         promise: None,
         links: None,
         web_links: None,

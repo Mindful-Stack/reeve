@@ -14189,6 +14189,16 @@ async fn a_story_dto_as_written_keeps_the_written_story_and_reads_the_rest() {
         ),
         "what the story carries is the written one"
     );
+    assert_eq!(
+        (stored.started_at.is_some(), stored.epic_title.as_deref()),
+        (true, Some("Theirs")),
+        "the control: the store holds the newer start and the newer epic's title"
+    );
+    assert_eq!(
+        (dto.started_at, dto.epic_title.as_deref()),
+        (None, None),
+        "neither the newer start nor the newer epic's title; the written epic's title is not in the join, so none"
+    );
     assert!(
         dto.urgent_mark.is_some(),
         "not in the aggregate: read from the store"
@@ -14972,6 +14982,131 @@ async fn blocked_by_carries_each_blockers_title() {
         held.story.blocked_by_titled, want,
         "the list carries them too"
     );
+}
+
+/// GRA-1478: a story says when it started and names its epic, in a list and in a single read. Goes red if either is
+/// dropped, or if the title comes only with a promised epic (`promise_facts_in` reads both).
+#[tokio::test]
+async fn a_story_carries_its_start_and_its_epics_title() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool.clone());
+    let dan = ctx("dan@example.com", false);
+    let epic = h
+        .create_epic(&dan, "e", "The epic", None, "", None)
+        .await
+        .unwrap();
+    let mut keys = vec![];
+    for (id, under) in [("started", Some(epic.key().clone())), ("waiting", None)] {
+        let s = h
+            .create_story(
+                &dan,
+                id,
+                id,
+                Kind::Chore,
+                under,
+                "",
+                vec![],
+                vec![],
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        keys.push(s.key().clone());
+    }
+    let fresh = h.story_dto(&keys[0], Utc::now()).await.unwrap();
+    assert_eq!(fresh.started_at, None, "nobody has started it");
+    sqlx::query("UPDATE stories SET delivery = 'in_review', started_at = '2026-12-02T08:30:00Z' WHERE key = $1")
+        .bind(keys[0].to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let want = "2026-12-02T08:30:00Z".parse().ok();
+    let one = h.story_dto(&keys[0], Utc::now()).await.unwrap();
+    assert_eq!(
+        (one.started_at, one.epic_title.as_deref()),
+        (want, Some("The epic"))
+    );
+    let list = h
+        .list_stories(
+            &StoryFilter::default(),
+            None,
+            None,
+            false,
+            DoneFilter::All,
+            Utc::now(),
+        )
+        .await
+        .unwrap();
+    let row = |k: &Key| &list.iter().find(|r| &r.story.key == k).unwrap().story;
+    assert_eq!(
+        (
+            row(&keys[0]).started_at,
+            row(&keys[0]).epic_title.as_deref()
+        ),
+        (want, Some("The epic"))
+    );
+    assert_eq!(
+        (row(&keys[1]).started_at, &row(&keys[1]).epic_title),
+        (None, &None)
+    );
+}
+
+/// GRA-1478: a move's answer and the read after it agree on `started_at`. The rule: a move from `todo` or `done` to
+/// an active state sets it to the move's time; a move back to `todo` keeps it; the next start sets it again.
+#[tokio::test]
+async fn a_moves_answer_and_the_next_read_agree_on_the_start() {
+    let (_db, pool) = common::pg().await;
+    let (h, _) = mk(pool);
+    let dan = ctx("dan@example.com", false);
+    let epic = h
+        .create_epic(&dan, "e", "The epic", None, "", None)
+        .await
+        .unwrap();
+    let s = h
+        .create_story(
+            &dan,
+            "s",
+            "S",
+            Kind::Chore,
+            Some(epic.key().clone()),
+            "",
+            vec![],
+            vec![],
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let at = |day| Utc.with_ymd_and_hms(2026, 12, day, 8, 30, 0).unwrap();
+    let mut version = s.version();
+    let steps = [
+        (DeliveryState::InProgress, 2, Some(at(2))),
+        (DeliveryState::Todo, 3, Some(at(2))),
+        (DeliveryState::InProgress, 4, Some(at(4))),
+    ];
+    for (to, day, want) in steps {
+        let mut c = ctx("dan@example.com", false);
+        c.now = at(day);
+        let written = h
+            .move_story(&c, s.key(), version, to, None, Some("demo".into()))
+            .await
+            .unwrap();
+        version = written.version();
+        let answer = h.story_dto_as_written(&written, c.now).await.unwrap();
+        let read = h.story_dto(s.key(), c.now).await.unwrap();
+        assert_eq!(
+            (answer.started_at, answer.epic_title.as_deref()),
+            (want, Some("The epic")),
+            "the answer after moving to {to:?}"
+        );
+        assert_eq!(
+            (read.started_at, read.epic_title),
+            (answer.started_at, answer.epic_title),
+            "the read agrees with the answer"
+        );
+    }
 }
 
 /// Codex, final review of PR #111: `fields` names every field an edit changed, so an edit that gives a story or an epic

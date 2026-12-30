@@ -58,7 +58,7 @@ export async function unwrap<D extends { outcome: string }>(
 	}
 	const { data, error, response } = result;
 	if (response.status === 401) {
-		location.assign(`/auth/signin?next=${encodeURIComponent(location.pathname + location.search)}`);
+		location.assign(`/auth/signin?next=${encodeURIComponent(location.pathname + location.search + location.hash)}`);
 		return new Promise<never>(() => {});
 	}
 	const env = (data ?? error) as Envelope | undefined;

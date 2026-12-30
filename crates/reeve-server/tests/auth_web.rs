@@ -310,6 +310,10 @@ async fn next_must_be_a_local_path() {
         "/..%2F%2Fevil.example",
         "/./%2Fevil.example",
         "/@evil.example",
+        "//evil.example#x",
+        "/..//evil.example#x",
+        "/sprint#a%5Cb",
+        "/sprint#a%0d%0aX: y",
         &format!("/{}", "a".repeat(9 * 1024)),
     ] {
         let (state, login_cookie) = begin_login(&h.app, bad).await;
@@ -328,6 +332,8 @@ async fn next_must_be_a_local_path() {
     for (next, want) in [
         ("/board?epic=TST-2", "/board?epic=TST-2"),
         ("/a/../board", "/board"),
+        ("/sprint#goal-3", "/sprint#goal-3"),
+        ("/sprint?x=1#goal-3", "/sprint?x=1#goal-3"),
     ] {
         let (state, login_cookie) = begin_login(&h.app, next).await;
         let res = call_raw(&h.app, callback(&state, &login_cookie)).await;

@@ -16,6 +16,8 @@ pub struct PromiseTarget {
 pub struct StoryPromiseRow {
     pub own: Option<Promise>,
     pub epic: Option<(Key, Promise)>,
+    /// The story's epic and its title, promised or not. Only `promise_facts_in` reads it.
+    pub epic_title: Option<(Key, String)>,
     pub done_at: Option<DateTime<Utc>>,
 }
 

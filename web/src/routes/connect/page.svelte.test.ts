@@ -34,7 +34,7 @@ const { default: Page } = await import('./+page.svelte');
 const assign = vi.fn();
 let app: ReturnType<typeof mount> | null = null;
 beforeEach(() => {
-	vi.stubGlobal('location', { pathname: '/connect', search: '?request=abc', assign, href: '' });
+	vi.stubGlobal('location', { pathname: '/connect', search: '?request=abc', hash: '', assign, href: '' });
 	net.read = () => connectionRequest();
 	net.answer = () => ({ redirect_to: 'https://callback.example/cb?code=c&state=s&iss=http%3A%2F%2Flocalhost' });
 });

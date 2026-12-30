@@ -139,8 +139,9 @@ pub(crate) fn same(a: &str, b: &str) -> bool {
 ///   character. This is checked on the *output*, after WHATWG dot-segment removal: `/..//evil.example` collapses to
 ///   `//evil.example`, a protocol-relative URL to another host.
 ///
-/// The redirect is the path and query of `next` as received, joined (so `/a/../board` becomes `/board` and a
-/// legitimate `%26` in the query survives). Anything that fails becomes "/".
+/// The redirect is the path, query and `#fragment` of `next` as received, joined (so `/a/../board` becomes `/board`
+/// and a legitimate `%26` in the query survives). The fragment is part of the output, so the same backslash and
+/// control-character check covers it; a link to `/sprint#goal-3` survives signing in. Anything that fails becomes "/".
 fn local_path(next: Option<&str>, public_url: &url::Url) -> String {
     fn bad_text(s: &str) -> bool {
         s.contains('\\') || s.chars().any(|c| c.is_control())
@@ -150,10 +151,15 @@ fn local_path(next: Option<&str>, public_url: &url::Url) -> String {
         if joined.origin() != public_url.origin() {
             return None;
         }
-        let out = match joined.query() {
-            Some(q) => format!("{}?{q}", joined.path()),
-            None => joined.path().to_string(),
-        };
+        let mut out = joined.path().to_string();
+        if let Some(q) = joined.query() {
+            out.push('?');
+            out.push_str(q);
+        }
+        if let Some(f) = joined.fragment() {
+            out.push('#');
+            out.push_str(f);
+        }
         if !out.starts_with('/') || out.starts_with("//") || bad_text(&out) {
             return None;
         }
@@ -487,6 +493,19 @@ mod tests {
             (Some("/..%2F%2Fevil.example"), "/"),
             (Some("/./%2Fevil.example"), "/"),
             (Some("/@evil.example"), "/"),
+            // a fragment survives, with or without a query
+            (Some("/sprint#goal-3"), "/sprint#goal-3"),
+            (Some("/sprint?x=1#goal-3"), "/sprint?x=1#goal-3"),
+            (Some("/a/../sprint#goal-3"), "/sprint#goal-3"),
+            // hostile ones with a fragment are still dropped
+            (Some("//evil.example#x"), "/"),
+            (Some("/..//evil.example#x"), "/"),
+            (Some("/sprint#a\\b"), "/"),
+            (Some("/sprint#a%5Cb"), "/"),
+            (Some("/sprint#a\tb"), "/"),
+            (Some("/sprint#a%09b"), "/"),
+            (Some("/sprint#a%0d%0aX: y"), "/"),
+            (Some("/sprint?x=1#a%5Cb"), "/"),
         ] {
             assert_eq!(local_path(next, &u), want, "{next:?}");
         }

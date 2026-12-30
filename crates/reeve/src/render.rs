@@ -1857,6 +1857,8 @@ pub(crate) mod tests {
             goals: vec![],
             urgent_mark: None,
             urgent_sources: vec![],
+            started_at: None,
+            epic_title: None,
             promise: None,
             links: None,
             web_links: None,
@@ -2149,6 +2151,8 @@ pub(crate) mod tests {
             urgent_mark: Some(marked()),
             urgent_sources: vec![ref_("ABC-1", ItemType::Story)],
             promise: Some(promise),
+            started_at: Some(now()),
+            epic_title: Some("Bookings".into()),
             links: Some(vec![item_link(
                 ItemLinkType::Follows,
                 ItemLinkDirection::Out,

@@ -589,6 +589,7 @@ fn story_promise_row(r: &sqlx::postgres::PgRow) -> Result<StoryPromiseRow, sqlx:
     Ok(StoryPromiseRow {
         own: promise_cols(r, "p_")?,
         epic,
+        epic_title: None,
         done_at: r.try_get("done_at")?,
     })
 }
@@ -605,13 +606,13 @@ async fn promise_facts_in(
     let s: Vec<String> = stories.iter().map(Key::to_string).collect();
     let e: Vec<String> = epics.iter().map(Key::to_string).collect();
     let rows = sqlx::query(
-        "SELECT 'story' AS kind, s.key, s.epic_key, s.done_at,
+        "SELECT 'story' AS kind, s.key, s.epic_key, s.done_at, e.title AS epic_title,
                 s.promised_on AS p_on, s.promised_by AS p_by, s.promised_at AS p_at, s.promised_to AS p_to,
                 e.promised_on AS e_on, e.promised_by AS e_by, e.promised_at AS e_at, e.promised_to AS e_to
-           FROM stories s LEFT JOIN epics e ON e.key = s.epic_key AND e.promised_on IS NOT NULL
+           FROM stories s LEFT JOIN epics e ON e.key = s.epic_key
           WHERE s.key = ANY($1)
          UNION ALL
-         SELECT 'epic', key, NULL::text, NULL::timestamptz,
+         SELECT 'epic', key, NULL::text, NULL::timestamptz, NULL::text,
                 promised_on, promised_by, promised_at, promised_to,
                 NULL::date, NULL::text, NULL::timestamptz, NULL::text
            FROM epics WHERE key = ANY($2)",
@@ -625,7 +626,12 @@ async fn promise_facts_in(
         let k = key(r.get::<&str, _>("key"));
         match r.get::<&str, _>("kind") {
             "story" => {
-                facts.stories.insert(k, story_promise_row(r)?);
+                let mut row = story_promise_row(r)?;
+                row.epic_title = r
+                    .try_get::<Option<String>, _>("epic_key")?
+                    .zip(r.try_get::<Option<String>, _>("epic_title")?)
+                    .map(|(k, title)| (key(&k), title));
+                facts.stories.insert(k, row);
             }
             "epic" => {
                 if let Some(p) = promise_cols(r, "p_")? {
