@@ -110,13 +110,22 @@ describe('unwrap', () => {
 
 	it('sends a 401 to sign-in with a full page load keeping next, and never settles', async () => {
 		const assign = vi.fn();
-		vi.stubGlobal('location', { pathname: '/board', search: '?epic=RV-2', assign });
+		vi.stubGlobal('location', { pathname: '/board', search: '?epic=RV-2', hash: '', assign });
 		const unauth: ErrorEnv = { outcome: 'error', code: 'unauthenticated', message: 'unauthenticated' };
 		let settled = false;
 		void unwrap(reply(401, unauth)).finally(() => (settled = true));
 		await new Promise((r) => setTimeout(r, 10));
 		expect(assign).toHaveBeenCalledWith('/auth/signin?next=%2Fboard%3Fepic%3DRV-2');
 		expect(settled).toBe(false);
+	});
+
+	it('keeps the fragment in next when a 401 sends a link to a goal to sign-in', async () => {
+		const assign = vi.fn();
+		vi.stubGlobal('location', { pathname: '/sprint', search: '', hash: '#goal-3', assign });
+		const unauth: ErrorEnv = { outcome: 'error', code: 'unauthenticated', message: 'unauthenticated' };
+		void unwrap(reply(401, unauth));
+		await new Promise((r) => setTimeout(r, 10));
+		expect(assign).toHaveBeenCalledWith('/auth/signin?next=%2Fsprint%23goal-3');
 	});
 
 	it('turns a rejected request into ApiError(transport)', async () => {
